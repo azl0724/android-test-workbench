@@ -1,42 +1,48 @@
 # Android Test Workbench
 
-Android Test Workbench 用于开发没有源码的 Android 应用的界面测试。产品设计、业务用例与发布节奏由本项目独立维护。
+用一部 Android 手机和一条命令，检查已安装 App 的启动页面。你只需要知道 App 的包名，以及用户应该看到什么。例如打开阅读器后，检查首页是否出现“书架”。目标 App 可以没有源码。
 
-## 第一个用例
+[快速开始](docs/getting-started.md) · [文档目录](docs/README.md) · [架构与执行流程](docs/architecture.md) · [故障排查](docs/troubleshooting.md) · [参与开发](docs/development.md)
 
-[设置冒烟用例](smoke_settings.py) 通过 ADB 选择测试设备，打开 Android 的系统设置，从 WebDriver 会话读取界面树。只有界面树里出现属于设置应用、可见且有文字或无障碍描述的节点，用例才会输出 `PASS`。设置入口由设备解析，适配不同的系统包名和显示语言。
+## 工作原理
 
-## 运行
+```mermaid
+flowchart LR
+    W["Workbench 命令行"] -->|选择设备、解析启动入口| A["ADB"]
+    A -->|查询设备与包信息| D["Android 测试设备"]
+    W -->|创建会话、请求界面树| S["本机 Appium 服务"]
+    S --> U["UiAutomator2 驱动"]
+    U <-->|启动应用、读取界面| D
+    W -->|用界面树匹配预期文字| R["PASS 或 FAIL"]
+```
 
-在仓库根目录用 Python 3.11 或更高版本运行已有的离线单元测试。测试只使用 Python 标准库。
+设备负责呈现真实界面，Workbench 负责判断结果。它只检查目标包中的可见节点，读取节点的文字或无障碍描述。这样，即使系统弹窗上恰好出现“书架”，测试也不会因此通过。[查看调用顺序和判定规则](docs/architecture.md)
+
+## 跑第一个检查
+
+**只有电脑也可以先试。** 在仓库根目录使用 Python 3.11 或更高版本运行离线测试，验证设备选择、启动入口和文字匹配逻辑。
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-运行设备用例需要在 PATH 中提供 ADB，连接已授权的测试机或启动模拟器，并启动监听本机 4723 端口的 Android WebDriver 服务。该用例使用 UiAutomator2 能力和 `mobile: startActivity` 扩展。Appium 3 与 UiAutomator2 驱动可作为外部运行环境。若本机已安装该组合，可在单独的 PowerShell 窗口启动服务。
+**连上设备后**，确认已启动本机 Appium 服务并安装 UiAutomator2 驱动。先检查系统设置，再换成你手机上已安装的 App。第二条命令里的包名和文字是示例。[环境安装与设备连接](docs/getting-started.md)
 
 ```powershell
-appium --address 127.0.0.1 --port 4723
-```
-
-在主窗口运行用例。多台设备同时在线时，先将 `$env:ANDROID_SERIAL` 设置为目标设备的序列号。
-
-```powershell
-adb devices -l
 python smoke_settings.py
-```
-
-要检查其他已安装 App，可以指定包名和期望在启动后出现的文字。例如测试阅读器首页时，将下面的示例包名替换为手机上阅读器的实际包名，将“书架”替换为页面上的实际文字。可以用 `adb shell pm list packages -3` 查看已安装的第三方应用包名。
-
-```powershell
 python smoke_settings.py --package com.example.reader --expect-text "书架"
 ```
 
-工具会打开该应用的桌面入口，并等待目标包中的可见控件出现完全匹配的文字或无障碍描述。省略 `--expect-text` 时，只检查是否读到了该应用的一个可见标签。用例成功以退出码 0 结束。
+指定文字时，`PASS` 表示在目标包的界面树里找到了完全匹配的可见标签。省略文字时，`PASS` 表示至少读到了一个可见标签。当前这两种检查都针对启动后的页面。
 
-## 参考资料与后续开发
+## 按任务找文档
 
-[参考资料目录](references/) 保存三个上游项目的源码快照、版本、校验值和许可信息。设备用例通过标准库向独立服务发起请求，运行和测试均可在单独检出主项目代码时完成。
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 第一次连接手机或模拟器，跑通一个用例 | [快速开始](docs/getting-started.md) |
+| 了解 ADB、Appium 和本仓代码各做哪一步 | [架构与执行流程](docs/architecture.md) |
+| 找出设备识别失败、连接被拒或文字超时的原因 | [故障排查](docs/troubleshooting.md) |
+| 修改断言，并为变化补一个离线测试 | [开发指南](docs/development.md) |
+| 查阅三份上游原始源码、固定版本与许可证 | [参考源码索引](references/README.md) |
 
-新功能以实际测试需求为起点。在主项目里为用户操作、预期结果和错误场景添加用例与实现。第三方参考资料的著作权归各自权利人，并适用随附的许可证。
+项目功能由本仓的 [Python 入口](smoke_settings.py) 和 [测试用例](tests/) 维护。运行时通过本机服务调用设备，归档的上游源码供开发者查阅。
