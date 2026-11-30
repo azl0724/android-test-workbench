@@ -1,0 +1,58 @@
+{
+  "rules": [
+    {
+      "id": "auto.library-persistence",
+      "name": "重启后书架仍含《Atlas》",
+      "steps": [
+        {
+          "tap": {
+            "text": "Details"
+          }
+        },
+        {
+          "require": {
+            "text": "Atlas"
+          }
+        },
+        {
+          "tap": {
+            "text": "Save to library"
+          }
+        },
+        {
+          "tap": {
+            "text": "Library"
+          }
+        },
+        {
+          "require": {
+            "text": "My books"
+          }
+        },
+        {
+          "expect": {
+            "text": "Atlas"
+          }
+        },
+        {
+          "restart": true
+        },
+        {
+          "tap": {
+            "text": "Library"
+          }
+        },
+        {
+          "require": {
+            "text": "My books"
+          }
+        },
+        {
+          "expect": {
+            "text": "Atlas"
+          }
+        }
+      ]
+    }
+  ]
+}

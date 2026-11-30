@@ -1,0 +1,12 @@
+plugins { id 'com.android.application' version '8.13.1' }
+android {
+    namespace 'dev.workbench.fixture.reader'
+    compileSdk 34
+    defaultConfig { applicationId 'dev.workbench.fixture.reader'; minSdk 26; targetSdk 34 }
+    buildFeatures { buildConfig true }
+    flavorDimensions += 'behavior'
+    productFlavors {
+        buggy { dimension 'behavior'; versionCode 1; versionName '1.0-buggy'; buildConfigField 'boolean', 'PERSIST', 'false' }
+        fixed { dimension 'behavior'; versionCode 2; versionName '1.1-fixed'; buildConfigField 'boolean', 'PERSIST', 'true' }
+    }
+}

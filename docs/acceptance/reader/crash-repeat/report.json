@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "started_at": "2026-11-30T13:36:34+00:00",
+  "package": "dev.workbench.fixture.reader",
+  "environment": {
+    "package": "dev.workbench.fixture.reader",
+    "version": "1.0-buggy",
+    "android_version": "15",
+    "model": "SDY-AN00"
+  },
+  "mode": "retest",
+  "exploration": {
+    "pages": [],
+    "issues": [
+      {
+        "id": "UI-be4ca439803f",
+        "package": "dev.workbench.fixture.reader",
+        "kind": "app_error",
+        "path": [
+          {
+            "tap": {
+              "text": "Help"
+            }
+          }
+        ],
+        "dialog": "",
+        "title": "目标包进程崩溃",
+        "steps": [
+          {
+            "tap": {
+              "text": "Help"
+            }
+          }
+        ],
+        "expected": "操作后目标应用可继续使用",
+        "actual": "目标包进程崩溃 (app_error)，Android 记录了 dev.workbench.fixture.reader 的新进程退出事件 · Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800",
+        "severity": "待评估",
+        "attribution": "Android 记录了 dev.workbench.fixture.reader 的新进程退出事件",
+        "signal": "exit_history",
+        "exit_detail": "Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800",
+        "attempts": 2,
+        "observed": 2,
+        "failures": 2,
+        "occurrences": 2,
+        "evidence": []
+      }
+    ],
+    "coverage": [
+      {
+        "page": "",
+        "label": "目标包进程崩溃",
+        "path": [
+          {
+            "tap": {
+              "text": "Help"
+            }
+          }
+        ],
+        "status": "reproduced",
+        "attempts": [
+          {
+            "status": "reproduced",
+            "step": 1,
+            "reason": "Android 记录了 dev.workbench.fixture.reader 的新进程退出事件",
+            "exit_detail": "Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:36:35.882",
+            "evidence": [],
+            "evidence_note": "界面含系统或其他窗口，仅保留异常摘要"
+          },
+          {
+            "status": "reproduced",
+            "step": 1,
+            "reason": "Android 记录了 dev.workbench.fixture.reader 的新进程退出事件",
+            "exit_detail": "Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:36:42.950",
+            "evidence": [],
+            "evidence_note": "界面含系统或其他窗口，仅保留异常摘要"
+          }
+        ],
+        "reason": "复现 2/2 次，受阻 0 次"
+      }
+    ],
+    "limits": {
+      "repeats": 2
+    },
+    "summary": {
+      "attempts": 2,
+      "statuses": {
+        "reproduced": 2
+      }
+    }
+  },
+  "validation": {
+    "coverage": [],
+    "issues": []
+  },
+  "issues": [
+    {
+      "id": "UI-be4ca439803f",
+      "package": "dev.workbench.fixture.reader",
+      "kind": "app_error",
+      "path": [
+        {
+          "tap": {
+            "text": "Help"
+          }
+        }
+      ],
+      "dialog": "",
+      "title": "目标包进程崩溃",
+      "steps": [
+        {
+          "tap": {
+            "text": "Help"
+          }
+        }
+      ],
+      "expected": "操作后目标应用可继续使用",
+      "actual": "目标包进程崩溃 (app_error)，Android 记录了 dev.workbench.fixture.reader 的新进程退出事件 · Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800",
+      "severity": "待评估",
+      "attribution": "Android 记录了 dev.workbench.fixture.reader 的新进程退出事件",
+      "signal": "exit_history",
+      "exit_detail": "Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800",
+      "attempts": 2,
+      "observed": 2,
+      "failures": 2,
+      "occurrences": 2,
+      "evidence": []
+    }
+  ],
+  "errors": [],
+  "evidence_notes": [],
+  "rule_hashes": {},
+  "baseline": {
+    "issue": "UI-be4ca439803f",
+    "started_at": "2026-11-30T13:35:15+00:00",
+    "version": "1.0-buggy"
+  },
+  "finished_at": "2026-11-30T13:36:50+00:00",
+  "exit_code": 1
+}

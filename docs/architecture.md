@@ -1,50 +1,54 @@
 # 架构与执行流程
 
-[项目首页](../README.md) · [文档目录](README.md) · [开发指南](development.md)
+[项目首页](../README.md) · [文档目录](README.md) · [功能测试指南](functional-testing.md)
 
-一次检查先确认应用能从预期入口启动，再确认能在目标包的界面中读到预期标签。当前实现集中在一个 Python 文件中。下表给出代码与进程的对应关系。
+`python -m workbench run` 组织一次黑盒测试。工具先探索已安装 App 的页面。如果提供了规则，则执行业务验证，随后写入本次运行的报告。复测命令可以从旧报告中选出一个问题，重新执行用于核对它的流程。
 
-| 组件 | 在哪里运行 | 职责 |
+| 组件 | 负责什么 | 实现 |
 | --- | --- | --- |
-| Workbench CLI | 电脑上的 Python 进程 | `smoke()` 编排检查，`pick_device()` 选定设备，`readable()` 在 XML 中判断结果 |
-| ADB | 电脑与设备之间 | 列出设备，并由设备的包管理器解析启动 Activity |
-| Appium + UiAutomator2 | 电脑上的服务及其设备端组件 | 在 `127.0.0.1:4723` 接收会话请求，启动目标应用并返回界面树 |
-| 被测 App | 真机或模拟器 | 展示待检查的页面。标准控件或可访问性节点提供文字与描述 |
+| 命令行与证据采集 | 读取包名、规则、预算和复测参数，创建运行目录，关联问题与现场 | [cli.py](../workbench/cli.py) |
+| Android 适配器 | 用 ADB 选择设备、解析桌面入口、读取版本，再用 Appium 会话启动应用、点击、输入、滚动、取界面树与截图 | [android.py](../workbench/android.py) |
+| 导航探索 | 识别可访问页面和候选操作，记录路径、操作限制与观察到的系统异常 | [explore.py](../workbench/explore.py) |
+| 业务验证 | 校验规则、重复操作、等待预期结果、汇总失败及受阻原因 | [rules.py](../workbench/rules.py) |
+| 报告生成 | 将执行记录整理为覆盖清单、问题清单和机器可读 JSON | [report.py](../workbench/report.py) |
 
-## 一次运行的顺序
+## 从启动到报告
 
 ```mermaid
 sequenceDiagram
-    participant W as Workbench CLI
-    participant A as ADB
-    participant S as Appium 与 UiAutomator2
-    participant D as Android 设备
-    W->>A: 列出设备并解析 Activity
-    A-->>W: 设备序列号与组件名
-    W->>S: POST /session
-    S-->>W: sessionId
-    W->>S: mobile: startActivity
-    S->>D: 启动解析出的 Activity
-    loop 等待目标标签
-        W->>S: GET /session/{id}/source
-        S->>D: 读取界面层级
-        S-->>W: XML
-        W->>W: 核对包名、可见性和标签
+    participant C as 命令行
+    participant X as 探索与规则
+    participant A as Android 适配器
+    participant D as Appium 与 Android 设备
+    C->>A: 选择设备并创建会话
+    C->>X: 开始有预算的探索
+    loop 发现并尝试导航入口
+        X->>A: 读取界面或执行导航
+        A->>D: 获取 XML 或操作控件
+        A-->>X: 界面或执行结果
+        X->>X: 记录已访问路径与受阻项
     end
-    W->>S: DELETE /session/{id}
+    opt 提供了业务规则
+        C->>X: 按规则执行并核对预期
+        X->>A: 重启、操作、检查界面
+        X-->>C: 每次尝试的结果及问题
+    end
+    C->>A: 关闭会话
+    C->>C: 写入覆盖清单、问题清单和 JSON
 ```
 
-**选入口。** 无参数时，脚本让 Android 解析系统设置 Intent。给出 `--package` 时，脚本使用 `MAIN` 与 `LAUNCHER` 查找该包的桌面入口。如果解析结果属于别的包，检查会在创建会话前结束。
+**自动探索。** 工具从目标应用的桌面入口出发，根据界面树中的可访问节点尝试识别出的导航入口，并为新页面记录到达路径。默认预算是 12 个页面、3 层深度、40 次候选操作。报告保留全部已发现入口的处理记录，包括到达新页面、返回已知页面、操作后页面未变化、受阻和达到预算上限。
 
-**等界面。** 会话使用 `noReset=true` 和 `autoLaunch=false`，再显式启动解析出来的 Activity。每次 XML 匹配未命中后暂停 0.5 秒，循环使用 20 秒的等候窗口。单次网络请求另有超时，因此命令的总耗时可能超过 20 秒。
+**业务验证。** 规则可以写出前置条件、用户动作和要检查的结果。每次尝试从保留应用数据的重启开始，这使“收藏后重启仍可见”这样的规则能检查实际持久化结果。控件按目标包和可见属性匹配，点击要求目标唯一。输入、登录和提交动作应使用相应测试数据与明确的业务预期。[阅读器规则](../examples/reader.json)
 
-**判结果。** 脚本逐个检查节点，要求 `package` 属于目标应用，并跳过 `displayed="false"` 的节点。给出 `--expect-text` 时，`text` 或 `content-desc` 任一字段必须完全匹配。未给出时，任一字段有非空白字符就算命中。自绘画面上的文字能否匹配，取决于应用是否将它暴露为可访问节点。
+**问题和复测。** 操作受阻或页面未变化会进入覆盖记录。出现可识别的系统异常提示或业务断言失败时会形成问题条目。可采集时，条目附有对应截图或界面树。复测会保留旧报告，在新的运行目录写入同一问题本次的观察结果。
 
-**收会话。** 成功创建会话后，脚本会在结束或出错时尝试删除会话。如果用例和清理同时失败，错误信息保留最初的用例失败原因并附上清理错误。
+**原有冒烟入口。** `smoke_settings.py` 仍可单独运行，用于连接验证、打开系统设置以及检查目标包启动页上是否有预期标签。[冒烟用例源码](../smoke_settings.py)
 
-## 代码与资料
+## 从代码到测试
 
-- [打开命令行入口与实现](../smoke_settings.py)
-- [查看设置用例的设备选择与会话清理测试](../tests/test_smoke_settings.py)
-- [查看已安装 App 的启动与断言测试](../tests/test_installed_app.py)
-- [查看上游参考源码及版本](../references/README.md)
+- 关注元素定位、前台包边界、会话清理或报错行为。[设备适配测试](../tests/test_android_driver.py)
+- 检查可识别入口、风险动作、路径与预算限制。[探索测试](../tests/test_explore.py)
+- 核对业务断言、重复运行和失败证据。[规则测试](../tests/test_rules.py)
+- 查看报告如何呈现覆盖、问题和证据链接。[报告测试](../tests/test_report.py)
+- 对照底层 Appium、驱动和设备端源码及其许可。[上游源码资料](../references/README.md)

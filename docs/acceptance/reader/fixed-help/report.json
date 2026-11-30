@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "started_at": "2026-11-30T13:36:51+00:00",
+  "package": "dev.workbench.fixture.reader",
+  "environment": {
+    "package": "dev.workbench.fixture.reader",
+    "version": "1.1-fixed",
+    "android_version": "15",
+    "model": "SDY-AN00"
+  },
+  "mode": "retest",
+  "exploration": {
+    "pages": [],
+    "issues": [],
+    "coverage": [
+      {
+        "page": "",
+        "label": "目标包进程崩溃",
+        "path": [
+          {
+            "tap": {
+              "text": "Help"
+            }
+          }
+        ],
+        "status": "not_observed",
+        "attempts": [
+          {
+            "status": "not_observed",
+            "step": 1,
+            "reason": "走完原路径，本轮未观察到记录的系统异常"
+          },
+          {
+            "status": "not_observed",
+            "step": 1,
+            "reason": "走完原路径，本轮未观察到记录的系统异常"
+          }
+        ],
+        "reason": "复现 0/2 次，受阻 0 次"
+      }
+    ],
+    "limits": {
+      "repeats": 2
+    },
+    "summary": {
+      "attempts": 2,
+      "statuses": {
+        "not_observed": 2
+      }
+    }
+  },
+  "validation": {
+    "coverage": [],
+    "issues": []
+  },
+  "issues": [],
+  "errors": [],
+  "evidence_notes": [],
+  "rule_hashes": {},
+  "baseline": {
+    "issue": "UI-be4ca439803f",
+    "started_at": "2026-11-30T13:35:15+00:00",
+    "version": "1.0-buggy"
+  },
+  "finished_at": "2026-11-30T13:36:58+00:00",
+  "exit_code": 0
+}

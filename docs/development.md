@@ -2,6 +2,12 @@
 
 [返回项目首页](../README.md) · [运行指南](getting-started.md)
 
+## 功能测试工作台
+
+通过 `python -m workbench` 启动工具。`cli.py` 编排探索和复测。若要改变设备交互，修改 [Android 适配器](../workbench/android.py)。新增页面识别和导航策略时参考[探索器](../workbench/explore.py)，新增跨页面检查时参考[业务规则](../workbench/rules.py)和[自动规划的收藏检查](../workbench/probes.py)。两份 Markdown 清单由[报告模块](../workbench/report.py)生成。验收时可使用[带预置缺陷与修复版本的阅读器](acceptance/reader/README.md)。
+
+## 单项冒烟检查
+
 项目入口是一个 Python 脚本。要加一个功能，先判断它需要读取设备状态、发起设备操作，还是检查返回的界面树。五个函数都在[主程序](../smoke_settings.py)中。
 
 | 准备修改的行为 | 实现入口 | 从哪条测试开始 |

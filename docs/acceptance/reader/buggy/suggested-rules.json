@@ -1,0 +1,36 @@
+{
+  "rules": [
+    {
+      "id": "nav-8b809b065e74",
+      "name": "导航检查 · Book",
+      "steps": [
+        {
+          "tap": {
+            "text": "Details"
+          }
+        },
+        {
+          "expect": {
+            "text": "Book"
+          }
+        }
+      ]
+    },
+    {
+      "id": "nav-e0414ba21f71",
+      "name": "导航检查 · Empty shelf",
+      "steps": [
+        {
+          "tap": {
+            "text": "Library"
+          }
+        },
+        {
+          "expect": {
+            "text": "Empty shelf"
+          }
+        }
+      ]
+    }
+  ]
+}

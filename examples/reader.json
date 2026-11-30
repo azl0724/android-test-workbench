@@ -1,0 +1,48 @@
+{
+  "rules": [
+    {
+      "id": "shelf.persist",
+      "name": "收藏书籍后，重新启动仍能在书架中找到它",
+      "steps": [
+        {
+          "require": {
+            "text": "Reader home"
+          }
+        },
+        {
+          "tap": {
+            "text": "Details"
+          }
+        },
+        {
+          "tap": {
+            "text": "Save to library"
+          }
+        },
+        {
+          "tap": {
+            "text": "Library"
+          }
+        },
+        {
+          "expect": {
+            "text": "Atlas"
+          }
+        },
+        {
+          "restart": true
+        },
+        {
+          "tap": {
+            "text": "Library"
+          }
+        },
+        {
+          "expect": {
+            "text": "Atlas"
+          }
+        }
+      ]
+    }
+  ]
+}
