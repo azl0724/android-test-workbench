@@ -1,5 +1,6 @@
-"""Open Android Settings and verify its accessibility tree using Appium."""
+"""Launch Android Settings or an installed app and check its visible labels."""
 
+import argparse
 import json
 import os
 import re
@@ -48,23 +49,47 @@ def api(method, path, body=None):
         raise RuntimeError(f"{method} {path}: {exc.read().decode(errors='replace')}") from exc
 
 
-def readable(xml, package):
-    return any(
-        node.get("package") == package and node.get("displayed") != "false"
-        and any(node.get(key, "").strip() for key in ("text", "content-desc"))
-        for node in ET.fromstring(xml).iter()
-    )
+def readable(xml, package, expected_text=None):
+    for node in ET.fromstring(xml).iter():
+        if node.get("package") != package or node.get("displayed") == "false":
+            continue
+        labels = [node.get(key, "") for key in ("text", "content-desc")]
+        if expected_text is None:
+            if any(label.strip() for label in labels):
+                return True
+        elif expected_text in labels:
+            return True
+    return False
 
 
-def smoke():
+def smoke(package=None, expected_text=None):
+    if package is not None and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", package):
+        raise ValueError("Invalid Android package name")
+    if expected_text is not None and not expected_text.strip():
+        raise ValueError("Expected text cannot be empty")
+
     serial = pick_device(adb("devices", "-l"), os.environ.get("ANDROID_SERIAL"))
-    action = "android.settings.SETTINGS"
+    launcher = "android.intent.category.LAUNCHER"
+    if package is None:
+        action = "android.settings.SETTINGS"
+        intent = ["-a", action]
+    else:
+        action = "android.intent.action.MAIN"
+        intent = ["-a", action, "-c", launcher, "-p", package]
+
     output = adb("-s", serial, "shell", "cmd", "package", "resolve-activity",
-                 "--brief", "-a", action)
+                 "--brief", *intent)
     component = re.search(r"(?m)^([\w.]+)/([\w.$]+)\s*$", output)
     if not component:
-        raise RuntimeError(f"Could not resolve Settings: {output}")
-    package, activity = component.groups()
+        raise RuntimeError(f"Could not resolve launcher for {package or 'Settings'}: {output}")
+
+    resolved_package, activity = component.groups()
+    launch = {"component": f"{resolved_package}/{activity}", "action": action, "wait": True}
+    if package is not None:
+        if resolved_package != package:
+            raise RuntimeError(f"Expected launcher for {package}, got {resolved_package}")
+        launch["categories"] = [launcher]
+    package = resolved_package
     caps = {
         "platformName": "Android", "appium:automationName": "UiAutomator2",
         "appium:udid": serial, "appium:noReset": True, "appium:autoLaunch": False,
@@ -74,14 +99,15 @@ def smoke():
     path = "/session/" + session["sessionId"]
     try:
         api("POST", path + "/execute/sync", {"script": "mobile: startActivity",
-            "args": [{"component": package + "/" + activity, "action": action, "wait": True}]})
+            "args": [launch]})
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            if readable(api("GET", path + "/source"), package):
+            if readable(api("GET", path + "/source"), package, expected_text):
                 break
             time.sleep(0.5)
         else:
-            raise RuntimeError(f"No visible labeled node for {package} within 20 seconds")
+            label = "a visible label" if expected_text is None else repr(expected_text)
+            raise RuntimeError(f"Timed out waiting for {label} in {package}")
     finally:
         # Keep the UI failure when both the test and the cleanup fail.
         active_error = sys.exc_info()[1]
@@ -91,11 +117,16 @@ def smoke():
             if active_error is None:
                 raise
             active_error.add_note(f"Session cleanup also failed: {cleanup_error}")
-    print(f"PASS: {package} UI is readable on {serial}")
+    result = "UI is readable" if expected_text is None else f"found {expected_text!r}"
+    print(f"PASS: {package} {result} on {serial}")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", help="Android package name (default: system Settings)")
+    parser.add_argument("--expect-text", help="Exact visible text or accessibility description")
+    args = parser.parse_args()
     try:
-        smoke()
-    except (RuntimeError, OSError, URLError, subprocess.TimeoutExpired, ET.ParseError) as exc:
+        smoke(package=args.package, expected_text=args.expect_text)
+    except (RuntimeError, ValueError, OSError, URLError, subprocess.TimeoutExpired, ET.ParseError) as exc:
         sys.exit(f"FAIL: {exc}" + "".join(f"\n{note}" for note in getattr(exc, "__notes__", ())))

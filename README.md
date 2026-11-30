@@ -27,6 +27,14 @@ adb devices -l
 python smoke_settings.py
 ```
 
+要检查其他已安装 App，可以指定包名和期望在启动后出现的文字。例如测试阅读器首页时，将下面的示例包名替换为手机上阅读器的实际包名，将“书架”替换为页面上的实际文字。可以用 `adb shell pm list packages -3` 查看已安装的第三方应用包名。
+
+```powershell
+python smoke_settings.py --package com.example.reader --expect-text "书架"
+```
+
+工具会打开该应用的桌面入口，并等待目标包中的可见控件出现完全匹配的文字或无障碍描述。省略 `--expect-text` 时，只检查是否读到了该应用的一个可见标签。用例成功以退出码 0 结束。
+
 ## 参考资料与后续开发
 
 [参考资料目录](references/) 保存三个上游项目的源码快照、版本、校验值和许可信息。设备用例通过标准库向独立服务发起请求，运行和测试均可在单独检出主项目代码时完成。
