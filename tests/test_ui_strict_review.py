@@ -153,8 +153,10 @@ class StrictReviewTests(unittest.TestCase):
             return original(journal, kind, **data)
         try:
             with patch.object(Journal, "append", delay):
+                result = t.request("tap", edge="a", item="A", semantic_context=["H", 0])
+                self.assertEqual(result["page"], "A")
                 with self.assertRaisesRegex(Halt, "time_limit"):
-                    t.request("tap", edge="a", item="A", semantic_context=["H", 0])
+                    t.check_business()
         finally:
             t.close(); j.append("finish", complete=False); j.close()
         self.assertEqual(rebuild(j.path)["dispatches"]["1"]["status"], "completed")

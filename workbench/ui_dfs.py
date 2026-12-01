@@ -33,10 +33,10 @@ class Explorer:
                             reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id,
                             target=edge["target"], actual_target=actual_target)
 
-    def viewport_record(self, snapshot, viewport, status, reason, depth):
+    def viewport_record(self, snapshot, viewport, status, reason, depth, dispatch_id=None):
         self.journal.append("coverage", page=snapshot["page"], viewport=viewport,
                             control="__viewport__", item="__viewport__", status=status,
-                            reason=reason, depth=depth, path=list(self.active))
+                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id)
 
     def align(self, current, parent):
         if current["page"] != parent["page"]:
@@ -76,7 +76,8 @@ class Explorer:
         raise Halt("restore_unverified")
 
     def visit(self, snapshot, depth):
-        self.transport.check_business()
+        # Archive an already accepted observation before checking whether more
+        # work may start. This performs no transport I/O after the deadline.
         page = snapshot["page"]
         if page in self.active:
             return
@@ -87,13 +88,11 @@ class Explorer:
                                                if snapshot["same_page_scroll"] else []),
                             signature=hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
                             path=[*self.active, page])
-        self.transport.check_business()
         self.active.append(page)
         remaining = self.depth_limit - depth
         try:
             scrolls = 0
             while True:
-                self.transport.check_business()
                 if snapshot["same_page_scroll"]:
                     # Register every known in-domain viewport before any dispatch.
                     for viewport in range(snapshot["viewport"] + 1, snapshot["views"]):
@@ -101,7 +100,7 @@ class Explorer:
                 controls = sorted(snapshot["controls"], key=lambda c: (c["id"], c["item"]))
                 for edge in controls:
                     self.record(snapshot, edge, "discovered", "inventory", depth)
-                    self.transport.check_business()
+                self.transport.check_business()
                 for edge in controls:
                     key = (page, snapshot["viewport"], edge["id"], edge["item"])
                     if edge["kind"] == "display":
@@ -180,10 +179,12 @@ class Explorer:
                     self.complete = False
                     break
                 snapshot = self.observe("scroll", viewport=snapshot["viewport"] + 1,
+                                        semantic_context=[page, snapshot["viewport"]],
                                         category="user_action")
                 if snapshot["page"] != page:
                     raise Halt("scroll_page_mismatch")
-                self.viewport_record(snapshot, snapshot["viewport"], "observed", "viewport_observed", depth)
+                self.viewport_record(snapshot, snapshot["viewport"], "observed", "viewport_observed", depth,
+                                     self.transport.last_completed_dispatch)
                 scrolls += 1
         finally:
             self.active.pop()

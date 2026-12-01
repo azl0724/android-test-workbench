@@ -198,9 +198,9 @@ class FixtureTransport:
                     self.journal.append("late_receipt", dispatch_id=key, reason="after_cutoff",
                                         observed_at=decision_at)
                     raise Halt("execution_unknown")
-                if not cleanup and self.now() >= self.deadline:
-                    self.revoked = True
-                    raise Halt("time_limit")
+                # A timely sealed observation remains available for archival even
+                # when durable terminal persistence crosses the business cutoff.
+                # Every subsequent dispatch still checks the absolute deadline.
                 self.last_completed_dispatch = key
                 return result
 

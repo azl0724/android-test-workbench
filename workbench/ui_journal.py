@@ -57,10 +57,27 @@ def reduce_events(events, damaged=False):
             else:
                 report["pages"].append(data)
         elif kind == "coverage":
-            if data.get("control") == "__viewport__" and data.get("reason") == "viewport_observed":
-                observed_viewports.add((data["page"], data["viewport"]))
-                pending_viewports.discard((data["page"], data["viewport"]))
-            if data["status"] == "operated":
+            if data.get("reason") == "viewport_observed":
+                dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
+                intent, terminal = dispatch.get("intent", {}), dispatch.get("terminal", {})
+                observation, receipt = terminal.get("observation", {}), terminal.get("receipt", {})
+                source = intent.get("source")
+                matched = (data.get("status") == "observed" and
+                           data.get("control") == data.get("item") == "__viewport__" and
+                           dispatch.get("status") == "completed" and intent.get("operation") == "scroll" and
+                           isinstance(source, list) and len(source) == 2 and source[0] == data.get("page") and
+                           intent.get("action", {}).get("viewport") == data.get("viewport") and
+                           receipt.get("operation") == "scroll" and receipt.get("executed") is True and
+                           [receipt.get("source_page"), receipt.get("source_viewport")] == source and
+                           observation.get("allowed") is True and observation.get("page") == data.get("page") and
+                           observation.get("viewport") == data.get("viewport"))
+                if matched:
+                    observed_viewports.add((data["page"], data["viewport"]))
+                    pending_viewports.discard((data["page"], data["viewport"]))
+                else:
+                    damaged = True
+                    data = {**data, "status": "blocked", "reason": "viewport_evidence_missing"}
+            if data["status"] == "operated" or data.get("reason") in {"click_completed", "navigation_reached", "known_expansion"}:
                 dispatch = report["dispatches"].get(data.get("dispatch_id"))
                 intent = dispatch["intent"] if dispatch else {}
                 action = intent.get("action", {})
@@ -76,7 +93,8 @@ def reduce_events(events, damaged=False):
                                  receipt.get("source_viewport") == data.get("viewport") and
                                  receipt.get("edge") == data.get("control") and receipt.get("item") == data.get("item"))
                 reached = (observation.get("allowed") is True and observation.get("page") == data.get("target"))
-                if not matched_click or data.get("reason") in {"navigation_reached", "known_expansion"} and not reached:
+                if (data["status"] != "operated" or not matched_click or
+                        data.get("reason") in {"navigation_reached", "known_expansion"} and not reached):
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
             report["coverage"].append(data)
@@ -174,10 +192,16 @@ def rebuild(path):
                     raise ValueError("viewport")
                 if "dispatch_id" in data and data["dispatch_id"] is not None and not isinstance(data["dispatch_id"], str):
                     raise ValueError("coverage dispatch")
-                if data["status"] == "operated" and (not all(isinstance(data.get(k), str) and data[k]
+                if (data["status"] == "operated" or data.get("reason") in
+                        {"click_completed", "navigation_reached", "known_expansion"}) and (not all(isinstance(data.get(k), str) and data[k]
                         for k in ("page", "control", "item", "target", "dispatch_id")) or
                         type(data.get("viewport")) is not int):
                     raise ValueError("operated provenance fields")
+                if data.get("reason") == "viewport_observed" and (
+                        not all(isinstance(data.get(k), str) and data[k]
+                                for k in ("page", "control", "item", "dispatch_id")) or
+                        type(data.get("viewport")) is not int):
+                    raise ValueError("viewport provenance fields")
             if kind == "health" and data["status"] not in {"ready", "finished", "quarantined"}:
                 raise ValueError("health status")
             if kind == "error" and not isinstance(data["reason"], str):

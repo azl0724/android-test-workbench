@@ -103,3 +103,15 @@ python -m workbench rebuild-ui --journal RUN_DIR/journal.jsonl --output NEW_DIR
 独立回归位于 `tests/test_ui_strict_review.py`。首批五个反例在原提交全部失败，修复后通过；另有及时回执/日志慢、未知终态冲突、真实点击/目标、restart 假引用、源/视口/条目/目标错配等正反例。使用实际匿名管道和 Python 子进程；看门狗断言发生在日志仍被 Event 阻塞时，之后才释放日志。没有设备或外部系统参与。
 
 本轮全量169项本地测试及14组正式CLI归档/离线重建通过，旧归档仍为0/0/1且输入hash未变；环境仍为Darwin arm64 / Python 3.12.13。新SHA的CI与独立复审尚待执行；S2真实读写、Appium及真机仍未测。
+
+## 结论证据与及时观察归档修复
+
+输入远端 `e33794813b7c339e365afca59c9f243967337561` 与本地父 `d976662c65084048878c9189721990e2d8e978bf` 的完整 tree 均为 `dd8bfddbbe03b689f5a7d7b5e3aef5c368b2a662`，已只读核对；两个 commit 身份保持区别。
+
+- 结论驱动证据检查：`click_completed`、`navigation_reached`、`known_expansion` 均要求 operated 状态及真实匹配的 tap；变成 observed 也需接受完整证据检查。到达结论仍核对源页、源视口、控件、条目及目标观察。错误结论转为证据不足，保留已有页面和失败，退出 2。
+- 及时决定与慢归档分离：运输在同一锁内封存截止前完成的决定，terminal 落盘跨截止时仍向探索器返回已接受观察。探索器先验证首页锚点/目标，然后仅归档页面、已知视口和控件，以及已完成点击/目标事实，再检查是否还有业务时间。后续业务派发继续受绝对截止约束；整轮退出 2。迟到回执仍为 unknown，清理独立看门狗保持不变。
+- 视口清除需真实 scroll 证据：viewport_observed 必须为 observed，带完整页/视口/dispatch 引用；intent、实际运输回执、目标观察须匹配同一页及所请求视口。缺字段的坏后缀在类型解析阶段截断并保留有效前缀；语义不匹配标记证据不足，待测视口不被清掉。
+
+新增 `tests/test_ui_conclusions.py` 共 8 项（含子用例）。同一测试文件在原始本地父提交导出的源码上执行，8 项均未通过，汇总 failures=8/errors=2（含三个子用例失败）；其中 observed 假到达无既有失败时原实现错误退出 0，有既有失败时错误退出 1。修复后 8 项通过。及时首页和 tap 两例均使用实际管道/子进程，在 350ms 预算的约 325ms 接受回执，terminal 写入注入 430ms 延迟；断言页与视口保存、真实请求序列截止后只有清理、在线报告等于离线重建。坏视口后缀另经实际 rebuild-ui 子进程验证部分报告。
+
+本轮 Darwin arm64 / Python 3.12.13 全量 177 项通过（原 113 项保留）；14 组正式 CLI/重建验收通过，旧归档退出码 0/0/1 且输入 hash 未变。只调整旧及时回执测试的返回契约：completed 观察可归档，后续 check_business 仍报 time_limit；不是放松截止。设备/Appium/S2、Python 3.11、新提交 CI 与独立复审均未执行。发布仍经 dots → Muse 更新原 Draft PR，独立 Astra 审准确新远端 SHA。
