@@ -27,6 +27,8 @@
 
 ## 运行验证
 
+离线 compare 的实现与子进程回归位于 `workbench/compare.py`、`tests/test_compare.py`。用 `python scripts/verify_comparisons.py --output artifacts/compare-acceptance` 实跑三份归档的 0/0/1 退出码和内容；每次使用新输出目录。[对照语义与 CI](comparison.md)
+
 在仓库根目录使用 Python 3.11+ 运行以下命令。测试以模拟响应代替 ADB 和 WebDriver，可以在没有手机的电脑上执行。
 
 ```powershell

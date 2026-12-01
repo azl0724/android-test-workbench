@@ -45,6 +45,10 @@ def parser():
     replay = commands.add_parser("retest", help="复测上一次报告中的一个问题")
     replay.add_argument("--report", type=Path, required=True)
     replay.add_argument("--issue", required=True)
+    compare = commands.add_parser("compare", help="离线对照旧报告与一次单问题复测")
+    compare.add_argument("--baseline", type=Path, required=True)
+    compare.add_argument("--current", type=Path, required=True)
+    compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
@@ -190,7 +194,12 @@ def execute(args, device_factory=AndroidDevice):
 
 def main(argv=None):
     try:
-        code, folder = execute(parser().parse_args(argv))
+        args = parser().parse_args(argv)
+        if args.command == "compare":
+            from .compare import execute_compare
+            code, folder = execute_compare(args)
+        else:
+            code, folder = execute(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(f"配置或结果写入失败：{exc}", file=sys.stderr)
         return 2
