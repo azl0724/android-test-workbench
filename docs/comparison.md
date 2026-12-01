@@ -32,6 +32,16 @@ schema 仅支持整数 1；package 须非空且相同；所有顶层问题 ID �
 
 ## 真实归档的离线验收
 
+### 证据一致性与输出保护
+
+断言的 operation 必须与轨迹中的“应显示 / 应消失”一致；声称 passed 的末步须为有效断言。
+同规则后续断言的失败按各自 ID 和轨迹核对，不重复计入旧目标；完整间歇复现仍退出 1。
+来源 exit_code=2、包归属冲突、汇总类型或次数矛盾均标为不完整，保留可明确归属的失败，退出 2。
+有额外 coverage 时仍保留唯一目标路径的逐次证据。嵌套过深的 JSON 作为输入错误退出 2。
+两份结果包含原路径或目标 rule hash。Markdown 单独验证标签、完整性、次数和未复测范围。
+输出禁止落入本产品的 references/ 或 docs/acceptance/ 树；写失败仅清理本次创建且 inode 未变的文件。
+CI 以原始 commit 对象记录检出与 PR head 的 tree/parent，避免浅检出隐藏父提交。
+
 ```sh
 python -m unittest discover -s tests -v
 python scripts/verify_comparisons.py --output artifacts/compare-acceptance

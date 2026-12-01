@@ -1,0 +1,217 @@
+"""Regression cases supplied by independent Astra review of PILOT-001."""
+import copy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from workbench.compare import compare_reports, load_report, write_comparison
+from workbench.cli import fingerprint
+from workbench.rules import run_rules
+
+ROOT = Path(__file__).resolve().parents[1]
+ARCHIVE = ROOT / "docs/acceptance/reader"
+
+
+def report(name):
+    return load_report(ARCHIVE / name / "report.json")
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.counter = 0
+
+    def cli(self, current, expected=2, old=None):
+        self.counter += 1
+        folder = self.root / str(self.counter)
+        folder.mkdir()
+        inputs = folder / "baseline.json", folder / "current.json"
+        for path, value in zip(inputs, (old or report("buggy"), current)):
+            path.write_text(json.dumps(value), encoding="utf-8")
+        before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs]
+        output = folder / "output"
+        result = subprocess.run([sys.executable, "-m", "workbench", "compare", "--baseline", str(inputs[0]),
+                                 "--current", str(inputs[1]), "--output", str(output)],
+                                cwd=ROOT, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertEqual(before, [hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs])
+        self.assertNotIn("Traceback", result.stderr)
+        if not (output / "comparison.json").exists():
+            return None, ""
+        return json.loads((output / "comparison.json").read_text()), (output / "comparison.md").read_text()
+
+    def test_operation_must_agree_with_target_and_final_assertion(self):
+        for op in ("expect_absent", "tap", [], {}):
+            current = report("fixed-shelf")
+            current["validation"]["coverage"][0]["attempts"][0]["operation"] = op
+            data, _ = self.cli(current)
+            self.assertIsNotNone(data)
+            self.assertFalse(data["complete"])
+        current = report("fixed-shelf")
+        a = current["validation"]["coverage"][0]["attempts"][0]
+        a.update(step=11, operation="tap")
+        a["steps"].append("点击 text='Later'")
+        self.cli(current)
+
+    def test_source_exit_two_and_environment_package_conflicts(self):
+        for name in ("fixed-help", "crash-repeat"):
+            for key in ("exit_code", "environment"):
+                current = report(name)
+                if key == "exit_code":
+                    current[key] = 2
+                else:
+                    current[key]["package"] = "other.package"
+                data, _ = self.cli(current)
+                self.assertFalse(data["complete"])
+                if name == "crash-repeat":
+                    self.assertEqual(data["outcome"], "reproduced")
+                    self.assertEqual(data["counts"]["failures"], 2)
+
+    def test_help_nested_failure_already_fixed(self):
+        current = report("fixed-help")
+        current["exploration"]["issues"] = [report("buggy")["issues"][0]]
+        data, _ = self.cli(current)
+        self.assertTrue(any("镜像" in reason for reason in data["reasons"]))
+
+    def test_real_rule_engine_two_assertions_do_not_pollute_target(self):
+        rule = dict(id="two", name="two assertions", timeout=0,
+                    steps=[{"expect": {"text": "A"}}, {"expect": {"text": "B"}}])
+
+        class Device:
+            def __init__(self, mixed):
+                self.round = 0
+                self.mixed = mixed
+
+            def restart(self):
+                self.round += 1
+
+            def source(self):
+                text = "A" if self.mixed and self.round == 2 else "Other"
+                return '<node package="example.reader" text="' + text + '"/>'
+
+        baseline_result = run_rules(Device(False), "example.reader", [rule], repeats=2)
+        current_result = run_rules(Device(True), "example.reader", [rule], repeats=2)
+        old = dict(schema=1, package="example.reader", started_at="baseline", environment={"version": "v1"},
+                   mode="run", issues=baseline_result["issues"], validation=baseline_result,
+                   exploration={"coverage": [], "issues": []}, rule_hashes={"two": fingerprint(rule)}, errors=[])
+        current = copy.deepcopy(old)
+        current.update(mode="retest", baseline={"issue": "rule:two:1", "started_at": "baseline", "version": "v1"},
+                       validation=current_result, issues=current_result["issues"], exit_code=1)
+        data, _ = self.cli(current, expected=1, old=old)
+        self.assertEqual(data["counts"], dict(total=2, valid=2, failures=1))
+        self.assertTrue(data["complete"])
+        self.assertEqual(data["outcome"], "reproduced")
+
+    def test_extra_coverage_preserves_unambiguous_failure(self):
+        current = report("crash-repeat")
+        row = current["exploration"]["coverage"][0]
+        row["status"] = "mixed"
+        row["attempts"][1] = dict(status="blocked", step=1)
+        current["exploration"]["summary"]["statuses"] = dict(reproduced=1, blocked=1)
+        for issue in (current["issues"][0], current["exploration"]["issues"][0]):
+            issue.update(observed=1, failures=1, occurrences=1)
+        current["exploration"]["coverage"].append(dict(path=[], status="blocked", attempts=[]))
+        data, _ = self.cli(current)
+        self.assertEqual(data["counts"], dict(total=2, valid=1, failures=1))
+        self.assertEqual(data["outcome"], "reproduced")
+
+    def test_malformed_business_operation_preserves_other_failure(self):
+        current = report("fixed-shelf")
+        current["validation"] = copy.deepcopy(report("buggy")["validation"])
+        current["issues"] = copy.deepcopy(current["validation"]["issues"])
+        current["validation"]["coverage"][0]["attempts"][1]["operation"] = []
+        data, _ = self.cli(current)
+        self.assertIsNotNone(data)
+        self.assertEqual(data["outcome"], "reproduced")
+        self.assertEqual(data["counts"]["failures"], 1)
+
+    def test_system_id_and_counter_types_and_occurrences(self):
+        current = report("crash-repeat")
+        for issue in (current["issues"][0], current["exploration"]["issues"][0]):
+            issue["id"] = "UI-other"
+        self.cli(current)
+        current = report("crash-repeat")
+        for issue in (current["issues"][0], current["exploration"]["issues"][0]):
+            issue["occurrences"] = 0
+        data, _ = self.cli(current)
+        self.assertEqual(data["counts"]["failures"], 2)
+        current = report("fixed-help")
+        current["exploration"]["coverage"][0]["attempts"] = current["exploration"]["coverage"][0]["attempts"][:1]
+        current["exploration"]["limits"]["repeats"] = 1
+        current["exploration"]["summary"] = dict(attempts=1, statuses={"not_observed": True})
+        self.cli(current)
+
+    def test_protected_trees_preflight_before_any_mkdir(self):
+        data = compare_reports(report("buggy"), report("fixed-help"))
+        for path in (ROOT / "references/new-comparison", ROOT / "docs/acceptance/reader/new-comparison"):
+            with patch.object(Path, "mkdir") as mkdir:
+                with self.assertRaises(ValueError):
+                    write_comparison(path, data)
+                mkdir.assert_not_called()
+
+    def test_partial_second_write_cleanup_and_preexisting_file(self):
+        data = compare_reports(report("buggy"), report("fixed-help"))
+        file = self.root / "file"
+        file.write_text("keep")
+        with self.assertRaises((ValueError, OSError)):
+            write_comparison(file, data)
+        self.assertEqual(file.read_text(), "keep")
+        output = self.root / "output"
+        original = Path.open
+
+        class BrokenStream:
+            def __init__(self, stream): self.stream = stream
+            def fileno(self): return self.stream.fileno()
+            def __enter__(self): return self
+            def __exit__(self, *args): self.stream.close()
+            def close(self): self.stream.close()
+            def write(self, body):
+                self.stream.write("partial")
+                raise OSError("second write failed")
+
+        def open_file(path, *args, **kwargs):
+            stream = original(path, *args, **kwargs)
+            return BrokenStream(stream) if path.name == "comparison.md" else stream
+
+        with patch.object(Path, "open", open_file), self.assertRaises(OSError):
+            write_comparison(output, data)
+        self.assertEqual(list(output.iterdir()), [])
+        # Failure at context entry leaves an empty file unless ownership is
+        # recorded immediately after exclusive creation, before __enter__.
+        def fail_enter(self):
+            raise OSError("second enter failed")
+        with patch.object(BrokenStream, "__enter__", fail_enter), patch.object(Path, "open", open_file):
+            with self.assertRaises(OSError):
+                write_comparison(output, data)
+        self.assertEqual(list(output.iterdir()), [])
+
+    def test_markdown_independent_labels_scope_and_identity(self):
+        for name, label, code in (("fixed-shelf", "同规则本轮验证通过", 0),
+                                  ("fixed-help", "本轮未观察到原异常", 0), ("crash-repeat", "本轮仍复现", 1)):
+            current = report(name)
+            data, md = self.cli(current, expected=code)
+            self.assertIn(current["baseline"]["issue"], md)
+            self.assertIn(label, md)
+            self.assertIn("完整性：完整", md)
+            self.assertIn("本轮未复测", md)
+            self.assertIn("总尝试 2 / 有效 2 / 失败 " + str(data["counts"]["failures"]), md)
+            if name == "fixed-shelf":
+                self.assertIn(current["rule_hashes"]["auto.library-persistence"], md)
+            else:
+                self.assertIn("Help", md)
+
+    def test_deep_json_is_clean_exit_two(self):
+        bad = self.root / "deep.json"
+        bad.write_text('[' * 2000 + '0' + ']' * 2000)
+        result = subprocess.run([sys.executable, "-m", "workbench", "compare", "--baseline", str(bad),
+                                 "--current", str(ARCHIVE / "fixed-help/report.json"),
+                                 "--output", str(self.root / "out")], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("Traceback", result.stderr)
