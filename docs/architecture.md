@@ -11,6 +11,7 @@
 | 导航探索 | 识别可访问页面和候选操作，记录路径、操作限制与观察到的系统异常 | [explore.py](../workbench/explore.py) |
 | 业务验证 | 校验规则、重复操作、等待预期结果、汇总失败及受阻原因 | [rules.py](../workbench/rules.py) |
 | 报告生成 | 将执行记录整理为覆盖清单、问题清单和机器可读 JSON | [report.py](../workbench/report.py) |
+| 离线单目标对照 | 在设备执行前分派 compare，只读两份报告，关联目标、逐次计数并独立标记完整性 | [compare.py](../workbench/compare.py) |
 
 ## 从启动到报告
 

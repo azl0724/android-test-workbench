@@ -32,6 +32,16 @@ python -m workbench run --package com.example.reader
 python -m workbench run --package dev.workbench.fixture.reader --rules examples/reader.json --repeats 2
 ```
 
+## 离线对照一次复测
+
+已有报告时，无需连接设备即可判断单个旧问题本轮通过、仍复现、未观察到或证据不足；其他旧问题明确列为未复测。[结果语义与验收](docs/comparison.md)
+
+```sh
+python -m workbench compare --baseline docs/acceptance/reader/buggy/report.json --current docs/acceptance/reader/fixed-help/report.json --output artifacts/compare-help
+```
+
+生成 `comparison.json` 与 `comparison.md`；有效失败退出 1，不完整或无效输入退出 2。每次使用独立空目录。
+
 ## 工作原理
 
 ```mermaid

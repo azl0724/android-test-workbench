@@ -1,6 +1,6 @@
 # AI 团队试点说明（PILOT-001）
 
-本文件完整保存本次试点的目标、范围、验收、角色、标识和分阶段状态，由 CTO 定义内容、Muse 发布到产品仓；产品实现由 Codex 在后续阶段完成。
+本文件保存试点目标、范围、验收、角色与阶段记录。CTO 对范围/验收负责，Codex 对产品实现与验证负责，Astra 对独立审查负责；Muse 代理发布记录不转移上述内容责任。
 
 ## 标识
 
@@ -11,9 +11,9 @@
 - 基准提交 base_sha：`84f90cfd69b3479b74534798a86debf6877059f6`
 - 任务 Issue：https://github.com/azl0724/android-test-workbench/issues/1 （Issue #1，Muse 创建 id `6699422780`）
 - 实施分支：`pilot/retest-comparison-v1`（起始 SHA = 基准提交，建分支时 main 已核对等于该 SHA）
-- 启动 PR：Draft PR，标题 `[PILOT-001] 离线复测对照与 AI 团队交付验证`（链接以 PR 创建回执为准，见 Issue/PR 记录）
+- 启动及实施 PR：[Draft PR #2](https://github.com/azl0724/android-test-workbench/pull/2)，标题 `[PILOT-001] 离线复测对照与 AI 团队交付验证`
 - 治理总验收：https://github.com/azl0724/agent-company/issues/4
-- 内容责任（content_owner）：CTO；GitHub 管理：Muse；当前发送方：Muse；当前接收方：dots
+- 内容责任：CTO（范围/验收）、Codex（实现/验证）、Astra（独立审查）；GitHub 管理：Muse。启动发布为 Muse → dots；实施结果为 Codex → dots → Muse。
 
 ## 目标
 
@@ -31,7 +31,11 @@
 5. CLI 退出码：目标复测有效通过/本轮未观察到 = 0；目标失败仍存在 = 1；无效输入或目标证据不足 = 2。其他旧问题未复测是范围说明，不能汇总成全量通过。有效失败应正常产出对照。畸形 JSON、不支持 schema、错 package、错基线、重复 ID、哈希缺失/改变都明确失败。
 6. JSON 与 Markdown 结论、次数和范围一致；沿用安全文字呈现；不改输入、不覆盖既有输出，补文档及有意义的回归测试。
 
-不在本轮范围：产品代码实现（本文件发布阶段仅启动记录与文档）、设备实测、多问题批量复测对照。
+历史启动发布阶段仅交两份文档，该限制只适用于启动阶段。PILOT-001 整体包含产品实现、测试、文档和 CI；设备实测、多问题批量复测对照仍在本轮范围之外。
+
+本次沿用 [Draft PR #2](https://github.com/azl0724/android-test-workbench/pull/2)。[独立 Astra 设计通过记录](https://github.com/azl0724/android-test-workbench/pull/2#issuecomment-7283393653)的受审启动 head 为 `ca400864bc675873e122bdf56949fb85bb1320a4`；设计通过不等于后续代码审查通过。
+
+实现入口与退出码优先级见 [离线复测对照](comparison.md)。观察到失败且受阻/中断时保留 reproduced 与失败数、complete=false、总体退出 2；完整间歇复现退出 1。
 
 ## 工程要求
 
@@ -47,20 +51,21 @@
 - dots 用原生接口派独立 Astra `gpt-6.2-astra`/`max`（设计审查、代码审查）与真实 Codex（开发总负责），并回传结果与回执。
 - Codex 经官方接口委派有限 DeepSeek 子任务并复核；DeepSeek 账号路由尚未验收（见下），不代演。
 - 作者不自批自合；设计通过后才开发；代码审查按精确 head 进行，有问题经原链路（Muse → dots → Codex）修复并复审。
+- 结果、阻塞、返工与复审沿 Astra/Codex → dots → Muse → GitHub 回传；DeepSeek → Codex 亲自复核，之后由 Codex → dots 回传。消息责任与开发、独立审查责任分别保留。
 
 ## 分阶段状态
 
 | 阶段 | 状态 | 证据/说明 |
 |---|---|---|
-| ① 启动记录（Issue + 启动文档 + Draft PR） | 进行中 | Issue #1 已创建；本文件与 AGENTS.md 由 Muse 发布到 `pilot/retest-comparison-v1`；Draft PR 随后创建 |
-| ② 设计审查（Astra `gpt-6.2-astra`/`max`，经 dots） | 未开始 | 等 Draft PR 启动信封（kind=pilot.design_review.request）被 dots 接收 |
-| ③ 开发（Codex） | 未开始 | 设计通过后才开发；Codex 尚未写产品代码 |
+| ① 启动记录（Issue + 启动文档 + Draft PR） | 已发布 | Issue #1、Draft PR #2，启动 head 为 ca400864bc675873e122bdf56949fb85bb1320a4 |
+| ② 设计审查（Astra `gpt-6.2-astra`/`max`，经 dots） | 设计通过 | 仅针对上述启动 head，见设计通过评论 |
+| ③ 开发（Codex） | 实施与验证 | compare、回归测试、文档与 CI 沿同一分支和 PR 交付；精确 SHA 随回执登记 |
 | ④ 独立代码审查（Astra，按精确 head） | 未开始 | 有问题经原链路修复复审 |
-| ⑤ CI（GitHub Actions 离线测试） | 未开始 | 随开发阶段配置 |
+| ⑤ CI（GitHub Actions 离线测试） | 已配置，实际运行另登记 | Python 3.11/3.12 离线 matrix，具体运行必须绑定提交 |
 | ⑥ CTO 验收 | 未开始 | CI、实际审查、产品归档齐全后交 CTO |
 
 ## 两类通过分列登记
 
-- **产品通过**：compare 功能达到上述功能与工程验收条件，由 CTO 验收登记。当前：未达成（未开发）。
+- **产品通过**：由 CTO 按功能与工程验收条件登记；实现、本地测试、CI、独立代码审查和最终验收分别记录，当前尚待完整验收。
 - **完整团队通过**：在产品通过之外，另需真实 DeepSeek 有限子任务经官方接口委派、由 Codex 复核的真实回执。当前：未达成。
 - **DeepSeek 接入未完成（明确保留）**：DeepSeek 账号路由尚未验收，本试点任何阶段不得以模拟、代演或角色署名冒充 DeepSeek 已接入；缺项留真实门禁，先做不依赖它的独立工程工作。

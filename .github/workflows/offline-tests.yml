@@ -1,0 +1,45 @@
+name: Offline Python tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      # Official releases verified during PILOT-001 implementation.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Record checked-out commit and PR head
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p artifacts/comparisons
+          {
+            git rev-parse HEAD
+            git show -s --format='parents=%P'
+            printf 'event_sha=%s\npr_head=%s\n' "$GITHUB_SHA" "$PR_HEAD"
+            python --version
+          } | tee artifacts/comparisons/checkout.txt
+      - name: Offline unit and CLI regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Assert actual CLI archive exits 0, 0, 1 and report contents
+        run: python scripts/verify_comparisons.py --output artifacts/comparisons
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: comparisons-python-${{ matrix.python }}
+          path: artifacts/comparisons
+          if-no-files-found: error
