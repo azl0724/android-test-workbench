@@ -373,20 +373,37 @@ class CompareTests(unittest.TestCase):
         self.assertEqual((output / "unrelated").read_text(), "keep")
 
     def test_file_created_between_output_check_and_open_is_preserved(self):
+        import os
         data = compare_reports(self.old, self.current)
         output = self.root / "race"
-        original = Path.open
+        original = os.link
 
-        def create_second(path, *args, **kwargs):
+        def create_second(source, path):
             if path.name == "comparison.md":
-                with original(path, "w") as stream:
-                    stream.write("someone else")
-            return original(path, *args, **kwargs)
+                path.write_text("someone else")
+            return original(source, path)
 
-        with patch.object(Path, "open", create_second), self.assertRaises(FileExistsError):
+        with patch("workbench.compare.os.link", create_second), self.assertRaises(FileExistsError):
             write_comparison(output, data)
         self.assertEqual((output / "comparison.md").read_text(), "someone else")
         self.assertFalse((output / "comparison.json").exists())
+
+    def test_replaced_published_file_survives_later_publication_failure(self):
+        import os
+        data = compare_reports(self.old, self.current)
+        output = self.root / "replaced"
+        original = os.link
+        def fail_second(source, path):
+            if path.name == "comparison.md":
+                first = output / "comparison.json"
+                first.unlink()
+                first.write_text("user replacement")
+                raise OSError("publish failed")
+            return original(source, path)
+        with patch("workbench.compare.os.link", fail_second), self.assertRaises(OSError):
+            write_comparison(output, data)
+        self.assertEqual([p.name for p in output.iterdir()], ["comparison.json"])
+        self.assertEqual((output / "comparison.json").read_text(), "user replacement")
 
     def test_cli_output_cannot_overwrite_inputs(self):
         baseline = self.root / "comparison.json"

@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from .report import _literal
@@ -352,24 +353,31 @@ def write_comparison(folder, data):
     contents = {"comparison.json": json.dumps(data, ensure_ascii=True, indent=2, allow_nan=False) + "\n",
                 "comparison.md": markdown(data)}
     created = []
+    # Private, same-filesystem staging: no final name exists before identity is
+    # known and both bodies are closed. Hard-link publication never overwrites.
+    staging = Path(tempfile.mkdtemp(prefix=".comparison-", dir=folder))
+    prepared = []
     try:
         for name, body in contents.items():
-            path = folder / name
+            path = staging / name
             stream = path.open("x", encoding="utf-8", newline="\n")
             try:
                 try:
                     stat = os.fstat(stream.fileno())
                 except OSError:
-                    # Resolve the still-open descriptor, never the pathname:
-                    # a replacement path must not become our cleanup target.
-                    stat = os.stat(stream.fileno())
-                    created.append((path, stat.st_dev, stat.st_ino))
+                    # Preserve the metadata failure even if the alternate
+                    # descriptor query works. Cleanup owns only private staging.
+                    os.stat(stream.fileno())
                     raise
-                created.append((path, stat.st_dev, stat.st_ino))
                 with stream:
                     stream.write(body)
+                prepared.append((name, stat.st_dev, stat.st_ino))
             finally:
                 stream.close()
+        for name, dev, ino in prepared:
+            path = folder / name
+            os.link(staging / name, path)
+            created.append((path, dev, ino))
     except BaseException:
         for path, dev, ino in created:
             try:
@@ -379,6 +387,12 @@ def write_comparison(folder, data):
             except FileNotFoundError:
                 pass
         raise
+    finally:
+        # These names belong to our mode-0700 directory, not public output
+        # paths. Their cleanup requires no descriptor metadata to succeed.
+        for name in contents:
+            (staging / name).unlink(missing_ok=True)
+        staging.rmdir()
 
 
 def execute_compare(args):

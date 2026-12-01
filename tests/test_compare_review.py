@@ -23,6 +23,47 @@ def report(name):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_persistent_descriptor_metadata_failure_cli_leaves_no_artifacts(self):
+        output = self.root / "persistent-output"
+        receipt = self.root / "fault.json"
+        code = '''
+import json, os, sys
+from pathlib import Path
+from unittest.mock import patch
+from workbench.cli import main
+real_fstat, real_stat = os.fstat, os.stat
+calls = 0
+failed_fd = None
+hits = []
+def fstat(fd):
+    global calls, failed_fd
+    calls += 1
+    if calls == 2:
+        failed_fd = fd
+    if fd == failed_fd:
+        hits.append(["fstat", fd])
+        raise OSError("persistent descriptor metadata failure")
+    return real_fstat(fd)
+def stat(path, *args, **kwargs):
+    if isinstance(path, int) and path == failed_fd:
+        hits.append(["stat", path])
+        raise OSError("persistent descriptor metadata failure")
+    return real_stat(path, *args, **kwargs)
+with patch("workbench.compare.os.fstat", fstat), patch("workbench.compare.os.stat", stat):
+    result = main(sys.argv[2:])
+Path(sys.argv[1]).write_text(json.dumps(hits))
+sys.exit(result)
+'''
+        result = subprocess.run([sys.executable, "-c", code, str(receipt), "compare",
+                                 "--baseline", str(ARCHIVE / "buggy/report.json"),
+                                 "--current", str(ARCHIVE / "fixed-help/report.json"),
+                                 "--output", str(output)], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        hits = json.loads(receipt.read_text())
+        self.assertEqual([h[0] for h in hits], ["fstat", "stat"])
+        self.assertEqual(hits[0][1], hits[1][1])
+        self.assertEqual(list(output.iterdir()), [])
+
     def test_source_exit_must_agree_with_whole_retest_evidence(self):
         for name, wrong in (("fixed-help", 1), ("fixed-shelf", 1), ("crash-repeat", 0)):
             current = report(name)
@@ -85,7 +126,8 @@ class ReviewTests(unittest.TestCase):
                 if calls == 2:
                     if replace:
                         path = output / "comparison.md"
-                        path.unlink()
+                        # The final name is not visible during staged metadata
+                        # lookup. A concurrent user's final file must survive.
                         path.write_text("user replacement")
                     raise OSError("first fstat on second exclusive file failed")
                 return original(fd)
