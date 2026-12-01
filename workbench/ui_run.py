@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .ui_dfs import Explorer
 from .ui_journal import Journal
-from .ui_transport import FixtureTransport
+from .ui_transport import FixtureTransport, Halt
 
 
 def require(condition, reason):
@@ -71,7 +71,9 @@ def validate_fixture(graph):
     identifier = lambda s: isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", s)
     for name, page in pages.items():
         require(identifier(name) and isinstance(page, dict), "fixture identity")
-        require(set(page) <= {"views", "same_page_scroll", "foreign"}, "page fields")
+        require(set(page) <= {"views", "same_page_scroll", "foreign", "anchors"}, "page fields")
+        require(isinstance(page.get("anchors", []), list) and all(isinstance(v, str) and
+                re.fullmatch(r"[A-Za-z0-9_.:/-]{1,100}", v) for v in page.get("anchors", [])), "page anchors")
         require(type(page.get("same_page_scroll", False)) is bool and type(page.get("foreign", False)) is bool,
                 "page flags")
         views = page.get("views")
@@ -91,9 +93,13 @@ def validate_fixture(graph):
     faults = graph.get("faults", {})
     require(isinstance(faults, dict) and set(faults) <= {
         "hang_request", "hang_cleanup", "cross_deadline_request", "queue_cross_request",
-        "foreign_request", "back_to_top", "change_item_after_back"}, "unknown fixture fault")
+        "foreign_request", "back_to_top", "change_item_after_back", "change_item_page",
+        "deny_target_recovery"}, "unknown fixture fault")
     for key, value in faults.items():
-        require(type(value) is bool if key in {"hang_cleanup", "back_to_top", "change_item_after_back"}
+        if key == "change_item_page":
+            require(value in pages, "fault page")
+            continue
+        require(type(value) is bool if key in {"hang_cleanup", "back_to_top", "change_item_after_back", "deny_target_recovery"}
                 else type(value) is int and 1 <= value <= 10000, "invalid fault")
     return graph
 
@@ -126,16 +132,28 @@ def execute_ui(args):
                     "fixture authorization reference")
             require(config.get("driver_profile_ref", "APPROVED_DRIVER_PROFILE") == "APPROVED_DRIVER_PROFILE",
                     "unrecognized fixture profile")
+            expected_anchor = None
             if "start" in config:
-                require(config["start"] == {"anchor": {"id": args.package + ":id/home_title"}},
-                        "fixture home anchor")
+                start = config["start"]
+                require(isinstance(start, dict) and set(start) == {"anchor"} and
+                        isinstance(start["anchor"], dict) and set(start["anchor"]) == {"id"} and
+                        isinstance(start["anchor"]["id"], str), "fixture home anchor")
+                expected_anchor = start["anchor"]["id"]
             # Copy validated synthetic data, eliminating input-file replacement during execution.
             fixture = root / "fixture.json"
             fixture.write_text(json.dumps(graph, sort_keys=True))
             transport = FixtureTransport(fixture, journal, limits["max_seconds"], limits["max_actions"],
                                          graph.get("faults"))
             explorer = Explorer(transport, journal, limits["max_depth"], limits["max_pages"])
-            complete = explorer.run(graph["home"])
+            complete = explorer.run(graph["home"], expected_anchor)
+            if complete:
+                try:
+                    transport.check_business()
+                    journal.append("business_finish", complete=True)
+                    transport.check_business()
+                except Halt:
+                    complete = False
+                    journal.append("error", reason="time_limit")
             transport.close()
             transport = None
             journal.append("finish", complete=complete)

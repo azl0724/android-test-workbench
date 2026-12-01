@@ -50,6 +50,11 @@ class FixtureTransport:
     def now(self):
         return self.clock()
 
+    def check_business(self):
+        if self.revoked or self.now() >= self.deadline:
+            self.revoked = True
+            raise Halt("time_limit")
+
     def request(self, op, category="observation", cleanup=False, semantic_context=None, **payload):
         if self.quarantined and not cleanup:
             raise Halt("device_quarantined")
@@ -71,7 +76,7 @@ class FixtureTransport:
         semantic = hashlib.sha256(json.dumps([op, semantic_context, payload], sort_keys=True).encode()).hexdigest()
         intent_started = self.clock()
         self.journal.append("intent", dispatch_id=key, semantic_step_id=semantic, operation=op,
-                            category=category, reserved=1, deadline=self.deadline,
+                            category=category, reserved=1, deadline=end if cleanup else self.deadline,
                             precheck_at=self.clock(), sync_delay=0.012 if crossing else 0)
         durable_seconds = self.clock() - intent_started
         queue_started = self.clock()
@@ -90,7 +95,7 @@ class FixtureTransport:
         not_sent = False
         try:
             with self.send_lock:
-                if not ready or (not cleanup and (self.revoked or self.now() >= self.deadline)):
+                if not ready or self.clock() >= end or (not cleanup and (self.revoked or self.now() >= self.deadline)):
                     self.revoked = True
                     not_sent = True
                 else:
@@ -102,7 +107,7 @@ class FixtureTransport:
             raise Halt("execution_unknown")
         if not_sent:
             self.journal.append("terminal", dispatch_id=key, status="not_sent_deadline",
-                                final_check_at=self.clock(), deadline=self.deadline,
+                                final_check_at=self.clock(), deadline=end if cleanup else self.deadline,
                                 revoked_at=self.revoked_at, transport_sent=False,
                                 durable_seconds=durable_seconds, queue_seconds=queue_seconds,
                                 wait_seconds=wait_seconds)
@@ -134,12 +139,16 @@ class FixtureTransport:
                 if cleanup and result != {"closed": True}:
                     self.quarantined = True
                     raise Halt("cleanup_unconfirmed")
+                if cleanup and self.clock() >= end:
+                    self.quarantined = True
+                    raise Halt("cleanup_deadline")
                 self.journal.append("terminal", dispatch_id=key, status="completed",
                                     durable_seconds=durable_seconds, queue_seconds=queue_seconds,
                                     wait_seconds=wait_seconds)
                 if not cleanup and self.now() >= self.deadline:
                     self.revoked = True
                     raise Halt("time_limit")
+                self.last_completed_dispatch = key
                 return result
 
     def close(self):

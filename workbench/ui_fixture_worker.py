@@ -17,7 +17,7 @@ def main():
         seen += 1
         # Independent bottom-level receipt, written before response or injected hang.
         with audit.open("ab") as stream:
-            stream.write((json.dumps(request) + "\n").encode())
+            stream.write((json.dumps({**request, "source_page": page}) + "\n").encode())
             stream.flush()
             os.fsync(stream.fileno())
         faults = graph.get("faults", {})
@@ -29,13 +29,22 @@ def main():
         if op == "close":
             print(json.dumps({"dispatch_id": request["dispatch_id"], "result": {"closed": True}}), flush=True)
             return
+        # No actions are delivered to an unscoped foreground window. Restart is
+        # a separate fixture target-package permission, not a Back on that window.
+        if graph["pages"][page].get("foreign", False) and (
+                op in {"back", "tap", "scroll"} or
+                op == "restart" and faults.get("deny_target_recovery")):
+            print(json.dumps({"dispatch_id": request["dispatch_id"],
+                              "result": {"allowed": False, "reason": "window_out_of_scope",
+                                         "target_recovery_allowed": not faults.get("deny_target_recovery", False)}}), flush=True)
+            continue
         if op == "restart":
             page, viewport, stack = graph["home"], 0, []
         elif op == "back":
             page, viewport = stack.pop() if stack else (graph["home"], 0)
             if faults.get("back_to_top"):
                 viewport = 0
-            if faults.get("change_item_after_back"):
+            if faults.get("change_item_after_back") and page == faults.get("change_item_page", page):
                 for control in graph["pages"][page]["views"][viewport]["controls"]:
                     control["item"] = "changed-item"
         elif op == "scroll":
@@ -49,9 +58,11 @@ def main():
         # Atomic synthetic snapshot: never return content when the window is foreign.
         foreign = node.get("foreign", False) or seen == faults.get("foreign_request")
         if foreign:
-            response = {"allowed": False, "reason": "window_out_of_scope"}
+            response = {"allowed": False, "reason": "window_out_of_scope",
+                        "target_recovery_allowed": not faults.get("deny_target_recovery", False)}
         else:
             response = dict(allowed=True, page=page, viewport=viewport,
+                            anchors=node.get("anchors", []),
                             controls=node["views"][viewport]["controls"],
                             views=len(node["views"]), same_page_scroll=node.get("same_page_scroll", False))
         print(json.dumps({"dispatch_id": request["dispatch_id"], "result": response}), flush=True)

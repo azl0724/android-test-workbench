@@ -183,6 +183,8 @@ class S1Tests(unittest.TestCase):
 
     def test_checkpoint_stale_completion_and_residual_tail(self):
         j = Journal(self.folder)
+        j.append("start", package="com.example.fixture")
+        j.append("page", id="H", min_depth=1)
         j.append("intent", dispatch_id="one", semantic_step_id="tap", category="user_action")
         stale = (self.folder / "checkpoint.json").read_bytes()
         j.append("terminal", dispatch_id="one", status="completed")
@@ -207,6 +209,7 @@ class S1Tests(unittest.TestCase):
 
     def test_intent_only_and_conflicting_duplicate(self):
         j = Journal(self.folder)
+        j.append("start", package="com.example.fixture")
         j.append("intent", dispatch_id="one", semantic_step_id="tap", category="user_action")
         j.append("finish", complete=True)
         j.close()
@@ -216,6 +219,7 @@ class S1Tests(unittest.TestCase):
 
     def test_conflicting_terminal_and_sequence_corruption(self):
         j = Journal(self.folder)
+        j.append("start", package="com.example.fixture")
         j.append("intent", dispatch_id="one", category="user_action")
         j.append("terminal", dispatch_id="one", status="completed")
         j.append("terminal", dispatch_id="one", status="not_sent_deadline")
@@ -229,6 +233,8 @@ class S1Tests(unittest.TestCase):
 
     def test_duplicate_completion_counted_once(self):
         j = Journal(self.folder)
+        j.append("start", package="com.example.fixture")
+        j.append("page", id="H", min_depth=1)
         j.append("intent", dispatch_id="one", category="user_action")
         j.append("terminal", dispatch_id="one", status="completed")
         j.append("terminal", dispatch_id="one", status="completed")
@@ -339,7 +345,9 @@ class S1Tests(unittest.TestCase):
                       authorization_ref="APPROVED_FIXTURE_SCOPE", driver_profile_ref="APPROVED_DRIVER_PROFILE",
                       limits=dict(max_depth=4, max_pages=50, max_seconds=900, max_actions=500),
                       completion={"kind": "bounded_navigation_frontier_exhausted"})
-        self.run_cli(graph({"H": []}), config=config)
+        fixture = graph({"H": []})
+        fixture["pages"]["H"]["anchors"] = ["com.example.fixture:id/home_title"]
+        self.run_cli(fixture, config=config)
         bad = copy.deepcopy(config); bad["completion"]["kind"] = "business_success"
         self.run_cli(graph({"H": []}), expected=2, config=bad)
 

@@ -9,19 +9,32 @@ class Explorer:
         self.transport, self.journal = transport, journal
         self.depth_limit, self.page_limit = depth, pages
         self.known, self.expanded = {}, {}
+        self.dispatched = {}
         self.complete = True
         self.active = []
         self.route = []
+        self.window_allowed = True
+        self.target_recovery_allowed = True
 
     def observe(self, op="observe", **args):
+        if not self.window_allowed and (op in {"back", "tap", "scroll"} or
+                                       op == "restart" and not self.target_recovery_allowed):
+            raise Halt("window_out_of_scope")
         result = self.transport.request(op, **args)
+        self.window_allowed = bool(result.get("allowed"))
+        self.target_recovery_allowed = result.get("target_recovery_allowed", self.window_allowed)
         if not result.get("allowed"):
             raise Halt("window_out_of_scope")
         return result
 
-    def record(self, snapshot, edge, status, reason, depth):
+    def record(self, snapshot, edge, status, reason, depth, dispatch_id=None):
         self.journal.append("coverage", page=snapshot["page"], viewport=snapshot["viewport"],
                             control=edge["id"], item=edge["item"], status=status,
+                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id)
+
+    def viewport_record(self, snapshot, viewport, status, reason, depth):
+        self.journal.append("coverage", page=snapshot["page"], viewport=viewport,
+                            control="__viewport__", item="__viewport__", status=status,
                             reason=reason, depth=depth, path=list(self.active))
 
     def align(self, current, parent):
@@ -39,12 +52,13 @@ class Explorer:
             raise Halt("item_anchor_mismatch")
         return current
 
-    def restore(self, parent):
-        try:
-            return self.align(self.observe("back", category="recovery"), parent)
-        except Halt as exc:
-            if str(exc) not in {"parent_mismatch", "viewport_mismatch", "item_anchor_mismatch", "window_out_of_scope"}:
-                raise
+    def restore(self, parent, restart_only=False):
+        if self.window_allowed and not restart_only:
+            try:
+                return self.align(self.observe("back", category="recovery"), parent)
+            except Halt as exc:
+                if str(exc) not in {"parent_mismatch", "viewport_mismatch", "item_anchor_mismatch", "window_out_of_scope"}:
+                    raise
         for _ in range(2):
             current = self.observe("restart", category="recovery")
             try:
@@ -61,6 +75,7 @@ class Explorer:
         raise Halt("restore_unverified")
 
     def visit(self, snapshot, depth):
+        self.transport.check_business()
         page = snapshot["page"]
         if page in self.active:
             return
@@ -68,14 +83,21 @@ class Explorer:
         self.journal.append("page", id=page, identity_version="synthetic-graph/1", min_depth=depth,
                             signature=hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
                             path=[*self.active, page])
+        self.transport.check_business()
         self.active.append(page)
         remaining = self.depth_limit - depth
         try:
             scrolls = 0
             while True:
+                self.transport.check_business()
+                if snapshot["same_page_scroll"]:
+                    # Register every known in-domain viewport before any dispatch.
+                    for viewport in range(snapshot["viewport"] + 1, snapshot["views"]):
+                        self.viewport_record(snapshot, viewport, "not_run", "viewport_pending", depth)
                 controls = sorted(snapshot["controls"], key=lambda c: (c["id"], c["item"]))
                 for edge in controls:
                     self.record(snapshot, edge, "discovered", "inventory", depth)
+                    self.transport.check_business()
                 for edge in controls:
                     key = (page, snapshot["viewport"], edge["id"], edge["item"])
                     if edge["kind"] == "display":
@@ -89,11 +111,10 @@ class Explorer:
                         self.record(snapshot, edge, "not_run", "excluded_by_depth", depth)
                         continue
                     if self.expanded.get(key, -1) >= remaining:
-                        self.record(snapshot, edge, "operated", "known_expansion", depth)
+                        self.record(snapshot, edge, "operated", "known_expansion", depth, self.dispatched[key])
                         continue
                     if edge["target"] in self.active:
                         self.record(snapshot, edge, "discovered", "cycle", depth)
-                        self.expanded[key] = remaining
                         continue
                     if len(self.known) >= self.page_limit and edge["target"] not in self.known:
                         self.record(snapshot, edge, "not_run", "page_limit", depth)
@@ -105,7 +126,7 @@ class Explorer:
                         self.record(snapshot, edge, "blocked", "item_anchor_mismatch", depth)
                         self.complete = False
                         continue
-                    revisit = key in self.expanded
+                    revisit = key in self.dispatched
                     try:
                         child = self.observe("tap", edge=edge["id"], item=edge["item"],
                                              semantic_context=[page, snapshot["viewport"]],
@@ -117,19 +138,28 @@ class Explorer:
                         self.complete = False
                         snapshot = self.restore(snapshot)
                         continue
-                    self.record(snapshot, edge, "operated", "navigation_reached", depth)
+                    self.dispatched[key] = self.transport.last_completed_dispatch
+                    self.record(snapshot, edge, "operated", "navigation_reached", depth, self.dispatched[key])
                     if child["page"] != edge["target"]:
                         raise Halt("destination_mismatch")
-                    self.expanded[key] = remaining
                     self.route.append((snapshot, edge))
+                    branch_unavailable = False
                     try:
                         self.visit(child, depth + 1)
+                        self.expanded[key] = remaining
+                    except Halt as exc:
+                        if str(exc) != "restore_unverified":
+                            raise
+                        branch_unavailable = True
+                        self.complete = False
+                        self.record(snapshot, edge, "blocked", "branch_restore_unverified", depth,
+                                    self.dispatched[key])
                     finally:
                         self.route.pop()
-                    snapshot = self.restore(snapshot)
+                    snapshot = self.restore(snapshot, restart_only=branch_unavailable)
                 if snapshot["viewport"] + 1 >= snapshot["views"]:
                     break
-                if not snapshot["same_page_scroll"] or scrolls >= 10:
+                if not snapshot["same_page_scroll"]:
                     # Unknown scroll can be a navigation, particularly at boundary.
                     self.journal.append("coverage", page=page, status="not_run",
                                         reason="excluded_by_depth" if remaining == 0 else "scroll_unconfirmed",
@@ -137,20 +167,27 @@ class Explorer:
                     if remaining:
                         self.complete = False
                     break
+                if scrolls >= 10:
+                    self.viewport_record(snapshot, snapshot["viewport"] + 1,
+                                         "not_run", "scroll_limit", depth)
+                    self.complete = False
+                    break
                 snapshot = self.observe("scroll", viewport=snapshot["viewport"] + 1,
                                         category="user_action")
                 if snapshot["page"] != page:
                     raise Halt("scroll_page_mismatch")
+                self.viewport_record(snapshot, snapshot["viewport"], "observed", "viewport_observed", depth)
                 scrolls += 1
         finally:
             self.active.pop()
 
-    def run(self, home):
+    def run(self, home, expected_anchor=None):
         try:
             initial = self.observe("restart", category="recovery")
-            if initial["page"] != home:
+            if initial["page"] != home or expected_anchor is not None and expected_anchor not in initial.get("anchors", []):
                 raise Halt("home_anchor_mismatch")
             self.visit(initial, 1)
+            self.transport.check_business()
         except Halt as exc:
             self.complete = False
             self.journal.append("error", reason=str(exc), frontier=list(self.active))

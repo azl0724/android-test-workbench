@@ -33,7 +33,7 @@ python -m workbench rebuild-ui --journal RUN_DIR/journal.jsonl --output NEW_DIR
 - 每次实际运输派发独立计数。journal intent 预扣，fsync/排队在发送许可之外；独立截止计时线程可在 fsync 时撤销许可。非阻塞 PIPE_BUF 原子写前在同一发送锁内复核绝对截止，检查后不做持久化/排队/阻塞等待。能够证明未发送标 not_sent_deadline，其他未完成保留 execution_unknown，额度均不返还。
 - 挂死的是实际独立 Python 夹具进程，不是仅抛超时异常的 mock。截止后不再发业务请求；清理独立且本实现最多等待 250 ms（小于设计 5 秒上限），未确认结束时隔离并终止 worker。隔离对象不再接业务请求；没有真实设备租约或跨运行设备重新分配。
 - 底层 `fixture-receipts.jsonl` 由 worker 在接收请求后、应答或挂死前独立写入，验收用它断言业务请求数；不是用 wrapper return 替代发送证据。cleanup 单列，不混入业务操作预算或用户动作。
-- JSONL 是重建真源；event_seq/dispatch_id 校验，重复完成幂等、冲突/残尾为不完整。checkpoint 含字节位置/前缀 hash，目前重建总从 journal 起点重放，旧缓存不覆盖新事实。不访问设备、不重派动作。
+- JSONL 是重建真源；event_seq/dispatch_id 校验，重复完成幂等、冲突/残尾为不完整。checkpoint 的字节位置、事件序号及前缀 hash 先核对，允许缓存落后；摘要不一致保留证据不足。随后从 journal 起点逐条验证类型并重放有效前缀，坏后缀不清除已有页面/失败。运行须有合法 start/finish，完成还需实际页面盘点。不访问设备、不重派动作。
 - `ui-run.json`、journal、checkpoint 的大小/hash 在 manifest 中；新输出目录保留原证据。frontier、excluded_by_depth、逐派发事实、健康/失败/完整性与 exit 分列。业务断言未执行时显示“无可判定用例”，导航遍历退出 0 不代表业务通过。
 
 ## 离线验收索引
@@ -63,10 +63,30 @@ python -m workbench rebuild-ui --journal RUN_DIR/journal.jsonl --output NEW_DIR
 - S2 专用测试数据可读写补签保持：后续实际新建、编辑、保存、重开断言及仅清理本轮自建数据；不是 S1 只读 smoke 或本夹具通过。默认只读、既有真实数据/账号/系统设置边界不变。
 - DeepSeek/dsh 本次未调用：本轮没有可核对的公开绑定回执，不输入秘密或设备信息，不冒充团队链路完成。
 
-## 本次本地执行回执
+## 首份 S1 实现历史本地执行回执
 
 - 环境：Darwin arm64、Python 3.12.13；没有 Python 3.11 本地执行回执。
 - `python -m unittest discover -s tests -v`：142 项通过（原 113 项与新增 29 项），退出 0。旧驱动协议测试新增了准入边界 mock，其 ADB/HTTP 本来即为模拟；新增测试独立验证未 mock 的真实入口零 I/O。
 - `scripts/verify_ui_s1.py`：8 个正式 CLI 归档案例，退出码依次 0/0/2/2/2/2/2/2，离线重建退出码一致；fsync/queue 两例底层业务请求均为 0，挂死例为已接收的 1 次 restart，未知状态保留且设备对象隔离。
 - 三份旧归档：fixed-shelf=0/passed、fixed-help=0/not_observed、crash-repeat=1/reproduced，输入 SHA-256 全部未变。
 - 本地结果不是 CI 或真机通过；提交级 CI、独立代码审查和后续正规驱动/Android 夹具证据仍待接续。
+
+## 七项独立代码审查修复
+
+修复输入为远端 `07530cbb80ded24d31edb73584dbda1aace96d24`，对应本地父 `b6773795c971ebcd7d57244c6b75c1c2b7c66e82`，两者 tree `9cb67fd66315c89d6cab4ac695c924ddfbd640a8` 已只读核对。修复保留原提交和已批准设计，不执行远端写入。
+
+| 项目 | 实现约束 | 独立回归（tests/test_ui_review.py） |
+| --- | --- | --- |
+| 同页视口缺测 | 派发前登记全部已知同页后续视口；scroll_limit 属域内 frontier，深度不豁免 | 12视口/10次滚动退出2；两视口动作预算1保留viewport1；两视口充足预算正例 |
+| 整轮/清理截止 | 盘点前后及 business_finish 持久化前后检查同一绝对业务截止；cleanup 最终写管道也检查自身绝对截止 | 最后请求后页面记录耗时500ms跨400ms截止；最终业务完成记录延迟；清理intent跨6秒断言实际 os.write 零 close |
+| 回边操作证据 | 栈内跳过不写 expanded；已操作须引用完成 dispatch_id，日志重建也核对引用 | H→A/B、A/B→X、X→A 后续实际点击一次；缺完成回执的 operated 降为受阻 |
+| 外窗恢复范围 | 外窗不发送 Back/tap/scroll；目标恢复另有合成适配器策略许可，不从外窗文字推断 | F 前台 Back 零；许可时 restart 后到 S；deny_target_recovery 时余下仅 cleanup |
+| 重建一致性 | 验证 checkpoint 已知前缀摘要；起止/事件类型/序号逐条验证；保留有效前缀 | 等长改页ID退出2；finish-only退出2；坏coverage之后仍保留1页/1失败；滞后检查点正例 |
+| 祖先兄弟继续 | 两次复位失败仅隔离当前分支，向上返回最近可验证祖先再继续；根也不成立时停止 | 仅P锚点变化时 H→S 实际发生，P的Y保留缺测 |
+| 首页锚点 | start.anchor.id 必须存在于 worker 独立返回的 anchors；graph.home 自比较不足以证明前置 | Welcome无锚点退出2；错误锚点退出2；实际匹配锚点正例 |
+
+合成适配器中的目标恢复许可来自固定 fixture profile，且可被 deny_target_recovery 收紧；它不授予任何真实 App/设备权限。window 失败响应缺少明确恢复许可时保持受阻。anchors 是夹具实际观察字段，不再根据 task 声明自动补齐。
+
+本轮修复前新增反例实跑：初始11项中10项失败；随后强化清理底层写入断言，并以原始运输模块复现失败；以原始 DFS 模块配合定点 P 变化夹具确认 H→S 点击为零。修复后新增17项独立回归全部通过，全量159项通过（Darwin arm64 / Python 3.12.13）。扩展归档14个正式CLI案例，重建退出码一致；旧归档仍为0/0/1且输入hash未变。
+
+上述仅离线证据。新提交的 Python 3.11/3.12 CI、独立复审、合规真实驱动正向路径和 S2 实际专用数据读写均未在本轮执行；旧提交CI不移植成新提交通过。

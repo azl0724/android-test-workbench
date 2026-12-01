@@ -49,6 +49,11 @@ def reduce_events(events, damaged=False):
             else:
                 report["pages"].append(data)
         elif kind == "coverage":
+            if data["status"] == "operated":
+                dispatch = report["dispatches"].get(data.get("dispatch_id"))
+                if not dispatch or dispatch["status"] != "completed":
+                    damaged = True
+                    data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
             report["coverage"].append(data)
         elif kind == "error":
             report["errors"].append(data)
@@ -78,47 +83,89 @@ def reduce_events(events, damaged=False):
 
 
 def rebuild(path):
-    """Always replay the canonical log; a stale checkpoint is only a cache."""
+    """Validate the recorded checkpoint prefix, then replay a typed valid prefix."""
     events, damaged = [], False
     raw = Path(path).read_bytes()
+    checkpoint = Path(path).with_name("checkpoint.json")
+    checkpoint_seq = checkpoint_offset = None
+    if checkpoint.exists():
+        try:
+            cp = json.loads(checkpoint.read_bytes())
+            checkpoint_offset, checkpoint_seq = cp["offset"], cp["event_seq"]
+            if (type(checkpoint_offset) is not int or type(checkpoint_seq) is not int or
+                    not 0 <= checkpoint_offset <= len(raw) or checkpoint_seq < 0 or
+                    checkpoint_offset and raw[checkpoint_offset - 1:checkpoint_offset] != b"\n" or
+                    hashlib.sha256(raw[:checkpoint_offset]).hexdigest() != cp["prefix_sha256"]):
+                raise ValueError("checkpoint mismatch")
+        except (ValueError, TypeError, KeyError):
+            damaged = True
+    offset = 0
     for line in raw.splitlines(keepends=True):
         if not line.endswith(b"\n"):
             damaged = True
             break
         try:
             event = json.loads(line)
-            if (event["event_seq"] != len(events) + 1 or
+            if (type(event["event_seq"]) is not int or event["event_seq"] != len(events) + 1 or
                     not isinstance(event["kind"], str) or not isinstance(event["data"], dict)):
                 raise ValueError("event sequence")
             kind, data = event["kind"], event["data"]
-            fields = {"start": set(), "intent": {"dispatch_id", "category"},
+            fields = {"start": {"package"}, "intent": {"dispatch_id", "category"},
                       "terminal": {"dispatch_id", "status"}, "page": {"id", "min_depth"},
                       "coverage": {"status"}, "error": {"reason"}, "health": {"status"},
-                      "finish": {"complete"}}
+                      "finish": {"complete"}, "business_finish": {"complete"}}
             if kind not in fields or not fields[kind] <= data.keys():
                 raise ValueError("event shape")
             if kind in {"intent", "terminal"} and not isinstance(data["dispatch_id"], str):
                 raise ValueError("dispatch identity")
+            if not events and kind != "start" or events and kind == "start" or any(e["kind"] == "finish" for e in events):
+                raise ValueError("run lifecycle")
+            if kind == "intent" and data["category"] not in {"user_action", "observation", "framework_revisit", "recovery", "cleanup"}:
+                raise ValueError("dispatch category")
+            if kind == "terminal" and data["status"] not in {"completed", "not_sent_deadline", "execution_unknown"}:
+                raise ValueError("terminal status")
+            if kind == "coverage":
+                if data["status"] not in {"discovered", "operated", "observed", "blocked", "not_run", "failed"}:
+                    raise ValueError("coverage status")
+                for name in ("page", "control", "item", "reason"):
+                    if name in data and not isinstance(data[name], str):
+                        raise ValueError("coverage text field")
+                if "viewport" in data and (type(data["viewport"]) is not int or data["viewport"] < 0):
+                    raise ValueError("viewport")
+                if "dispatch_id" in data and data["dispatch_id"] is not None and not isinstance(data["dispatch_id"], str):
+                    raise ValueError("coverage dispatch")
+            if kind == "health" and data["status"] not in {"ready", "finished", "quarantined"}:
+                raise ValueError("health status")
+            if kind == "error" and not isinstance(data["reason"], str):
+                raise ValueError("error reason")
             if kind == "start" and not set(data) <= {"schema", "package", "limits", "evidence_kind",
                                                    "evidence_notes", "task_sha256"}:
                 raise ValueError("start fields")
+            if kind == "start" and (not isinstance(data["package"], str) or not data["package"]):
+                raise ValueError("start package")
             if kind == "start" and (data.get("schema", "android-ui-run/1") != "android-ui-run/1" or
                                     data.get("evidence_kind", "offline_fixture") not in
                                     {"offline_fixture", "admission_only"}):
                 raise ValueError("start schema")
-            if kind == "finish" and type(data["complete"]) is not bool:
+            if kind in {"finish", "business_finish"} and type(data["complete"]) is not bool:
                 raise ValueError("finish state")
             if kind == "page" and (not isinstance(data["id"], str) or
                                     type(data["min_depth"]) is not int):
                 raise ValueError("page identity")
             events.append(event)
+            offset += len(line)
+            if checkpoint_offset == offset and checkpoint_seq != len(events):
+                damaged = True
         except (ValueError, KeyError, TypeError):
             damaged = True
             break
-    try:
-        return reduce_events(events, damaged)
-    except (TypeError, KeyError, ValueError):
-        return reduce_events([], True)
+    if not events or events[0]["kind"] != "start" or events[-1]["kind"] != "finish":
+        damaged = True
+    report = reduce_events(events, damaged)
+    if report["complete"] and not report["pages"]:
+        report["complete"], report["exit_code"] = False, 2
+        report["errors"].append({"reason": "missing_inventory"})
+    return report
 
 
 class Journal:

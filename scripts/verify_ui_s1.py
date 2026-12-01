@@ -27,12 +27,33 @@ def main():
         ("queue-cutoff", {"queue_cross_request": 1}, [], 2),
         ("hung-worker", {"hang_request": 1, "hang_cleanup": True}, ["--max-seconds", "0.4"], 2),
         ("foreign-window", {"foreign_request": 1}, [], 2),
+        ("viewport-limit", {}, ["--max-depth", "1"], 2),
+        ("viewport-budget", {}, ["--max-actions", "1"], 2),
+        ("cycle-revisit", {}, [], 0),
+        ("foreign-recovery", {}, [], 2),
+        ("foreign-denied", {"deny_target_recovery": True}, [], 2),
+        ("branch-recovery", {"change_item_after_back": True, "change_item_page": "P"}, [], 2),
     ]
     summaries = []
     for name, faults, options, expected in cases:
         directory = args.output / name
         directory.mkdir()
-        fixture = {**base, "faults": faults}
+        fixture = {**json.loads(json.dumps(base)), "faults": faults}
+        def graph(links):
+            return dict(schema="synthetic-ui/1", home="H", faults=faults, pages={
+                page: {"views": [{"controls": [dict(id=t.lower(), item=t, target=t, kind="navigation")
+                                               for t in targets]}]} for page, targets in links.items()})
+        if name.startswith("viewport-"):
+            fixture = graph({"H": []})
+            fixture["pages"]["H"] = dict(same_page_scroll=True,
+                views=[{"controls": []} for _ in range(12 if name == "viewport-limit" else 2)])
+        if name == "cycle-revisit":
+            fixture = graph({"H": ["A", "B"], "A": ["X"], "B": ["X"], "X": ["A"]})
+        if name in {"foreign-recovery", "foreign-denied"}:
+            fixture = graph({"H": ["F", "S"], "F": [], "S": []})
+            fixture["pages"]["F"]["foreign"] = True
+        if name == "branch-recovery":
+            fixture = graph({"H": ["P", "S"], "P": ["X", "Y"], "S": [], "X": [], "Y": []})
         input_path = directory / "fixture.json"
         input_path.write_text(json.dumps(fixture, sort_keys=True) + "\n")
         result = subprocess.run([sys.executable, "-m", "workbench", "run", "--package", "com.example.fixture",
@@ -61,6 +82,15 @@ def main():
         if name == "foreign-window":
             assert not report["pages"]
             assert not list(source.parent.glob("*.png")) + list(source.parent.glob("*.xml"))
+        if name.startswith("viewport-"):
+            assert report["frontier"] and not report["complete"]
+        if name == "cycle-revisit":
+            assert sum(r.get("source_page") == "X" and r.get("item") == "A" for r in receipts) == 1
+        if name in {"foreign-recovery", "foreign-denied"}:
+            assert not any(r.get("source_page") == "F" and r["op"] == "back" for r in receipts)
+            assert ("S" in [p["id"] for p in report["pages"]]) == (name == "foreign-recovery")
+        if name == "branch-recovery":
+            assert any(r.get("source_page") == "H" and r.get("item") == "S" for r in receipts)
         copied = {}
         for filename in ("ui-run.json", "journal.jsonl", "checkpoint.json", "manifest.json", "fixture-receipts.jsonl"):
             original = source.parent / filename
