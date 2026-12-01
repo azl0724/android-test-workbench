@@ -205,6 +205,7 @@ class CompareTests(unittest.TestCase):
 
     def test_business_failure_and_mixed(self):
         current = archived("fixed-shelf")
+        current["exit_code"] = 1  # A real retest with issues reports source exit 1.
         current["validation"] = copy.deepcopy(self.old["validation"])
         current["issues"] = copy.deepcopy(self.old["validation"]["issues"])
         data, _ = self.run_cli(current=current, expected=1)

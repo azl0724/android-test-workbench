@@ -52,12 +52,13 @@ def load_report(path):
     return data
 
 
-def _rows(report, section):
+def _rows(report, section, notes):
     part = report.get(section)
     require(isinstance(part, dict) and isinstance(part.get("coverage"), list),
             section + " 缺少 coverage")
-    require(all(isinstance(row, dict) for row in part["coverage"]), "coverage 条目格式错误")
-    return part["coverage"]
+    if any(not isinstance(row, dict) for row in part["coverage"]):
+        notes.append(section + " coverage 条目格式错误")
+    return [row for row in part["coverage"] if isinstance(row, dict)]
 
 
 def _integer(value):
@@ -132,6 +133,12 @@ def compare_reports(old, current):
             notes.append("environment.package 与报告包归属矛盾")
     if type(current.get("exit_code")) is not int or current["exit_code"] not in (0, 1):
         notes.append("来源报告退出状态非完整结果")
+    elif current.get("errors") == []:
+        # retest reports whole-run issues, not just the selected old assertion.
+        # A later assertion failure may produce source=1 while comparison=2.
+        expected_source = 1 if current["issues"] else 0
+        if current["exit_code"] != expected_source:
+            notes.append("来源 exit_code 与本轮整体问题证据矛盾")
     attempts = []
     row = None
     step = None
@@ -166,7 +173,7 @@ def compare_reports(old, current):
                                     and item.get("kind") == target["kind"]
                                     and "path" in item and item["path"] == target["path"])
     try:
-        rows = _rows(current, section)
+        rows = _rows(current, section, notes)
         candidates = [item for item in rows if match_row(item)]
         if len(rows) != 1:
             notes.append("含额外复测目标")
@@ -179,7 +186,7 @@ def compare_reports(old, current):
         else:
             notes.append("缺少唯一目标 coverage 或含额外复测目标")
         other = "exploration" if business else "validation"
-        if _rows(current, other):
+        if _rows(current, other, notes):
             notes.append("含额外复测范围")
     except ValueError as error:
         notes.append(str(error))
@@ -226,6 +233,16 @@ def compare_reports(old, current):
     total = len(records)
     valid = sum(item["valid"] for item in records)
     failures = sum(item["failure"] for item in records)
+    if business:
+        traces = [r["source"] for r in records if r["valid"]]
+        for index, left in enumerate(traces):
+            for right in traces[index + 1:]:
+                a, b = left["steps"], right["steps"]
+                shared = min(len(a), len(b))
+                if (a[:shared] != b[:shared]
+                        or (left["status"] == "passed" and len(a) < len(b))
+                        or (right["status"] == "passed" and len(b) < len(a))):
+                    notes.append("同 hash 规则的完整轨迹或执行前缀矛盾")
     # Other assertion failures in this same rule are real, separate issues, not
     # additional target failures. Validate their attribution against the trace.
     for item in others:
@@ -340,7 +357,14 @@ def write_comparison(folder, data):
             path = folder / name
             stream = path.open("x", encoding="utf-8", newline="\n")
             try:
-                stat = os.fstat(stream.fileno())
+                try:
+                    stat = os.fstat(stream.fileno())
+                except OSError:
+                    # Resolve the still-open descriptor, never the pathname:
+                    # a replacement path must not become our cleanup target.
+                    stat = os.stat(stream.fileno())
+                    created.append((path, stat.st_dev, stat.st_ino))
+                    raise
                 created.append((path, stat.st_dev, stat.st_ino))
                 with stream:
                     stream.write(body)

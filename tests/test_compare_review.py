@@ -23,6 +23,78 @@ def report(name):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_source_exit_must_agree_with_whole_retest_evidence(self):
+        for name, wrong in (("fixed-help", 1), ("fixed-shelf", 1), ("crash-repeat", 0)):
+            current = report(name)
+            current["exit_code"] = wrong
+            data, _ = self.cli(current)
+            self.assertFalse(data["complete"])
+            self.assertTrue(any("来源" in reason for reason in data["reasons"]))
+            if name == "crash-repeat":
+                self.assertEqual(data["outcome"], "reproduced")
+                self.assertEqual(data["counts"]["failures"], 2)
+
+    def test_complete_rule_traces_must_agree_but_failure_prefix_is_valid(self):
+        current = report("fixed-shelf")
+        attempt = current["validation"]["coverage"][0]["attempts"][0]
+        attempt["step"] += 1
+        attempt["steps"].append("应显示 text='Later'")
+        data, _ = self.cli(current)
+        self.assertFalse(data["complete"])
+        self.assertTrue(any("轨迹" in reason for reason in data["reasons"]))
+        # A failed old assertion can be a strict prefix of a complete passed run.
+        current = report("fixed-shelf")
+        current["validation"] = copy.deepcopy(report("buggy")["validation"])
+        current["issues"] = copy.deepcopy(current["validation"]["issues"])
+        current["exit_code"] = 1
+        row = current["validation"]["coverage"][0]
+        row["status"] = "mixed"
+        attempt = row["attempts"][1]
+        attempt.update(status="passed", step=attempt["step"] + 1)
+        attempt["steps"].append("应显示 text='Later'")
+        for issue in (current["issues"][0], current["validation"]["issues"][0]):
+            issue["failures"] = 1
+        data, _ = self.cli(current, expected=1)
+        self.assertTrue(data["complete"])
+        self.assertEqual(data["counts"], dict(total=2, valid=2, failures=1))
+
+    def test_bad_coverage_row_preserves_unique_target_failure(self):
+        current = report("crash-repeat")
+        row = current["exploration"]["coverage"][0]
+        row["status"] = "mixed"
+        row["attempts"][1] = dict(status="blocked", step=1)
+        current["exploration"]["summary"]["statuses"] = dict(reproduced=1, blocked=1)
+        for issue in (current["issues"][0], current["exploration"]["issues"][0]):
+            issue.update(observed=1, failures=1, occurrences=1)
+        current["exploration"]["coverage"].append(None)
+        data, _ = self.cli(current)
+        self.assertEqual(data["counts"], dict(total=2, valid=1, failures=1))
+        self.assertEqual(data["outcome"], "reproduced")
+        self.assertFalse(any("来源" in reason for reason in data["reasons"]))
+
+    def test_fstat_failure_cleans_owned_empty_file_not_replacement(self):
+        import os
+        data = compare_reports(report("buggy"), report("fixed-help"))
+        original = os.fstat
+        for replace in (False, True):
+            output = self.root / ("replace" if replace else "empty")
+            calls = 0
+            def broken(fd):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    if replace:
+                        path = output / "comparison.md"
+                        path.unlink()
+                        path.write_text("user replacement")
+                    raise OSError("first fstat on second exclusive file failed")
+                return original(fd)
+            with patch("workbench.compare.os.fstat", broken), self.assertRaisesRegex(OSError, "first fstat"):
+                write_comparison(output, data)
+            self.assertEqual(sorted(p.name for p in output.iterdir()), ["comparison.md"] if replace else [])
+            if replace:
+                self.assertEqual((output / "comparison.md").read_text(), "user replacement")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -109,6 +181,16 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(data["counts"], dict(total=2, valid=2, failures=1))
         self.assertTrue(data["complete"])
         self.assertEqual(data["outcome"], "reproduced")
+
+        class LaterFailure(Device):
+            def source(self):
+                return '<node package="example.reader" text="A"/>'
+
+        later = run_rules(LaterFailure(True), "example.reader", [rule], repeats=2)
+        current.update(validation=later, issues=later["issues"])
+        data, _ = self.cli(current, expected=2, old=old)
+        self.assertEqual(data["counts"], dict(total=2, valid=2, failures=0))
+        self.assertFalse(any("来源" in reason for reason in data["reasons"]))
 
     def test_extra_coverage_preserves_unambiguous_failure(self):
         current = report("crash-repeat")
