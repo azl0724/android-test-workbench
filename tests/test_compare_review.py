@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -193,6 +194,9 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(list(output.iterdir()), [])
 
     def test_markdown_independent_labels_scope_and_identity(self):
+        paths = [ARCHIVE / name / "report.json" for name in ("buggy", "fixed-shelf", "fixed-help", "crash-repeat")]
+        before = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+        old_ids = {issue["id"] for issue in report("buggy")["issues"]}
         for name, label, code in (("fixed-shelf", "同规则本轮验证通过", 0),
                                   ("fixed-help", "本轮未观察到原异常", 0), ("crash-repeat", "本轮仍复现", 1)):
             current = report(name)
@@ -201,11 +205,27 @@ class ReviewTests(unittest.TestCase):
             self.assertIn(label, md)
             self.assertIn("完整性：完整", md)
             self.assertIn("本轮未复测", md)
+            self.assertEqual(md.count("## 旧问题范围\n"), 1)
+            self.assertEqual(md.count("## 判定与逐次证据\n"), 1)
+            section = md.split("## 旧问题范围\n", 1)[1].split("## 判定与逐次证据\n", 1)[0]
+            rows = [line for line in section.splitlines() if line.strip()]
+            self.assertEqual(len(rows), len(old_ids))
+            seen = set()
+            for line in rows:
+                match = re.fullmatch(r"- ` ([^`]+) ` · .+ · ` ([^`]+) `", line)
+                self.assertIsNotNone(match, line)
+                issue_id, actual_label = match.groups()
+                self.assertNotIn(issue_id, seen)
+                seen.add(issue_id)
+                expected_label = label if issue_id == current["baseline"]["issue"] else "本轮未复测"
+                self.assertEqual(actual_label, expected_label, f"{name}: {issue_id}")
+            self.assertEqual(seen, old_ids)
             self.assertIn("总尝试 2 / 有效 2 / 失败 " + str(data["counts"]["failures"]), md)
             if name == "fixed-shelf":
                 self.assertIn(current["rule_hashes"]["auto.library-persistence"], md)
             else:
                 self.assertIn("Help", md)
+        self.assertEqual(before, [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths])
 
     def test_deep_json_is_clean_exit_two(self):
         bad = self.root / "deep.json"
