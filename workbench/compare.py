@@ -60,6 +60,27 @@ def _integer(value):
     return type(value) is int and value >= 0
 
 
+def _mirror_notes(report):
+    """Cross-check mirrors without using them as a second source of counts."""
+    notes = []
+    for section in ("exploration", "validation"):
+        part = report.get(section)
+        mirrors = part.get("issues") if isinstance(part, dict) else None
+        expected = [item for item in report["issues"]
+                    if (item.get("kind") == "business_assertion") == (section == "validation")]
+        if not isinstance(mirrors, list) or not all(isinstance(item, dict) for item in mirrors):
+            notes.append(section + " issues 镜像缺失或格式错误")
+            continue
+        # Full records must agree, including counters, paths and attribution.
+        # Order is immaterial; duplicate mirror IDs are contradictory evidence.
+        ids = [item.get("id") for item in mirrors]
+        if (not all(nonempty(item) for item in ids) or len(set(ids)) != len(ids)
+                or sorted(mirrors, key=lambda item: item["id"])
+                != sorted(expected, key=lambda item: item["id"])):
+            notes.append(section + " issues 镜像与顶层 issues 矛盾")
+    return notes
+
+
 def _navigation_path(path):
     if not isinstance(path, list):
         return False
@@ -92,7 +113,7 @@ def compare_reports(old, current):
     target = targets[0]
     business = target.get("kind") == "business_assertion"
     require(business or target.get("kind") in SYSTEM_KINDS, "不支持的问题种类")
-    notes = []
+    notes = _mirror_notes(current)
     attempts = []
     row = None
     step = None

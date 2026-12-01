@@ -20,6 +20,8 @@ python -m workbench compare --baseline docs/acceptance/reader/buggy/report.json 
 
 `counts` 分别记录总尝试、有效观察、失败；嵌套的 issues 镜像不重复计数。`complete` 独立于 `outcome`：第一次 reproduced、第二次 blocked 时，仍是 reproduced，总 2 / 有效 1 / 失败 1，但 complete=false、exit=2。完整的一次 reproduced、一次 not_observed 为间歇复现 1/2，exit=1。
 
+复测报告的 `validation.issues` / `exploration.issues` 必须与各自种类的顶层问题完整记录一致（顺序不限）。镜像缺失、重复、归属错误或字段矛盾均标记证据不足并退出 2；尤其顶层 issues 为空、attempts 全部 passed，但嵌套仍留有旧失败时，不判通过。镜像只用于一致性校验，计数仍只来自逐次尝试；已观察到的失败仍保留。
+
 - **0**：目标完整、有效地 passed 或 not_observed。
 - **1**：目标完整且仍有失败，正常保留两份输出。
 - **2**：输入无效、输出写入失败或证据不足/本轮不完整。可关联的证据不足会产出两份摘要；格式、基线、hash 等前置校验失败时不产出摘要。

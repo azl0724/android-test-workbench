@@ -212,6 +212,7 @@ class CompareTests(unittest.TestCase):
         current["validation"]["coverage"][0]["status"] = "mixed"
         current["validation"]["coverage"][0]["attempts"][1]["status"] = "passed"
         current["issues"][0]["failures"] = 1
+        current["validation"]["issues"] = copy.deepcopy(current["issues"])
         data, _ = self.run_cli(current=current, expected=1)
         self.assertEqual(data["counts"]["failures"], 1)
 
@@ -270,6 +271,44 @@ class CompareTests(unittest.TestCase):
         self.assertNotIn("\u202e", text)
         self.assertIn("```` ", text)
         self.assertEqual(data["issues"][0]["title"], hostile)
+
+    def test_cto_stale_nested_failure_never_becomes_pass(self):
+        current = archived("fixed-shelf")
+        current["validation"]["issues"] = copy.deepcopy(self.old["validation"]["issues"])
+        data, _ = self.run_cli(current=current)
+        self.assertFalse(data["complete"])
+        self.assertEqual(data["outcome"], "inconclusive")
+        self.assertEqual(data["counts"], dict(total=2, valid=2, failures=0))
+        self.assertIn("validation issues 镜像与顶层 issues 矛盾", data["reasons"])
+
+    def test_consistent_mirrors_are_not_counted_twice(self):
+        for name in ("fixed-shelf", "crash-repeat"):
+            current = archived(name)
+            data, _ = self.run_cli(current=current, expected=0 if name == "fixed-shelf" else 1)
+            self.assertTrue(data["complete"])
+            self.assertEqual(data["counts"]["total"], 2)
+            self.assertEqual(data["counts"]["failures"], 0 if name == "fixed-shelf" else 2)
+
+    def test_mirror_missing_duplicate_different_or_wrong_section(self):
+        for change in ("missing", "duplicate", "counter", "path", "section"):
+            current = archived("crash-repeat")
+            mirrors = current["exploration"]["issues"]
+            if change == "missing":
+                mirrors.clear()
+            elif change == "duplicate":
+                mirrors.append(copy.deepcopy(mirrors[0]))
+            elif change == "counter":
+                mirrors[0]["failures"] = 9
+            elif change == "path":
+                mirrors[0]["path"] = []
+            else:
+                current["validation"]["issues"] = mirrors
+                current["exploration"]["issues"] = []
+            with self.subTest(change=change):
+                data, _ = self.run_cli(current=current)
+                self.assertEqual(data["outcome"], "reproduced")
+                self.assertEqual(data["counts"], dict(total=2, valid=2, failures=2))
+                self.assertTrue(any("镜像" in reason for reason in data["reasons"]))
 
     def test_invalid_json_and_duplicate_keys_cli(self):
         for text in ('{', '{"schema":1,"schema":1}', '{"schema":NaN}', '[]'):
