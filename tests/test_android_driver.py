@@ -14,6 +14,7 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 class DriverTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(AndroidDevice, "_admit_lifecycle"))
         self.adb = self.enterContext(patch("workbench.android.adb"))
         self.api = self.enterContext(patch("workbench.android.api"))
         self.enterContext(patch("workbench.android.time.sleep"))

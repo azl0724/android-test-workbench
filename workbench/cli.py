@@ -39,9 +39,13 @@ def parser():
     run.add_argument("--package", required=True)
     run.add_argument("--check-saved-item", metavar="TITLE",
                      help="根据探索到的详情、收藏和书架入口，自动组装并执行持久化业务检查")
-    run.add_argument("--max-pages", type=bounds(1, 500), default=12)
-    run.add_argument("--max-depth", type=bounds(0, 20), default=3)
-    run.add_argument("--max-actions", type=bounds(0, 2000), default=40)
+    run.add_argument("--max-pages", type=bounds(1, 500))
+    run.add_argument("--max-depth", type=bounds(0, 20))
+    run.add_argument("--max-actions", type=bounds(0, 10000))
+    run.add_argument("--strategy", choices=("legacy", "dfs-v1"))
+    run.add_argument("--max-seconds", type=float)
+    run.add_argument("--task-config", type=Path)
+    run.add_argument("--ui-fixture", type=Path, help="S1 synthetic offline fixture; never opens Android")
     replay = commands.add_parser("retest", help="复测上一次报告中的一个问题")
     replay.add_argument("--report", type=Path, required=True)
     replay.add_argument("--issue", required=True)
@@ -49,6 +53,9 @@ def parser():
     compare.add_argument("--baseline", type=Path, required=True)
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
+    rebuild = commands.add_parser("rebuild-ui", help="从 S1 journal 离线重建，不访问设备")
+    rebuild.add_argument("--journal", type=Path, required=True)
+    rebuild.add_argument("--output", type=Path, required=True)
     for cmd in (run, replay):
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
@@ -124,6 +131,15 @@ def status(data):
 
 
 def execute(args, device_factory=AndroidDevice):
+    if args.command == "run":
+        if args.strategy == "dfs-v1" or args.task_config or args.max_seconds is not None or args.ui_fixture:
+            from .ui_run import execute_ui
+            return execute_ui(args)
+        for key, default in (("max_pages", 12), ("max_depth", 3), ("max_actions", 40)):
+            if getattr(args, key) is None:
+                setattr(args, key, default)
+        if args.max_actions > 2000:
+            raise ValueError("legacy max_actions exceeds 2000")
     from .report import write_report
     rules = load_rules(args.rules) if args.rules else []
     generated = []
@@ -149,6 +165,8 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        if device_factory is AndroidDevice:
+            raise ValueError("driver_lifecycle_unverified: no session created")
         with device_factory(package, serial=args.serial) as device:
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device)
@@ -198,6 +216,14 @@ def main(argv=None):
         if args.command == "compare":
             from .compare import execute_compare
             code, folder = execute_compare(args)
+        elif args.command == "rebuild-ui":
+            from .ui_journal import rebuild, atomic
+            from .ui_run import check_output
+            check_output(args.output)
+            data = rebuild(args.journal)
+            args.output.mkdir(parents=True, exist_ok=False)
+            atomic(args.output / "ui-run.json", data)
+            code, folder = data["exit_code"], args.output
         else:
             code, folder = execute(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
