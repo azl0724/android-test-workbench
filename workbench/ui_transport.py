@@ -23,6 +23,11 @@ class FixtureTransport:
         self.send_lock = threading.Lock()
         self.timer = None
         self.revoked_at = None
+        self.decisions = {}
+        self.inflight = {}
+        self.cleanup_expired = threading.Event()
+        self.cleanup_deadline = None
+        self.cleanup_watchdog_at = None
         self.arm_deadline()
         self.process = subprocess.Popen(
             [sys.executable, "-m", "workbench.ui_fixture_worker", str(fixture),
@@ -46,6 +51,9 @@ class FixtureTransport:
             if self.clock() >= self.deadline:
                 self.revoked = True
                 self.revoked_at = self.clock()
+                for key, cleanup in self.inflight.items():
+                    if not cleanup and self.decisions.get(key) == "pending":
+                        self.decisions[key] = "execution_unknown"
 
     def now(self):
         return self.clock()
@@ -55,10 +63,31 @@ class FixtureTransport:
             self.revoked = True
             raise Halt("time_limit")
 
+    def unknown(self, key):
+        with self.send_lock:
+            if self.decisions.get(key) != "completed":
+                self.decisions[key] = "execution_unknown"
+            self.quarantined = True
+
+    def cleanup_watchdog(self):
+        # This callback never calls Journal. Storage may remain blocked forever.
+        with self.send_lock:
+            self.cleanup_expired.set()
+            self.cleanup_watchdog_at = self.clock()
+            self.quarantined = True
+            for key, cleanup in self.inflight.items():
+                if cleanup and self.decisions.get(key) == "pending":
+                    self.decisions[key] = "execution_unknown"
+        try:
+            if self.process.poll() is None:
+                self.process.kill()
+        except OSError:
+            pass
+
     def request(self, op, category="observation", cleanup=False, semantic_context=None, **payload):
         if self.quarantined and not cleanup:
             raise Halt("device_quarantined")
-        end = self.clock() + 0.25 if cleanup else self.deadline
+        end = (self.cleanup_deadline if self.cleanup_deadline is not None else self.clock() + 0.25) if cleanup else self.deadline
         if not cleanup and (self.revoked or self.now() >= self.deadline or self.used >= self.limit):
             self.revoked = True
             raise Halt("time_limit" if self.now() >= self.deadline else "operation_limit")
@@ -76,6 +105,7 @@ class FixtureTransport:
         semantic = hashlib.sha256(json.dumps([op, semantic_context, payload], sort_keys=True).encode()).hexdigest()
         intent_started = self.clock()
         self.journal.append("intent", dispatch_id=key, semantic_step_id=semantic, operation=op,
+                            source=semantic_context, action=payload,
                             category=category, reserved=1, deadline=end if cleanup else self.deadline,
                             precheck_at=self.clock(), sync_delay=0.012 if crossing else 0)
         durable_seconds = self.clock() - intent_started
@@ -95,11 +125,13 @@ class FixtureTransport:
         not_sent = False
         try:
             with self.send_lock:
-                if not ready or self.clock() >= end or (not cleanup and (self.revoked or self.now() >= self.deadline)):
+                if not ready or self.clock() >= end or (cleanup and self.cleanup_expired.is_set()) or (not cleanup and (self.revoked or self.now() >= self.deadline)):
                     self.revoked = True
                     not_sent = True
                 else:
                     written = os.write(fd, wire)  # nonblocking atomic PIPE_BUF-sized write
+                    self.inflight[key] = cleanup
+                    self.decisions[key] = "pending" if written == len(wire) else "execution_unknown"
         except BlockingIOError:
             not_sent = True  # atomic nonblocking write accepted zero bytes
         except OSError:
@@ -123,6 +155,7 @@ class FixtureTransport:
                 wait_seconds += self.clock() - wait_started
                 if not ready:
                     self.revoked = self.quarantined = True
+                    self.unknown(key)
                     raise Halt("execution_unknown")
                 chunk = os.read(self.process.stdout.fileno(), 65536)
                 if not chunk:
@@ -134,17 +167,37 @@ class FixtureTransport:
                 envelope = json.loads(row)
                 if envelope.get("dispatch_id") != key:
                     # A late response must never confirm a different dispatch/cleanup.
+                    self.journal.append("late_receipt", dispatch_id=str(envelope.get("dispatch_id")),
+                                        reason="different_dispatch", observed_at=self.clock())
                     continue
                 result = envelope["result"]
                 if cleanup and result != {"closed": True}:
                     self.quarantined = True
                     raise Halt("cleanup_unconfirmed")
-                if cleanup and self.clock() >= end:
-                    self.quarantined = True
-                    raise Halt("cleanup_deadline")
-                self.journal.append("terminal", dispatch_id=key, status="completed",
+                # The receipt and cutoff compete at the same boundary. A sealed
+                # unknown never becomes completed, even when bytes later arrive.
+                with self.send_lock:
+                    decision_at = self.clock()
+                    if self.decisions.get(key) == "pending":
+                        if (decision_at >= end or cleanup and self.cleanup_expired.is_set() or
+                                not cleanup and (self.revoked or decision_at >= self.deadline)):
+                            self.decisions[key] = "execution_unknown"
+                        else:
+                            self.decisions[key] = "completed"
+                    decision = self.decisions.get(key, "execution_unknown")
+                    if decision != "completed":
+                        self.quarantined = True
+                observation = ({k: result[k] for k in ("allowed", "page", "viewport") if k in result}
+                               if result.get("allowed") else {"allowed": False})
+                self.journal.append("terminal", dispatch_id=key, status=decision,
+                                    decided_at=decision_at, observation=observation,
+                                    receipt=envelope.get("receipt", {}),
                                     durable_seconds=durable_seconds, queue_seconds=queue_seconds,
                                     wait_seconds=wait_seconds)
+                if decision != "completed":
+                    self.journal.append("late_receipt", dispatch_id=key, reason="after_cutoff",
+                                        observed_at=decision_at)
+                    raise Halt("execution_unknown")
                 if not cleanup and self.now() >= self.deadline:
                     self.revoked = True
                     raise Halt("time_limit")
@@ -152,6 +205,10 @@ class FixtureTransport:
                 return result
 
     def close(self):
+        self.cleanup_deadline = self.clock() + 0.25
+        watchdog = threading.Timer(0.25, self.cleanup_watchdog)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             self.request("close", category="cleanup", cleanup=True)
         except (Halt, OSError, ValueError):
@@ -160,6 +217,9 @@ class FixtureTransport:
             self.timer.cancel()
             self.process.kill() if self.process.poll() is None else None
             self.process.wait(timeout=1)
+            watchdog.cancel()
             self.process.stdin.close()
             self.process.stdout.close()
-            self.journal.append("health", status="quarantined" if self.quarantined else "finished")
+            self.journal.append("health", status="quarantined" if self.quarantined else "finished",
+                                cleanup_deadline=self.cleanup_deadline, watchdog_at=self.cleanup_watchdog_at,
+                                worker_exit=self.process.returncode)

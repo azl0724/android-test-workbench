@@ -24,7 +24,8 @@ def atomic(path, value):
 def reduce_events(events, damaged=False):
     report = dict(schema="android-ui-run/1", evidence_kind="offline_fixture",
                   pages=[], coverage=[], dispatches={}, errors=[], complete=False,
-                  health="ready", business_rate="无可判定用例", failures=0)
+                  health="ready", business_rate="无可判定用例", failures=0, late_receipts=[], health_history=[])
+    pending_viewports, observed_viewports = set(), set()
     for event in events:
         kind, data = event["kind"], event["data"]
         if kind == "start":
@@ -42,16 +43,40 @@ def reduce_events(events, damaged=False):
                 damaged = True
             elif row is not None:
                 row.update(status=data["status"], terminal=data)
+        elif kind == "late_receipt":
+            report["late_receipts"].append(data)
         elif kind == "page":
+            page = data["id"]
+            if "viewport" in data:
+                observed_viewports.add((page, data["viewport"]))
+            pending_viewports.update((page, v) for v in data.get("pending_viewports", []))
+            pending_viewports.difference_update(observed_viewports)
             prior = next((p for p in report["pages"] if p["id"] == data["id"]), None)
             if prior:
                 prior["min_depth"] = min(prior["min_depth"], data["min_depth"])
             else:
                 report["pages"].append(data)
         elif kind == "coverage":
+            if data.get("control") == "__viewport__" and data.get("reason") == "viewport_observed":
+                observed_viewports.add((data["page"], data["viewport"]))
+                pending_viewports.discard((data["page"], data["viewport"]))
             if data["status"] == "operated":
                 dispatch = report["dispatches"].get(data.get("dispatch_id"))
-                if not dispatch or dispatch["status"] != "completed":
+                intent = dispatch["intent"] if dispatch else {}
+                action = intent.get("action", {})
+                terminal = dispatch.get("terminal", {}) if dispatch else {}
+                observation = terminal.get("observation", {})
+                receipt = terminal.get("receipt", {})
+                matched_click = (dispatch and dispatch["status"] == "completed" and
+                                 intent.get("operation") == "tap" and
+                                 intent.get("source") == [data.get("page"), data.get("viewport")] and
+                                 action.get("edge") == data.get("control") and action.get("item") == data.get("item") and
+                                 receipt.get("executed") is True and receipt.get("operation") == "tap" and
+                                 receipt.get("source_page") == data.get("page") and
+                                 receipt.get("source_viewport") == data.get("viewport") and
+                                 receipt.get("edge") == data.get("control") and receipt.get("item") == data.get("item"))
+                reached = (observation.get("allowed") is True and observation.get("page") == data.get("target"))
+                if not matched_click or data.get("reason") in {"navigation_reached", "known_expansion"} and not reached:
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
             report["coverage"].append(data)
@@ -59,6 +84,7 @@ def reduce_events(events, damaged=False):
             report["errors"].append(data)
         elif kind == "health":
             report["health"] = data["status"]
+            report["health_history"].append(data)
         elif kind == "finish":
             report["complete"] = data["complete"]
     report["operations"] = sum(d["intent"]["category"] != "cleanup" for d in report["dispatches"].values())
@@ -71,6 +97,11 @@ def reduce_events(events, damaged=False):
     report["frontier"] = [row for row in latest.values()
                           if row["status"] in {"discovered", "blocked", "not_run"}
                           and row.get("reason") not in {"cycle", "excluded_by_depth", "display_only"}]
+    for page, viewport in sorted(pending_viewports):
+        if not any(c.get("page") == page and c.get("viewport") == viewport and c.get("control") == "__viewport__"
+                   for c in report["frontier"]):
+            report["frontier"].append(dict(page=page, viewport=viewport, control="__viewport__", item="__viewport__",
+                                           status="not_run", reason="viewport_pending"))
     report["excluded_by_depth"] = [row for row in latest.values() if row.get("reason") == "excluded_by_depth"]
     pending = any(d["status"] != "completed" for d in report["dispatches"].values())
     report["failures"] = sum(c["status"] == "failed" for c in report["coverage"])
@@ -113,11 +144,20 @@ def rebuild(path):
             fields = {"start": {"package"}, "intent": {"dispatch_id", "category"},
                       "terminal": {"dispatch_id", "status"}, "page": {"id", "min_depth"},
                       "coverage": {"status"}, "error": {"reason"}, "health": {"status"},
-                      "finish": {"complete"}, "business_finish": {"complete"}}
+                      "finish": {"complete"}, "business_finish": {"complete"},
+                      "late_receipt": {"dispatch_id", "reason"}}
             if kind not in fields or not fields[kind] <= data.keys():
                 raise ValueError("event shape")
             if kind in {"intent", "terminal"} and not isinstance(data["dispatch_id"], str):
                 raise ValueError("dispatch identity")
+            if kind == "intent" and "action" in data and not isinstance(data["action"], dict):
+                raise ValueError("action fields")
+            if kind == "terminal" and "observation" in data and not isinstance(data["observation"], dict):
+                raise ValueError("observation fields")
+            if kind == "terminal" and "receipt" in data and not isinstance(data["receipt"], dict):
+                raise ValueError("receipt fields")
+            if kind == "late_receipt" and not all(isinstance(data[k], str) for k in ("dispatch_id", "reason")):
+                raise ValueError("late receipt fields")
             if not events and kind != "start" or events and kind == "start" or any(e["kind"] == "finish" for e in events):
                 raise ValueError("run lifecycle")
             if kind == "intent" and data["category"] not in {"user_action", "observation", "framework_revisit", "recovery", "cleanup"}:
@@ -134,6 +174,10 @@ def rebuild(path):
                     raise ValueError("viewport")
                 if "dispatch_id" in data and data["dispatch_id"] is not None and not isinstance(data["dispatch_id"], str):
                     raise ValueError("coverage dispatch")
+                if data["status"] == "operated" and (not all(isinstance(data.get(k), str) and data[k]
+                        for k in ("page", "control", "item", "target", "dispatch_id")) or
+                        type(data.get("viewport")) is not int):
+                    raise ValueError("operated provenance fields")
             if kind == "health" and data["status"] not in {"ready", "finished", "quarantined"}:
                 raise ValueError("health status")
             if kind == "error" and not isinstance(data["reason"], str):
@@ -152,6 +196,10 @@ def rebuild(path):
             if kind == "page" and (not isinstance(data["id"], str) or
                                     type(data["min_depth"]) is not int):
                 raise ValueError("page identity")
+            if kind == "page" and ("viewport" in data and type(data["viewport"]) is not int or
+                    "pending_viewports" in data and (not isinstance(data["pending_viewports"], list) or
+                    not all(type(v) is int and v >= 0 for v in data["pending_viewports"]))):
+                raise ValueError("page viewport inventory")
             events.append(event)
             offset += len(line)
             if checkpoint_offset == offset and checkpoint_seq != len(events):

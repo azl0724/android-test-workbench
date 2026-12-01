@@ -27,10 +27,11 @@ class Explorer:
             raise Halt("window_out_of_scope")
         return result
 
-    def record(self, snapshot, edge, status, reason, depth, dispatch_id=None):
+    def record(self, snapshot, edge, status, reason, depth, dispatch_id=None, actual_target=None):
         self.journal.append("coverage", page=snapshot["page"], viewport=snapshot["viewport"],
                             control=edge["id"], item=edge["item"], status=status,
-                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id)
+                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id,
+                            target=edge["target"], actual_target=actual_target)
 
     def viewport_record(self, snapshot, viewport, status, reason, depth):
         self.journal.append("coverage", page=snapshot["page"], viewport=viewport,
@@ -81,6 +82,9 @@ class Explorer:
             return
         self.known[page] = min(depth, self.known.get(page, depth))
         self.journal.append("page", id=page, identity_version="synthetic-graph/1", min_depth=depth,
+                            viewport=snapshot["viewport"],
+                            pending_viewports=(list(range(snapshot["viewport"] + 1, snapshot["views"]))
+                                               if snapshot["same_page_scroll"] else []),
                             signature=hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
                             path=[*self.active, page])
         self.transport.check_business()
@@ -139,9 +143,12 @@ class Explorer:
                         snapshot = self.restore(snapshot)
                         continue
                     self.dispatched[key] = self.transport.last_completed_dispatch
-                    self.record(snapshot, edge, "operated", "navigation_reached", depth, self.dispatched[key])
+                    self.record(snapshot, edge, "operated", "click_completed", depth, self.dispatched[key])
                     if child["page"] != edge["target"]:
+                        self.record(snapshot, edge, "blocked", "destination_mismatch", depth,
+                                    self.dispatched[key], actual_target=child["page"])
                         raise Halt("destination_mismatch")
+                    self.record(snapshot, edge, "operated", "navigation_reached", depth, self.dispatched[key])
                     self.route.append((snapshot, edge))
                     branch_unavailable = False
                     try:

@@ -26,6 +26,8 @@ def main():
             while True:
                 time.sleep(3600)
         op = request["op"]
+        receipt = dict(operation=op, source_page=page, source_viewport=viewport,
+                       edge=request.get("edge"), item=request.get("item"), executed=True)
         if op == "close":
             print(json.dumps({"dispatch_id": request["dispatch_id"], "result": {"closed": True}}), flush=True)
             return
@@ -65,7 +67,7 @@ def main():
                             anchors=node.get("anchors", []),
                             controls=node["views"][viewport]["controls"],
                             views=len(node["views"]), same_page_scroll=node.get("same_page_scroll", False))
-        print(json.dumps({"dispatch_id": request["dispatch_id"], "result": response}), flush=True)
+        print(json.dumps({"dispatch_id": request["dispatch_id"], "result": response, "receipt": receipt}), flush=True)
 
 
 if __name__ == "__main__":
