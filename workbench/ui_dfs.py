@@ -30,13 +30,13 @@ class Explorer:
     def record(self, snapshot, edge, status, reason, depth, dispatch_id=None, actual_target=None):
         if reason in {"navigation_reached", "known_expansion"} and actual_target is None:
             actual_target = edge["target"]  # Both paths already verified this destination.
-        self.journal.append("coverage", page=snapshot["page"], viewport=snapshot["viewport"],
+        self.journal.append("coverage", record_type="control", page=snapshot["page"], viewport=snapshot["viewport"],
                             control=edge["id"], item=edge["item"], status=status,
                             reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id,
                             target=edge["target"], actual_target=actual_target)
 
     def viewport_record(self, snapshot, viewport, status, reason, depth, dispatch_id=None):
-        self.journal.append("coverage", page=snapshot["page"], viewport=viewport,
+        self.journal.append("coverage", record_type="viewport", page=snapshot["page"], viewport=viewport,
                             control="__viewport__", item="__viewport__", status=status,
                             reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id)
 

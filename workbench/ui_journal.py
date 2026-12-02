@@ -21,6 +21,16 @@ def atomic(path, value):
     os.replace(temporary, path)
 
 
+def coverage_type(row):
+    """Legacy inference uses the viewport event contract, never an ID alone."""
+    if "record_type" in row:
+        return row["record_type"]
+    if (row.get("control") == row.get("item") == "__viewport__" and
+            row.get("reason") in {"viewport_pending", "viewport_observed", "scroll_limit"}):
+        return "viewport"
+    return "control"
+
+
 def matched_observation(dispatches, key, page, viewport):
     """Single admission gate for all page/viewport coverage confirmations."""
     dispatch = dispatches.get(key, {})
@@ -81,13 +91,16 @@ def reduce_events(events, damaged=False):
             else:
                 report["pages"].append(data)
         elif kind == "coverage":
-            if data.get("reason") == "viewport_observed" or (data.get("control") == "__viewport__" and
-                                                               data.get("status") == "observed"):
+            row_type = coverage_type(data)
+            legacy_ambiguous = ("record_type" not in data and data.get("control") == data.get("item") == "__viewport__"
+                                and data.get("status") == "observed")
+            if data.get("reason") == "viewport_observed" or (row_type == "viewport" and
+                    data.get("status") == "observed") or legacy_ambiguous:
                 dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
                 intent, terminal = dispatch.get("intent", {}), dispatch.get("terminal", {})
                 observation, receipt = terminal.get("observation", {}), terminal.get("receipt", {})
                 source = intent.get("source")
-                matched = (data.get("status") == "observed" and
+                matched = (row_type == "viewport" and data.get("status") == "observed" and
                            data.get("reason") == "viewport_observed" and
                            matched_observation(report["dispatches"], data.get("dispatch_id"),
                                                data.get("page"), data.get("viewport")) and
@@ -142,21 +155,22 @@ def reduce_events(events, damaged=False):
     report["operation_categories"] = dict(Counter(d["intent"]["category"] for d in report["dispatches"].values()))
     latest = {}
     for row in report["coverage"]:
-        key = (row.get("page"), row.get("viewport"), row.get("control"), row.get("item"))
+        key = (coverage_type(row), row.get("page"), row.get("viewport"), row.get("control"), row.get("item"),
+               json.dumps(row.get("path", []), sort_keys=True), row.get("depth"))
         latest[key] = row
     report["frontier"] = [row for row in latest.values()
                           if row["status"] in {"discovered", "blocked", "not_run"}
-                          and row.get("control") != "__viewport__"
+                          and coverage_type(row) != "viewport"
                           and row.get("reason") not in {"cycle", "excluded_by_depth", "display_only"}]
     # Viewport coverage is monotone, not last-writer-wins. Route replay work
     # may remain after coverage was confirmed; it is not missing inventory.
-    report["path_work"] = [row for row in latest.values() if row.get("control") == "__viewport__"
+    report["path_work"] = [row for row in latest.values() if coverage_type(row) == "viewport"
                            and row["status"] in {"discovered", "blocked", "not_run"}
                            and (row.get("page"), row.get("viewport")) in observed_viewports]
     for page, viewport in sorted(pending_viewports):
-        if not any(c.get("page") == page and c.get("viewport") == viewport and c.get("control") == "__viewport__"
+        if not any(c.get("page") == page and c.get("viewport") == viewport and coverage_type(c) == "viewport"
                    for c in report["frontier"]):
-            report["frontier"].append(dict(page=page, viewport=viewport, control="__viewport__", item="__viewport__",
+            report["frontier"].append(dict(record_type="viewport", page=page, viewport=viewport, control="__viewport__", item="__viewport__",
                                            status="not_run", reason="viewport_pending"))
     report["observed_viewports"] = [dict(page=p, viewport=v) for p, v in sorted(observed_viewports)]
     report["excluded_by_depth"] = [row for row in latest.values() if row.get("reason") == "excluded_by_depth"]
@@ -164,7 +178,7 @@ def reduce_events(events, damaged=False):
     report["failures"] = sum(c["status"] == "failed" for c in report["coverage"])
     if damaged:
         report["errors"].append({"reason": "journal_damaged"})
-    if pending or report["errors"] or report["frontier"] or report["health"] == "quarantined":
+    if pending or report["errors"] or report["frontier"] or report["path_work"] or report["health"] == "quarantined":
         report["complete"] = False
     report["exit_code"] = 2 if not report["complete"] else 1 if report["failures"] else 0
     return report
@@ -222,6 +236,18 @@ def rebuild(path):
             if kind == "terminal" and data["status"] not in {"completed", "not_sent_deadline", "execution_unknown"}:
                 raise ValueError("terminal status")
             if kind == "coverage":
+                if data.get("record_type", "control") not in {"control", "viewport"}:
+                    raise ValueError("coverage record type")
+                if data.get("record_type") == "viewport" and (
+                        data.get("control") != "__viewport__" or data.get("item") != "__viewport__" or
+                        data.get("reason") not in {"viewport_pending", "viewport_observed", "scroll_limit"} or
+                        type(data.get("viewport")) is not int or data["viewport"] < 0):
+                    raise ValueError("viewport record contract")
+                if "path" in data and (not isinstance(data["path"], list) or
+                                        not all(isinstance(p, str) for p in data["path"])):
+                    raise ValueError("coverage path")
+                if "depth" in data and (type(data["depth"]) is not int or data["depth"] < 1):
+                    raise ValueError("coverage depth")
                 if data["status"] not in {"discovered", "operated", "observed", "blocked", "not_run", "failed"}:
                     raise ValueError("coverage status")
                 for name in ("page", "control", "item", "reason"):
