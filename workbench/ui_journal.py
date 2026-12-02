@@ -60,12 +60,20 @@ def reduce_events(events, damaged=False):
     expansions = {}
     navigations = set()
     visits = set()
+    child_obligations = {}
     def edge_key(row):
         return (row.get("page"), row.get("viewport"), row.get("control"), row.get("item"), row.get("target"))
     def covered_inventory(row):
         return (row.get("reason") == "inventory" and type(row.get("depth")) is int and
                 any(depth <= row["depth"] for depth, _ in expansions.get(edge_key(row), [])))
     def branch_pending(prefix):
+        # A reached child remains work until its entire expansion has proof.
+        # An operated row alone cannot discharge this recursive obligation.
+        for row in child_obligations.values():
+            path = row["path"]
+            if path[:len(prefix)] == prefix and not any(
+                    depth <= row["depth"] for depth, _ in expansions.get(edge_key(row), [])):
+                return True
         last = {}
         for row in report["coverage"]:
             path = row.get("path", [])
@@ -221,8 +229,48 @@ def reduce_events(events, damaged=False):
                         (not reached or data.get("actual_target") != observation.get("page"))):
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
-                elif data.get("reason") == "navigation_reached":
-                    navigations.add(data["dispatch_id"])
+                elif data.get("reason") in {"click_completed", "navigation_reached"} and reached:
+                    # The durable completed click already contains the accepted
+                    # destination observation. Archive it without another I/O or
+                    # event gap; old journals gain the same conservative meaning.
+                    already_archived = data["dispatch_id"] in child_obligations
+                    child_obligations[data["dispatch_id"]] = data
+                    child_page, viewport = observation["page"], observation.get("viewport")
+                    inventory = observation.get("controls")
+                    if (not matched_observation(report["dispatches"], data["dispatch_id"], child_page, viewport)
+                            or not isinstance(inventory, list) or not all(
+                                isinstance(e, dict) and set(e) == {"id", "item", "target", "kind"} and
+                                all(isinstance(e[k], str) and e[k] for k in ("id", "item", "kind")) and
+                                (e["target"] is None or isinstance(e["target"], str)) for e in inventory)
+                            or "views" in observation and (type(observation["views"]) is not int or
+                            not 0 <= viewport < observation["views"])
+                            or type(observation.get("same_page_scroll", False)) is not bool
+                            or observation.get("same_page_scroll") and "views" not in observation):
+                        damaged = True
+                    elif not already_archived:
+                        report["coverage"].extend(inventory_rows(child_page, viewport, inventory,
+                                                               destination_path, actual_depth + 1))
+                        # Legacy terminals omitted viewport counts: their later
+                        # validated page event is still required for completion.
+                        if "views" in observation:
+                            visits.add(tuple(destination_path))
+                        observed_viewports.add((child_page, viewport))
+                        if observation.get("same_page_scroll"):
+                            pending_viewports.update((child_page, v) for v in
+                                                     range(viewport + 1, observation["views"]))
+                            report["coverage"].extend(dict(record_type="viewport", page=child_page,
+                                viewport=v, control="__viewport__", item="__viewport__", status="not_run",
+                                reason="viewport_pending", path=destination_path, depth=actual_depth + 1)
+                                for v in range(viewport + 1, observation["views"]))
+                        pending_viewports.difference_update(observed_viewports)
+                        prior = next((p for p in report["pages"] if p["id"] == child_page), None)
+                        if prior:
+                            prior["min_depth"] = min(prior["min_depth"], actual_depth + 1)
+                        else:
+                            report["pages"].append(dict(id=child_page, min_depth=actual_depth + 1,
+                                viewport=viewport, dispatch_id=data["dispatch_id"], path=destination_path))
+                    if data.get("reason") == "navigation_reached":
+                        navigations.add(data["dispatch_id"])
                 elif data.get("reason") == "expansion_completed":
                     proof = (actual_depth, data["dispatch_id"])
                     if proof not in expansions.setdefault(edge_key(data), []):
@@ -256,8 +304,8 @@ def reduce_events(events, damaged=False):
     # Reaching a child is not completing its inventory/expansion. Preserve the
     # route obligation even if interruption happens before the child's page.
     navigation_work = {}
-    for row in report["coverage"]:
-        if row.get("reason") == "navigation_reached" and not any(
+    for row in child_obligations.values():
+        if not any(
                 depth <= row["depth"] for depth, _ in expansions.get(edge_key(row), [])):
             navigation_work[(edge_key(row), tuple(row["path"]), row["depth"])] = {
                 **row, "status": "not_run", "reason": "expansion_pending"}

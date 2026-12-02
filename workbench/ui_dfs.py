@@ -132,8 +132,8 @@ class Explorer:
                     if remaining == 0:
                         self.record(snapshot, edge, "not_run", "excluded_by_depth", depth)
                         continue
-                    if self.expanded.get(key, -1) >= remaining:
-                        self.record(snapshot, edge, "operated", "known_expansion", depth, self.dispatched[key])
+                    if self.expanded.get(key, (-1, None))[0] >= remaining:
+                        self.record(snapshot, edge, "operated", "known_expansion", depth, self.expanded[key][1])
                         continue
                     if edge["target"] in self.active:
                         self.record(snapshot, edge, "discovered", "cycle", depth)
@@ -174,9 +174,9 @@ class Explorer:
                     try:
                         self.visit(child, depth + 1)
                         if self.incomplete_count == incomplete_before:
-                            self.expanded[key] = remaining
                             self.record(snapshot, edge, "operated", "expansion_completed", depth,
                                         self.dispatched[key], actual_target=child["page"])
+                            self.expanded[key] = (remaining, self.dispatched[key])
                     except Halt as exc:
                         if str(exc) != "restore_unverified":
                             raise
