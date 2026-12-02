@@ -95,6 +95,24 @@ def reduce_events(events, damaged=False):
             yield dict(record_type="control", page=page, viewport=viewport,
                        control=edge["id"], item=edge["item"], target=edge["target"],
                        status=status, reason=reason, depth=depth, path=path, dispatch_id=None)
+    def unconfirmed_scroll(observation, path, depth):
+        if (type(observation.get("views")) is int and type(observation.get("viewport")) is int and
+                observation["viewport"] + 1 < observation["views"] and
+                observation.get("same_page_scroll") is False):
+            report["coverage"].append(dict(page=observation["page"], status="not_run", path=path,
+                depth=depth, reason="excluded_by_depth" if depth >= report.get("limits", {}).get("max_depth", 4)
+                else "scroll_unconfirmed"))
+    def metadata(observation):
+        if (not isinstance(observation.get("controls"), list) or type(observation.get("viewport")) is not int or
+                type(observation.get("views")) is not int or not 0 <= observation["viewport"] < observation["views"] or
+                type(observation.get("same_page_scroll")) is not bool or
+                not isinstance(observation.get("anchors"), list) or
+                not all(isinstance(a, str) for a in observation["anchors"])):
+            return None
+        return dict(identity_version="synthetic-graph/1", inventory=observation["controls"],
+                    signature=hashlib.sha256(json.dumps(observation, sort_keys=True).encode()).hexdigest(),
+                    pending_viewports=list(range(observation["viewport"] + 1, observation["views"]))
+                    if observation["same_page_scroll"] else [])
     for event in events:
         kind, data = event["kind"], event["data"]
         if kind == "start":
@@ -116,9 +134,15 @@ def reduce_events(events, damaged=False):
             report["late_receipts"].append(data)
         elif kind == "page":
             page = data["id"]
+            dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
+            terminal = dispatch.get("terminal", {})
+            observation = terminal.get("observation", {})
+            expected_metadata = metadata(observation)
+            if "anchors" in observation and (expected_metadata is None or
+                    any(data.get(k) != v for k,v in expected_metadata.items())):
+                damaged = True
+                continue
             if "inventory" in data:
-                dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
-                terminal = dispatch.get("terminal", {})
                 path = terminal.get("receipt", {}).get("destination_path")
                 if (not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data.get("viewport")) or
                         path != data.get("path") or not isinstance(path, list) or not path or path[-1] != page or
@@ -127,6 +151,7 @@ def reduce_events(events, damaged=False):
                     damaged = True
                     continue
                 report["coverage"].extend(inventory_rows(page, data["viewport"], data["inventory"], path, data["min_depth"]))
+                unconfirmed_scroll(observation, path, data["min_depth"])
                 visits.add(tuple(path))
             if "viewport" in data:
                 if not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data["viewport"]):
@@ -137,6 +162,11 @@ def reduce_events(events, damaged=False):
             pending_viewports.difference_update(observed_viewports)
             prior = next((p for p in report["pages"] if p["id"] == data["id"]), None)
             if prior:
+                if prior.get("dispatch_id") == data.get("dispatch_id"):
+                    # Enrich the atomic click placeholder with its matching
+                    # validated page, never with a different visit's metadata.
+                    for name in ("identity_version", "signature", "inventory", "pending_viewports"):
+                        if name in data:prior[name] = data[name]
                 prior["min_depth"] = min(prior["min_depth"], data["min_depth"])
             else:
                 report["pages"].append(data)
@@ -250,6 +280,7 @@ def reduce_events(events, damaged=False):
                     elif not already_archived:
                         report["coverage"].extend(inventory_rows(child_page, viewport, inventory,
                                                                destination_path, actual_depth + 1))
+                        unconfirmed_scroll(observation, destination_path, actual_depth + 1)
                         # Legacy terminals omitted viewport counts: their later
                         # validated page event is still required for completion.
                         if "views" in observation:
@@ -267,8 +298,13 @@ def reduce_events(events, damaged=False):
                         if prior:
                             prior["min_depth"] = min(prior["min_depth"], actual_depth + 1)
                         else:
-                            report["pages"].append(dict(id=child_page, min_depth=actual_depth + 1,
-                                viewport=viewport, dispatch_id=data["dispatch_id"], path=destination_path))
+                            page_record = dict(id=child_page, min_depth=actual_depth + 1,
+                                viewport=viewport, dispatch_id=data["dispatch_id"], path=destination_path)
+                            if "anchors" in observation:
+                                complete_metadata = metadata(observation)
+                                if complete_metadata is None:damaged = True
+                                else:page_record.update(complete_metadata)
+                            report["pages"].append(page_record)
                     if data.get("reason") == "navigation_reached":
                         navigations.add(data["dispatch_id"])
                 elif data.get("reason") == "expansion_completed":
