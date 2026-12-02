@@ -115,3 +115,21 @@ python -m workbench rebuild-ui --journal RUN_DIR/journal.jsonl --output NEW_DIR
 新增 `tests/test_ui_conclusions.py` 共 8 项（含子用例）。同一测试文件在原始本地父提交导出的源码上执行，8 项均未通过，汇总 failures=8/errors=2（含三个子用例失败）；其中 observed 假到达无既有失败时原实现错误退出 0，有既有失败时错误退出 1。修复后 8 项通过。及时首页和 tap 两例均使用实际管道/子进程，在 350ms 预算的约 325ms 接受回执，terminal 写入注入 430ms 延迟；断言页与视口保存、真实请求序列截止后只有清理、在线报告等于离线重建。坏视口后缀另经实际 rebuild-ui 子进程验证部分报告。
 
 本轮 Darwin arm64 / Python 3.12.13 全量 177 项通过（原 113 项保留）；14 组正式 CLI/重建验收通过，旧归档退出码 0/0/1 且输入 hash 未变。只调整旧及时回执测试的返回契约：completed 观察可归档，后续 check_business 仍报 time_limit；不是放松截止。设备/Appium/S2、Python 3.11、新提交 CI 与独立复审均未执行。发布仍经 dots → Muse 更新原 Draft PR，独立 Astra 审准确新远端 SHA。
+
+## 视口覆盖不变量与目的字段一致性
+
+本轮公开父 `2fe0f020e34265d0434eb593a3519c94775597af` 对应本地父 `c5f407a621aaf4c0e29e995b60ef149dac5bf09f`；共同 tree `8c8d2c15ddc5ba991a776e8b98cdb60eaa659cda` 已只读核验。
+
+覆盖语义固定为：已知视口集合来自 page 盘点，已确认集合只增不减；最终视口 frontier 为已知待测减已确认。page 和 viewport_observed 共用 matched_observation 准入，核对 completed 派发、操作及实际回执、源上下文、动作参数、允许的目标页/视口。page 新增 dispatch_id；缺引用或错绑的页事件不确认覆盖、不更新已有页。无视口字段的历史手写 page 仅为页面清单，不确认任何视口。
+
+| 写入/重建路径 | 不变量 |
+| --- | --- |
+| 首次 page、浅路径重访 page、重复 page | 带视口的记录都需同一证据检查；绑定 restart 的 H/0 不证明 H/1 |
+| viewport_observed 与伪装成其它 reason 的 observed 视口行 | 均进入证据准入，只有真实同页 scroll 及相同目标视口可确认 |
+| viewport_pending、scroll_limit、重访视口待办 | 不覆盖已确认集合；统一从集合构造视口 frontier，不使用最后一条 coverage 代替覆盖事实 |
+| 已确认视口上的路径待办 | 单列 path_work，表示路线仍可能需重走；observed_viewports 保留已确认覆盖。操作预算/时间中断仍退出 2 |
+| click_completed、navigation_reached、known_expansion | 所有非空 actual_target 均须等于 terminal 实际页；成功到达还须 actual_target 与 target 都存在且相同，冲突保留故障并退出 2 |
+
+新回归 `tests/test_ui_coverage_invariants.py` 共 8 项，含字段缺失/页视口错绑/close 引用/结论改名/点击与复用路径结论等子用例。相同文件在原始父源码上全部未通过（汇总 failures=12/errors=1，含子用例），修复后通过。三个准确反例分别断言：restart #1/close #2 且零 scroll 时坏重复页不清 H/1、保留既有失败；scroll #4 已确认 P/1 后从 H→Q→P 重访且预算 9 时仍保留覆盖；tap #7 H/1→B 的成功结论混入 W 时正式 rebuild-ui 退出 2。可信正例核对实际 terminal 与所有页、目的字段，在线与重建一致。测试使用实际子进程/匿名管道，坏日志使用有效滞后 checkpoint。
+
+Darwin arm64 / Python 3.12.13 全量 185 项本地离线回归通过，包含原 113 项及所有截止/迟回执/独立清理看门狗回归；14 组正式 CLI 验收通过，旧归档 0/0/1、输入 hash 未变。公开新 SHA 的 CI、独立复审及设备/Appium/S2 均待后续，未发生远端写入或权限变更。

@@ -28,6 +28,8 @@ class Explorer:
         return result
 
     def record(self, snapshot, edge, status, reason, depth, dispatch_id=None, actual_target=None):
+        if reason in {"navigation_reached", "known_expansion"} and actual_target is None:
+            actual_target = edge["target"]  # Both paths already verified this destination.
         self.journal.append("coverage", page=snapshot["page"], viewport=snapshot["viewport"],
                             control=edge["id"], item=edge["item"], status=status,
                             reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id,
@@ -83,6 +85,7 @@ class Explorer:
             return
         self.known[page] = min(depth, self.known.get(page, depth))
         self.journal.append("page", id=page, identity_version="synthetic-graph/1", min_depth=depth,
+                            dispatch_id=self.transport.last_completed_dispatch,
                             viewport=snapshot["viewport"],
                             pending_viewports=(list(range(snapshot["viewport"] + 1, snapshot["views"]))
                                                if snapshot["same_page_scroll"] else []),
@@ -142,7 +145,8 @@ class Explorer:
                         snapshot = self.restore(snapshot)
                         continue
                     self.dispatched[key] = self.transport.last_completed_dispatch
-                    self.record(snapshot, edge, "operated", "click_completed", depth, self.dispatched[key])
+                    self.record(snapshot, edge, "operated", "click_completed", depth, self.dispatched[key],
+                                actual_target=child["page"])
                     if child["page"] != edge["target"]:
                         self.record(snapshot, edge, "blocked", "destination_mismatch", depth,
                                     self.dispatched[key], actual_target=child["page"])

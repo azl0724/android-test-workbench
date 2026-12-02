@@ -21,6 +21,27 @@ def atomic(path, value):
     os.replace(temporary, path)
 
 
+def matched_observation(dispatches, key, page, viewport):
+    """Single admission gate for all page/viewport coverage confirmations."""
+    dispatch = dispatches.get(key, {})
+    intent, terminal = dispatch.get("intent", {}), dispatch.get("terminal", {})
+    observation, receipt = terminal.get("observation", {}), terminal.get("receipt", {})
+    source, action = intent.get("source"), intent.get("action", {})
+    if source is not None and source != [receipt.get("source_page"), receipt.get("source_viewport")]:
+        return False
+    if intent.get("operation") == "tap" and (action.get("edge"), action.get("item")) != (
+            receipt.get("edge"), receipt.get("item")):
+        return False
+    if intent.get("operation") == "scroll" and action.get("viewport") != viewport:
+        return False
+    return (dispatch.get("status") == "completed" and
+            intent.get("operation") in {"restart", "observe", "tap", "back", "scroll"} and
+            receipt.get("executed") is True and receipt.get("operation") == intent.get("operation") and
+            observation.get("allowed") is True and observation.get("page") == page and
+            type(viewport) is int and type(observation.get("viewport")) is int and
+            observation.get("viewport") == viewport)
+
+
 def reduce_events(events, damaged=False):
     report = dict(schema="android-ui-run/1", evidence_kind="offline_fixture",
                   pages=[], coverage=[], dispatches={}, errors=[], complete=False,
@@ -48,6 +69,9 @@ def reduce_events(events, damaged=False):
         elif kind == "page":
             page = data["id"]
             if "viewport" in data:
+                if not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data["viewport"]):
+                    damaged = True
+                    continue  # Never let an unbound duplicate mutate inventory or coverage.
                 observed_viewports.add((page, data["viewport"]))
             pending_viewports.update((page, v) for v in data.get("pending_viewports", []))
             pending_viewports.difference_update(observed_viewports)
@@ -57,12 +81,16 @@ def reduce_events(events, damaged=False):
             else:
                 report["pages"].append(data)
         elif kind == "coverage":
-            if data.get("reason") == "viewport_observed":
+            if data.get("reason") == "viewport_observed" or (data.get("control") == "__viewport__" and
+                                                               data.get("status") == "observed"):
                 dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
                 intent, terminal = dispatch.get("intent", {}), dispatch.get("terminal", {})
                 observation, receipt = terminal.get("observation", {}), terminal.get("receipt", {})
                 source = intent.get("source")
                 matched = (data.get("status") == "observed" and
+                           data.get("reason") == "viewport_observed" and
+                           matched_observation(report["dispatches"], data.get("dispatch_id"),
+                                               data.get("page"), data.get("viewport")) and
                            data.get("control") == data.get("item") == "__viewport__" and
                            dispatch.get("status") == "completed" and intent.get("operation") == "scroll" and
                            isinstance(source, list) and len(source) == 2 and source[0] == data.get("page") and
@@ -93,8 +121,12 @@ def reduce_events(events, damaged=False):
                                  receipt.get("source_viewport") == data.get("viewport") and
                                  receipt.get("edge") == data.get("control") and receipt.get("item") == data.get("item"))
                 reached = (observation.get("allowed") is True and observation.get("page") == data.get("target"))
+                destination_consistent = (data.get("actual_target") is None or
+                                          data.get("actual_target") == observation.get("page"))
                 if (data["status"] != "operated" or not matched_click or
-                        data.get("reason") in {"navigation_reached", "known_expansion"} and not reached):
+                        not destination_consistent or
+                        data.get("reason") in {"navigation_reached", "known_expansion"} and
+                        (not reached or data.get("actual_target") != observation.get("page"))):
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
             report["coverage"].append(data)
@@ -114,12 +146,19 @@ def reduce_events(events, damaged=False):
         latest[key] = row
     report["frontier"] = [row for row in latest.values()
                           if row["status"] in {"discovered", "blocked", "not_run"}
+                          and row.get("control") != "__viewport__"
                           and row.get("reason") not in {"cycle", "excluded_by_depth", "display_only"}]
+    # Viewport coverage is monotone, not last-writer-wins. Route replay work
+    # may remain after coverage was confirmed; it is not missing inventory.
+    report["path_work"] = [row for row in latest.values() if row.get("control") == "__viewport__"
+                           and row["status"] in {"discovered", "blocked", "not_run"}
+                           and (row.get("page"), row.get("viewport")) in observed_viewports]
     for page, viewport in sorted(pending_viewports):
         if not any(c.get("page") == page and c.get("viewport") == viewport and c.get("control") == "__viewport__"
                    for c in report["frontier"]):
             report["frontier"].append(dict(page=page, viewport=viewport, control="__viewport__", item="__viewport__",
                                            status="not_run", reason="viewport_pending"))
+    report["observed_viewports"] = [dict(page=p, viewport=v) for p, v in sorted(observed_viewports)]
     report["excluded_by_depth"] = [row for row in latest.values() if row.get("reason") == "excluded_by_depth"]
     pending = any(d["status"] != "completed" for d in report["dispatches"].values())
     report["failures"] = sum(c["status"] == "failed" for c in report["coverage"])
@@ -197,11 +236,15 @@ def rebuild(path):
                         for k in ("page", "control", "item", "target", "dispatch_id")) or
                         type(data.get("viewport")) is not int):
                     raise ValueError("operated provenance fields")
-                if data.get("reason") == "viewport_observed" and (
+                if (data.get("reason") == "viewport_observed" or
+                        data.get("control") == "__viewport__" and data["status"] == "observed") and (
                         not all(isinstance(data.get(k), str) and data[k]
                                 for k in ("page", "control", "item", "dispatch_id")) or
                         type(data.get("viewport")) is not int):
                     raise ValueError("viewport provenance fields")
+                if data.get("reason") in {"navigation_reached", "known_expansion"} and (
+                        not isinstance(data.get("actual_target"), str) or not data["actual_target"]):
+                    raise ValueError("destination provenance fields")
             if kind == "health" and data["status"] not in {"ready", "finished", "quarantined"}:
                 raise ValueError("health status")
             if kind == "error" and not isinstance(data["reason"], str):
@@ -224,6 +267,10 @@ def rebuild(path):
                     "pending_viewports" in data and (not isinstance(data["pending_viewports"], list) or
                     not all(type(v) is int and v >= 0 for v in data["pending_viewports"]))):
                 raise ValueError("page viewport inventory")
+            if kind == "page" and ("viewport" in data or "pending_viewports" in data) and (
+                    type(data.get("viewport")) is not int or data["viewport"] < 0 or
+                    not isinstance(data.get("dispatch_id"), str) or not data["dispatch_id"]):
+                raise ValueError("page observation provenance fields")
             events.append(event)
             offset += len(line)
             if checkpoint_offset == offset and checkpoint_seq != len(events):
