@@ -36,9 +36,12 @@ class Explorer:
                             target=edge["target"], actual_target=actual_target)
 
     def viewport_record(self, snapshot, viewport, status, reason, depth, dispatch_id=None):
+        # One durable record confirms the visit AND inventories its controls.
+        # An interruption after this append must leave every unexecuted edge.
+        inventory = {"inventory": snapshot["controls"]} if reason == "viewport_observed" else {}
         self.journal.append("coverage", record_type="viewport", page=snapshot["page"], viewport=viewport,
                             control="__viewport__", item="__viewport__", status=status,
-                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id)
+                            reason=reason, depth=depth, path=list(self.active), dispatch_id=dispatch_id, **inventory)
 
     def align(self, current, parent):
         if current["page"] != parent["page"]:

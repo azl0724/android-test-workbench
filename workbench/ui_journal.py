@@ -115,6 +115,23 @@ def reduce_events(events, damaged=False):
                 if matched:
                     observed_viewports.add((data["page"], data["viewport"]))
                     pending_viewports.discard((data["page"], data["viewport"]))
+                    # Global observation is not evidence of work on any other
+                    # route. The worker records its actual stack, not the caller's
+                    # requested path; depth is derived from that stack.
+                    path = receipt.get("destination_path")
+                    route_matches = (isinstance(path, list) and bool(path) and
+                                     receipt.get("source_path") == path == data.get("path") and
+                                     path[-1] == data["page"] and data.get("depth") == len(path))
+                    inventory = data.get("inventory")
+                    if not route_matches or not isinstance(inventory, list) or inventory != observation.get("controls"):
+                        damaged = True
+                        data = {**data, "status": "blocked", "reason": "viewport_inventory_unverified"}
+                    else:
+                        for edge in inventory:
+                            report["coverage"].append(dict(record_type="control", page=data["page"],
+                                viewport=data["viewport"], control=edge["id"], item=edge["item"],
+                                target=edge["target"], status="discovered", reason="inventory",
+                                depth=data["depth"], path=path, dispatch_id=None))
                 else:
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "viewport_evidence_missing"}
@@ -236,6 +253,12 @@ def rebuild(path):
             if kind == "terminal" and data["status"] not in {"completed", "not_sent_deadline", "execution_unknown"}:
                 raise ValueError("terminal status")
             if kind == "coverage":
+                if "inventory" in data and (not isinstance(data["inventory"], list) or
+                        not all(isinstance(e, dict) and set(e) == {"id", "item", "target", "kind"} and
+                                all(isinstance(e[k], str) and e[k] for k in ("id", "item", "kind")) and
+                                (e["target"] is None or isinstance(e["target"], str))
+                                for e in data["inventory"])):
+                    raise ValueError("viewport inventory fields")
                 if data.get("record_type", "control") not in {"control", "viewport"}:
                     raise ValueError("coverage record type")
                 if data.get("record_type") == "viewport" and (

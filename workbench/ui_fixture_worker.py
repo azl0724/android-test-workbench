@@ -27,6 +27,7 @@ def main():
                 time.sleep(3600)
         op = request["op"]
         receipt = dict(operation=op, source_page=page, source_viewport=viewport,
+                       source_path=[p for p, _ in stack] + [page],
                        edge=request.get("edge"), item=request.get("item"), executed=True)
         if op == "close":
             print(json.dumps({"dispatch_id": request["dispatch_id"], "result": {"closed": True}}), flush=True)
@@ -57,6 +58,7 @@ def main():
             stack.append((page, viewport))
             page, viewport = edge["target"], 0
         node = graph["pages"][page]
+        receipt["destination_path"] = [p for p, _ in stack] + [page]
         # Atomic synthetic snapshot: never return content when the window is foreign.
         foreign = node.get("foreign", False) or seen == faults.get("foreign_request")
         if foreign:

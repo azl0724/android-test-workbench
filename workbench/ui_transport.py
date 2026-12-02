@@ -187,7 +187,7 @@ class FixtureTransport:
                     decision = self.decisions.get(key, "execution_unknown")
                     if decision != "completed":
                         self.quarantined = True
-                observation = ({k: result[k] for k in ("allowed", "page", "viewport") if k in result}
+                observation = ({k: result[k] for k in ("allowed", "page", "viewport", "controls") if k in result}
                                if result.get("allowed") else {"allowed": False})
                 self.journal.append("terminal", dispatch_id=key, status=decision,
                                     decided_at=decision_at, observation=observation,
