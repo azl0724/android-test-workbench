@@ -57,6 +57,36 @@ def reduce_events(events, damaged=False):
                   pages=[], coverage=[], dispatches={}, errors=[], complete=False,
                   health="ready", business_rate="无可判定用例", failures=0, late_receipts=[], health_history=[])
     pending_viewports, observed_viewports = set(), set()
+    expansions = {}
+    navigations = set()
+    visits = set()
+    def edge_key(row):
+        return (row.get("page"), row.get("viewport"), row.get("control"), row.get("item"), row.get("target"))
+    def covered_inventory(row):
+        return (row.get("reason") == "inventory" and type(row.get("depth")) is int and
+                any(depth <= row["depth"] for depth, _ in expansions.get(edge_key(row), [])))
+    def branch_pending(prefix):
+        last = {}
+        for row in report["coverage"]:
+            path = row.get("path", [])
+            if path[:len(prefix)] == prefix:
+                key = (coverage_type(row), edge_key(row), tuple(path), row.get("depth"))
+                last[key] = row
+        return any(row["status"] in {"discovered", "blocked", "not_run", "failed"} and
+                   row.get("reason") not in {"cycle", "excluded_by_depth", "display_only"} and
+                   not covered_inventory(row) for row in last.values())
+    def inventory_rows(page, viewport, inventory, path, depth):
+        for edge in inventory:
+            reason, status = "inventory", "discovered"
+            if edge["kind"] == "display":
+                reason = "display_only"
+            elif edge["kind"] != "navigation":
+                reason, status = "policy_unknown_or_write", "blocked"
+            elif depth >= report.get("limits", {}).get("max_depth", 4):
+                reason, status = "excluded_by_depth", "not_run"
+            yield dict(record_type="control", page=page, viewport=viewport,
+                       control=edge["id"], item=edge["item"], target=edge["target"],
+                       status=status, reason=reason, depth=depth, path=path, dispatch_id=None)
     for event in events:
         kind, data = event["kind"], event["data"]
         if kind == "start":
@@ -78,6 +108,18 @@ def reduce_events(events, damaged=False):
             report["late_receipts"].append(data)
         elif kind == "page":
             page = data["id"]
+            if "inventory" in data:
+                dispatch = report["dispatches"].get(data.get("dispatch_id"), {})
+                terminal = dispatch.get("terminal", {})
+                path = terminal.get("receipt", {}).get("destination_path")
+                if (not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data.get("viewport")) or
+                        path != data.get("path") or not isinstance(path, list) or not path or path[-1] != page or
+                        len(path) != data.get("min_depth") or
+                        terminal.get("observation", {}).get("controls") != data["inventory"]):
+                    damaged = True
+                    continue
+                report["coverage"].extend(inventory_rows(page, data["viewport"], data["inventory"], path, data["min_depth"]))
+                visits.add(tuple(path))
             if "viewport" in data:
                 if not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data["viewport"]):
                     damaged = True
@@ -127,15 +169,12 @@ def reduce_events(events, damaged=False):
                         damaged = True
                         data = {**data, "status": "blocked", "reason": "viewport_inventory_unverified"}
                     else:
-                        for edge in inventory:
-                            report["coverage"].append(dict(record_type="control", page=data["page"],
-                                viewport=data["viewport"], control=edge["id"], item=edge["item"],
-                                target=edge["target"], status="discovered", reason="inventory",
-                                depth=data["depth"], path=path, dispatch_id=None))
+                        report["coverage"].extend(inventory_rows(data["page"], data["viewport"], inventory,
+                                                               path, data["depth"]))
                 else:
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "viewport_evidence_missing"}
-            if data["status"] == "operated" or data.get("reason") in {"click_completed", "navigation_reached", "known_expansion"}:
+            if data["status"] == "operated" or data.get("reason") in {"click_completed", "navigation_reached", "known_expansion", "expansion_completed"}:
                 dispatch = report["dispatches"].get(data.get("dispatch_id"))
                 intent = dispatch["intent"] if dispatch else {}
                 action = intent.get("action", {})
@@ -153,12 +192,41 @@ def reduce_events(events, damaged=False):
                 reached = (observation.get("allowed") is True and observation.get("page") == data.get("target"))
                 destination_consistent = (data.get("actual_target") is None or
                                           data.get("actual_target") == observation.get("page"))
+                source_path = receipt.get("source_path")
+                destination_path = receipt.get("destination_path")
+                actual_depth = len(source_path) if isinstance(source_path, list) else None
+                route_matches = (isinstance(source_path, list) and bool(source_path) and
+                                 actual_depth < report.get("limits", {}).get("max_depth", 4) and
+                                 source_path[-1] == data.get("page") and
+                                 destination_path == source_path + [observation.get("page")])
+                if data.get("reason") == "known_expansion":
+                    route_matches = (route_matches and type(data.get("depth")) is int and
+                                     data["depth"] < report.get("limits", {}).get("max_depth", 4) and
+                                     len(data.get("path", [])) == data["depth"] and
+                                     tuple(data.get("path", [])) in visits and
+                                     (actual_depth, data.get("dispatch_id")) in expansions.get(edge_key(data), []) and
+                                     actual_depth <= data["depth"])
+                elif source_path is not None:
+                    route_matches = (route_matches and source_path == data.get("path") and actual_depth == data.get("depth"))
+                else:
+                    # Old journal facts may prove a click, but not route expansion.
+                    route_matches = False
+                if data.get("reason") == "expansion_completed":
+                    child_path = data.get("path", []) + [data.get("target")]
+                    route_matches = (route_matches and data.get("dispatch_id") in navigations and
+                        tuple(child_path) in visits and not branch_pending(child_path))
                 if (data["status"] != "operated" or not matched_click or
-                        not destination_consistent or
-                        data.get("reason") in {"navigation_reached", "known_expansion"} and
+                        not destination_consistent or not route_matches or
+                        data.get("reason") in {"navigation_reached", "known_expansion", "expansion_completed"} and
                         (not reached or data.get("actual_target") != observation.get("page"))):
                     damaged = True
                     data = {**data, "status": "blocked", "reason": "operation_evidence_missing"}
+                elif data.get("reason") == "navigation_reached":
+                    navigations.add(data["dispatch_id"])
+                elif data.get("reason") == "expansion_completed":
+                    proof = (actual_depth, data["dispatch_id"])
+                    if proof not in expansions.setdefault(edge_key(data), []):
+                        expansions[edge_key(data)].append(proof)
             report["coverage"].append(data)
         elif kind == "error":
             report["errors"].append(data)
@@ -177,6 +245,7 @@ def reduce_events(events, damaged=False):
         latest[key] = row
     report["frontier"] = [row for row in latest.values()
                           if row["status"] in {"discovered", "blocked", "not_run"}
+                          and not covered_inventory(row)
                           and coverage_type(row) != "viewport"
                           and row.get("reason") not in {"cycle", "excluded_by_depth", "display_only"}]
     # Viewport coverage is monotone, not last-writer-wins. Route replay work
@@ -184,6 +253,15 @@ def reduce_events(events, damaged=False):
     report["path_work"] = [row for row in latest.values() if coverage_type(row) == "viewport"
                            and row["status"] in {"discovered", "blocked", "not_run"}
                            and (row.get("page"), row.get("viewport")) in observed_viewports]
+    # Reaching a child is not completing its inventory/expansion. Preserve the
+    # route obligation even if interruption happens before the child's page.
+    navigation_work = {}
+    for row in report["coverage"]:
+        if row.get("reason") == "navigation_reached" and not any(
+                depth <= row["depth"] for depth, _ in expansions.get(edge_key(row), [])):
+            navigation_work[(edge_key(row), tuple(row["path"]), row["depth"])] = {
+                **row, "status": "not_run", "reason": "expansion_pending"}
+    report["path_work"].extend(navigation_work.values())
     for page, viewport in sorted(pending_viewports):
         if not any(c.get("page") == page and c.get("viewport") == viewport and coverage_type(c) == "viewport"
                    for c in report["frontier"]):
@@ -252,13 +330,17 @@ def rebuild(path):
                 raise ValueError("dispatch category")
             if kind == "terminal" and data["status"] not in {"completed", "not_sent_deadline", "execution_unknown"}:
                 raise ValueError("terminal status")
-            if kind == "coverage":
+            if kind in {"page", "coverage"}:
+                if "path" in data and (not isinstance(data["path"], list) or
+                                        not all(isinstance(p, str) for p in data["path"])):
+                    raise ValueError("inventory path")
                 if "inventory" in data and (not isinstance(data["inventory"], list) or
                         not all(isinstance(e, dict) and set(e) == {"id", "item", "target", "kind"} and
                                 all(isinstance(e[k], str) and e[k] for k in ("id", "item", "kind")) and
                                 (e["target"] is None or isinstance(e["target"], str))
                                 for e in data["inventory"])):
                     raise ValueError("viewport inventory fields")
+            if kind == "coverage":
                 if data.get("record_type", "control") not in {"control", "viewport"}:
                     raise ValueError("coverage record type")
                 if data.get("record_type") == "viewport" and (
@@ -281,7 +363,7 @@ def rebuild(path):
                 if "dispatch_id" in data and data["dispatch_id"] is not None and not isinstance(data["dispatch_id"], str):
                     raise ValueError("coverage dispatch")
                 if (data["status"] == "operated" or data.get("reason") in
-                        {"click_completed", "navigation_reached", "known_expansion"}) and (not all(isinstance(data.get(k), str) and data[k]
+                        {"click_completed", "navigation_reached", "known_expansion", "expansion_completed"}) and (not all(isinstance(data.get(k), str) and data[k]
                         for k in ("page", "control", "item", "target", "dispatch_id")) or
                         type(data.get("viewport")) is not int):
                     raise ValueError("operated provenance fields")
@@ -291,7 +373,7 @@ def rebuild(path):
                                 for k in ("page", "control", "item", "dispatch_id")) or
                         type(data.get("viewport")) is not int):
                     raise ValueError("viewport provenance fields")
-                if data.get("reason") in {"navigation_reached", "known_expansion"} and (
+                if data.get("reason") in {"navigation_reached", "known_expansion", "expansion_completed"} and (
                         not isinstance(data.get("actual_target"), str) or not data["actual_target"]):
                     raise ValueError("destination provenance fields")
             if kind == "health" and data["status"] not in {"ready", "finished", "quarantined"}:
@@ -303,6 +385,10 @@ def rebuild(path):
                 raise ValueError("start fields")
             if kind == "start" and (not isinstance(data["package"], str) or not data["package"]):
                 raise ValueError("start package")
+            if kind == "start" and "limits" in data and (not isinstance(data["limits"], dict) or
+                    "max_depth" in data["limits"] and (type(data["limits"]["max_depth"]) is not int or
+                    not 1 <= data["limits"]["max_depth"] <= 4)):
+                raise ValueError("start depth limit")
             if kind == "start" and (data.get("schema", "android-ui-run/1") != "android-ui-run/1" or
                                     data.get("evidence_kind", "offline_fixture") not in
                                     {"offline_fixture", "admission_only"}):

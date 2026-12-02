@@ -11,10 +11,15 @@ class Explorer:
         self.known, self.expanded = {}, {}
         self.dispatched = {}
         self.complete = True
+        self.incomplete_count = 0
         self.active = []
         self.route = []
         self.window_allowed = True
         self.target_recovery_allowed = True
+
+    def mark_incomplete(self):
+        self.complete = False
+        self.incomplete_count += 1
 
     def observe(self, op="observe", **args):
         if not self.window_allowed and (op in {"back", "tap", "scroll"} or
@@ -90,6 +95,7 @@ class Explorer:
         self.journal.append("page", id=page, identity_version="synthetic-graph/1", min_depth=depth,
                             dispatch_id=self.transport.last_completed_dispatch,
                             viewport=snapshot["viewport"],
+                            inventory=snapshot["controls"],
                             pending_viewports=(list(range(snapshot["viewport"] + 1, snapshot["views"]))
                                                if snapshot["same_page_scroll"] else []),
                             signature=hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest(),
@@ -105,7 +111,14 @@ class Explorer:
                         self.viewport_record(snapshot, viewport, "not_run", "viewport_pending", depth)
                 controls = sorted(snapshot["controls"], key=lambda c: (c["id"], c["item"]))
                 for edge in controls:
-                    self.record(snapshot, edge, "discovered", "inventory", depth)
+                    status, reason = "discovered", "inventory"
+                    if edge["kind"] == "display":
+                        reason = "display_only"
+                    elif edge["kind"] != "navigation":
+                        status, reason = "blocked", "policy_unknown_or_write"
+                    elif remaining == 0:
+                        status, reason = "not_run", "excluded_by_depth"
+                    self.record(snapshot, edge, status, reason, depth)
                 self.transport.check_business()
                 for edge in controls:
                     key = (page, snapshot["viewport"], edge["id"], edge["item"])
@@ -114,7 +127,7 @@ class Explorer:
                         continue
                     if edge["kind"] != "navigation":
                         self.record(snapshot, edge, "blocked", "policy_unknown_or_write", depth)
-                        self.complete = False
+                        self.mark_incomplete()
                         continue
                     if remaining == 0:
                         self.record(snapshot, edge, "not_run", "excluded_by_depth", depth)
@@ -127,13 +140,13 @@ class Explorer:
                         continue
                     if len(self.known) >= self.page_limit and edge["target"] not in self.known:
                         self.record(snapshot, edge, "not_run", "page_limit", depth)
-                        self.complete = False
+                        self.mark_incomplete()
                         raise Halt("page_limit")
                     fresh = self.observe()
                     if (fresh["page"], fresh["viewport"], fresh["controls"]) != (
                             page, snapshot["viewport"], snapshot["controls"]):
                         self.record(snapshot, edge, "blocked", "item_anchor_mismatch", depth)
-                        self.complete = False
+                        self.mark_incomplete()
                         continue
                     revisit = key in self.dispatched
                     try:
@@ -144,7 +157,7 @@ class Explorer:
                         if str(exc) != "window_out_of_scope":
                             raise
                         self.record(snapshot, edge, "blocked", "window_out_of_scope", depth)
-                        self.complete = False
+                        self.mark_incomplete()
                         snapshot = self.restore(snapshot)
                         continue
                     self.dispatched[key] = self.transport.last_completed_dispatch
@@ -157,14 +170,18 @@ class Explorer:
                     self.record(snapshot, edge, "operated", "navigation_reached", depth, self.dispatched[key])
                     self.route.append((snapshot, edge))
                     branch_unavailable = False
+                    incomplete_before = self.incomplete_count
                     try:
                         self.visit(child, depth + 1)
-                        self.expanded[key] = remaining
+                        if self.incomplete_count == incomplete_before:
+                            self.expanded[key] = remaining
+                            self.record(snapshot, edge, "operated", "expansion_completed", depth,
+                                        self.dispatched[key], actual_target=child["page"])
                     except Halt as exc:
                         if str(exc) != "restore_unverified":
                             raise
                         branch_unavailable = True
-                        self.complete = False
+                        self.mark_incomplete()
                         self.record(snapshot, edge, "blocked", "branch_restore_unverified", depth,
                                     self.dispatched[key])
                     finally:
@@ -178,12 +195,12 @@ class Explorer:
                                         reason="excluded_by_depth" if remaining == 0 else "scroll_unconfirmed",
                                         depth=depth, path=list(self.active))
                     if remaining:
-                        self.complete = False
+                        self.mark_incomplete()
                     break
                 if scrolls >= 10:
                     self.viewport_record(snapshot, snapshot["viewport"] + 1,
                                          "not_run", "scroll_limit", depth)
-                    self.complete = False
+                    self.mark_incomplete()
                     break
                 snapshot = self.observe("scroll", viewport=snapshot["viewport"] + 1,
                                         semantic_context=[page, snapshot["viewport"]],
@@ -204,6 +221,6 @@ class Explorer:
             self.visit(initial, 1)
             self.transport.check_business()
         except Halt as exc:
-            self.complete = False
+            self.mark_incomplete()
             self.journal.append("error", reason=str(exc), frontier=list(self.active))
         return self.complete

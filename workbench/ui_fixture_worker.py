@@ -17,7 +17,8 @@ def main():
         seen += 1
         # Independent bottom-level receipt, written before response or injected hang.
         with audit.open("ab") as stream:
-            stream.write((json.dumps({**request, "source_page": page}) + "\n").encode())
+            stream.write((json.dumps({**request, "source_page": page,
+                                      "source_path": [p for p, _ in stack] + [page]}) + "\n").encode())
             stream.flush()
             os.fsync(stream.fileno())
         faults = graph.get("faults", {})
