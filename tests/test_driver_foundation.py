@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock, Mock, patch
-from workbench.driver_session import owned_session
+from workbench.driver_session import owned_session, session_inputs
 
 
 class FoundationTests(unittest.TestCase):
@@ -20,6 +20,39 @@ class FoundationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'drift'):
                 with owned_session(self.profile,self.limits,self.root,Mock()): pass
             lease.assert_not_called(); server.assert_not_called()
+
+    def test_bad_inputs_precede_all_runtime_and_lease_activity(self):
+        cases = [(dict(self.profile, activity='bad activity'), self.limits),
+                 (dict(self.profile, serial=''), self.limits),
+                 (dict(self.profile, system_port=True), self.limits),
+                 (dict(self.profile, runtime={}), self.limits),
+                 (dict(self.profile, runtime={**self.profile['runtime'], 'node':'relative'}), self.limits)]
+        for value in (True, 0, -1, 10**1000, float('nan'), float('inf'), '2', None):
+            cases.append((self.profile, dict(self.limits, max_seconds=value)))
+        for value in (True, 0, 10001, 1.5, None):
+            cases.append((self.profile, dict(self.limits, max_actions=value)))
+        for profile, limits in cases:
+            with self.subTest(profile=profile, limits=limits), \
+                 patch('workbench.driver_session.verify_code') as code, \
+                 patch('workbench.driver_session.verify_toolchain') as tools, \
+                 patch('workbench.driver_session.DeviceLease') as lease, \
+                 patch('workbench.driver_session.ManagedAppium') as server, \
+                 patch('workbench.driver_session.DeadlineHTTP') as http:
+                journal=Mock()
+                with self.assertRaises(ValueError):
+                    with owned_session(profile,limits,self.root,journal): pass
+                for endpoint in (code,tools,lease,server,http,journal.append):
+                    endpoint.assert_not_called()
+
+    def test_admitted_values_are_detached_from_caller_mutation(self):
+        profile, limits, caps = session_inputs(self.profile,self.limits)
+        self.profile['serial']='changed'
+        self.profile['runtime']['node']='relative'
+        self.limits['max_actions']=0
+        self.assertEqual(caps['appium:udid'],'synthetic-only')
+        self.assertEqual(profile['serial'],'synthetic-only')
+        self.assertTrue(Path(profile['runtime']['node']).is_absolute())
+        self.assertEqual(limits['max_actions'],10)
 
     def lifecycle(self, responses, consumer_error=None):
         lease = MagicMock(); lease.__enter__.return_value = lease
@@ -56,7 +89,7 @@ class FoundationTests(unittest.TestCase):
 
     def test_no_transitive_s1_imports(self):
         root=Path(__file__).resolve().parents[1]/'workbench'
-        todo=['driver_session','ui_http']; seen=set()
+        todo=['driver_session','ui_http','driver_entry']; seen=set()
         while todo:
             name=todo.pop()
             if name in seen:continue

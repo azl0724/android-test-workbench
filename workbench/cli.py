@@ -50,6 +50,8 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--device-profile", type=Path, help="私有且明确绑定任务的驱动配置")
+        cmd.add_argument("--task-config", type=Path, help="绑定目标、授权引用与运输预算")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
         cmd.add_argument("--repeats", type=bounds(1, 20), default=1, help="业务规则或问题的复测次数")
@@ -141,7 +143,7 @@ def execute(args, device_factory=AndroidDevice):
     if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", package):
         raise ValueError("请输入有效的 Android 包名")
     root = args.output / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:12])
-    root.mkdir(parents=True, exist_ok=False)
+    root.mkdir(parents=True, exist_ok=False, mode=0o700)
     result = dict(schema=1, started_at=now(), package=package, environment={}, mode=args.command,
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
@@ -149,6 +151,19 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        if getattr(args, 'device_profile', None) or getattr(args, 'task_config', None):
+            if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
+                raise ValueError('driver_explicit_scope_required')
+            if issue is not None and issue['kind'] != 'business_assertion':
+                raise ValueError('driver_fault_evidence_unavailable')
+            from .driver_entry import ScopedLegacyDevice
+            def device_factory(package, serial=None):
+                device = ScopedLegacyDevice(package,args.device_profile,args.task_config,
+                                            root.with_name(root.name+'-driver-private'))
+                device.validate_rules(rules)
+                return device
+        if device_factory is AndroidDevice:
+            raise ValueError('driver_lifecycle_unverified: no session created')
         with device_factory(package, serial=args.serial) as device:
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device)

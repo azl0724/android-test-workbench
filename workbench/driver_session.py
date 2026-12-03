@@ -17,6 +17,27 @@ def require(value, reason):
         raise ValueError(reason)
 
 
+def session_inputs(profile, limits):
+    """Validate/copy caller inputs before code checks, lease, or server startup.
+
+    Structural admission is not task authorization; the caller still owns that
+    separate gate. Never let mutable caller dictionaries change admitted caps.
+    """
+    require(isinstance(profile, dict) and isinstance(limits, dict), "session_input_type")
+    seconds, actions = limits.get("max_seconds"), limits.get("max_actions")
+    require(type(seconds) in {int, float} and 0 < seconds <= 86400
+            and type(actions) is int and 1 <= actions <= 10000, "session_budget")
+    runtime = profile.get("runtime")
+    require(isinstance(runtime, dict) and set(runtime) == {"runtime", "candidate", "node", "sdk", "java"},
+            "session_runtime_fields")
+    require(all(isinstance(v, str) and v and "\x00" not in v and Path(v).is_absolute()
+                for v in runtime.values()), "session_runtime_path")
+    caps = policy_capabilities(profile.get("serial"), profile.get("package"),
+                               profile.get("activity"), profile.get("system_port"))
+    snapshot = dict(profile, runtime=dict(runtime))
+    return snapshot, dict(max_seconds=seconds, max_actions=actions), caps
+
+
 @contextmanager
 def owned_session(profile, limits, root, journal):
     """Shared owned lifecycle, independent of DFS versus legacy report consumers.
@@ -24,7 +45,7 @@ def owned_session(profile, limits, root, journal):
     Callers first validate their explicit profile. A failed business assertion
     does not taint confirmed cleanup; unknown transport/lifecycle results do.
     """
-    package = profile["package"]
+    profile, limits, capabilities = session_inputs(profile, limits)
     paths = {k: Path(v) for k, v in profile["runtime"].items()}
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
@@ -44,7 +65,7 @@ def owned_session(profile, limits, root, journal):
                 try:
                     create_attempted = True
                     response = http.request("POST", "/session", {"capabilities": {"alwaysMatch":
-                        policy_capabilities(profile["serial"], package, profile["activity"], profile["system_port"]),
+                        capabilities,
                         "firstMatch": [{}]}}, category="recovery")
                     value = response.get("value") if isinstance(response, dict) else None
                     require(isinstance(value, dict) and isinstance(value.get("sessionId"), str) and

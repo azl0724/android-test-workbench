@@ -1,0 +1,170 @@
+"""Explicit read-only legacy entry, independent of the S1 coverage reducer."""
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import xml.etree.ElementTree as ET
+from urllib.parse import quote
+
+from .driver_session import owned_session, require, session_inputs
+from .ui_android import AndroidExplorerTransport
+from .ui_observation import ScopedObserver
+from .ui_elements import descriptors
+
+
+def read_json(path, private=False):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_size <= 65536, 'driver_input_file')
+        if private:
+            require(info.st_uid == os.getuid() and not info.st_mode & 0o077 and info.st_nlink == 1,
+                    'driver_profile_not_private')
+        def unique(pairs):
+            value = {}
+            for key, entry in pairs:
+                require(key not in value, 'driver_duplicate_key')
+                value[key] = entry
+            return value
+        raw = stream.read(65537)
+        require(len(raw) <= 65536, 'driver_input_size')
+        return json.loads(raw, object_pairs_hook=unique)
+
+
+def load_scope(package, profile_path, task_path):
+    task, profile = read_json(task_path), read_json(profile_path, private=True)
+    require(isinstance(task, dict) and set(task) <= {
+        'schema','strategy','package','data_scope','permissions','agreements',
+        'driver_profile_ref','authorization_ref','start','limits'}, 'driver_task_fields')
+    require(task.get('schema') == 'android-ui-task/1' and task.get('strategy') == 'legacy'
+            and task.get('package') == package and task.get('data_scope','read_only') == 'read_only'
+            and not task.get('permissions') and not task.get('agreements'), 'driver_task_scope')
+    fields = {'schema','profile_id','authorization_ref','serial','package','activity','system_port',
+              'runtime','navigation','home_anchor','data_scope','allowed_operations','helper_packages'}
+    require(isinstance(profile,dict) and set(profile) == fields, 'driver_profile_fields')
+    require(profile['schema'] == 'android-ui-device/1' and profile['package'] == package
+            and profile['data_scope'] == 'read_only', 'driver_profile_scope')
+    for field, reference in [('profile_id','driver_profile_ref'),('authorization_ref','authorization_ref')]:
+        require(isinstance(profile[field],str) and 0 < len(profile[field]) <= 160
+                and profile[field] == task.get(reference), 'driver_authorization_binding')
+    require(profile['allowed_operations'] == ['session','activate','observe','navigate','back','cleanup','restart']
+            and profile['helper_packages'] == ['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test'],
+            'driver_lifecycle_scope')
+    def selector(value):
+        return (isinstance(value,list) and len(value)==2 and value[0] in {'resource-id','content-desc','text'}
+                and isinstance(value[1],str) and 0 < len(value[1]) <= 200)
+    require(selector(profile['home_anchor']) and isinstance(profile['navigation'],list)
+            and len(profile['navigation']) <= 100 and all(selector(v) for v in profile['navigation']),
+            'driver_selectors')
+    require(task.get('start') == {'anchor':{'id':profile['home_anchor'][1]}}, 'driver_home_binding')
+    limits = task.get('limits', {})
+    require(isinstance(limits,dict) and set(limits) <= {'max_seconds','max_actions'}, 'driver_limits')
+    profile, limits, _ = session_inputs(profile, {'max_seconds':limits.get('max_seconds',900),
+                                                  'max_actions':limits.get('max_actions',10000)})
+    return profile, limits
+
+
+class TransportLedger:
+    """Private durable wire facts, never a page/coverage/success report."""
+    def __init__(self, root):
+        self.root, self.seq = root, 0
+        fd = os.open(root/'journal.jsonl', os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
+        self.stream = os.fdopen(fd,'w')
+
+    def append(self, kind, **data):
+        self.stream.write(json.dumps(dict(event_seq=self.seq+1,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n')
+        self.stream.flush(); os.fsync(self.stream.fileno()); self.seq += 1
+
+    def close(self):
+        self.stream.close()
+
+
+class ScopedLegacyDevice:
+    def __init__(self, package, profile_path, task_path, directory):
+        self.profile, self.limits = load_scope(package,profile_path,task_path)
+        self.package, self.directory = package, Path(directory)
+        self.metadata = dict(package=package,version='unknown',driver='pinned-owned-appium',
+                             source_kind='flat-package-element-projection',process_exit_evidence='unavailable')
+
+    def validate_rules(self, rules):
+        # Keep writes, scrolling, diagnostics and foreign scope outside this entry.
+        for rule in rules:
+            for step in rule['steps']:
+                require(set(step) <= {'tap','expect','expect_absent','require'}, 'driver_rule_scope')
+                if 'tap' in step:
+                    fields = {'id':'resource-id','desc':'content-desc','text':'text'}
+                    selector = step['tap']; key,value = next(iter(selector.items()))
+                    require([fields.get(key),value] in self.profile['navigation'], 'driver_rule_navigation_scope')
+
+    def __enter__(self):
+        self.directory.mkdir(parents=True,mode=0o700,exist_ok=False)
+        self.journal = TransportLedger(self.directory)
+        self.journal.append('start',package=self.package,evidence_kind='transport_only')
+        self.context = owned_session(self.profile,self.limits,self.directory,self.journal)
+        entered = False
+        try:
+            self.http, session, self.state = self.context.__enter__(); entered = True
+            self.session = '/session/'+quote(session,safe='')
+            self.observer = ScopedObserver(self.http,session,self.package,
+                navigation=[tuple(s) for s in self.profile['navigation']],anchors=[tuple(self.profile['home_anchor'])])
+            self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal)
+            return self
+        except BaseException:
+            try:
+                if entered: self.context.__exit__(*sys.exc_info())
+            finally: self.journal.close()
+            raise
+
+    def __exit__(self,*exc):
+        try:
+            result = self.context.__exit__(*exc)
+            require(self.state['clean'],'driver_cleanup_unverified')
+            return result
+        finally:
+            try: self.journal.append('finish',complete=False)
+            finally: self.journal.close()
+
+    def restart(self):
+        reply = self.http.request('POST',self.session+'/appium/device/terminate_app',
+                                  {'appId':self.package},category='recovery')
+        require(isinstance(reply,dict) and type(reply.get('value')) is bool,'driver_terminate_ack')
+        snapshot = self.adapter.request('restart',category='recovery')
+        require(self.profile['home_anchor'][1] in snapshot['anchors'],'driver_home_mismatch')
+
+    def foreground(self):
+        return self.observer.request('GET','/appium/device/current_package')
+
+    def source(self):
+        self.observer.snapshot()
+        root = ET.Element('hierarchy',source='flat-package-element-projection')
+        for _, node in self.observer.nodes:
+            ET.SubElement(root,'node',{k:str(v).lower() if isinstance(v,bool) else str(v) for k,v in node.items()})
+        return ET.tostring(root,encoding='unicode')
+
+    def tap(self, selector):
+        fields = {'id':'resource-id','desc':'content-desc','text':'text'}
+        require(isinstance(selector,dict) and len(selector)==1 and next(iter(selector)) in fields,'driver_selector')
+        key,value = next(iter(selector.items())); field = fields[key]
+        require([field,value] in self.profile['navigation'],'driver_navigation_scope')
+        snapshot = self.observer.snapshot()
+        matches = [d for (_,n),d in zip(self.observer.nodes,descriptors(self.observer.nodes)) if n[field]==value]
+        require(len(matches)==1,'driver_selector_ambiguous')
+        edge = matches[0]
+        self.adapter.request('tap',edge=edge['id'],item=edge['item'],category='user_action',
+                             semantic_context=[snapshot['page'],snapshot['viewport']])
+
+    def back(self):
+        self.adapter.request('back',category='recovery')
+
+    def screenshot(self):
+        raise ValueError('scoped_screenshot_unavailable')
+
+    def input(self,*args):
+        raise ValueError('driver_write_scope_unavailable')
+
+    def scroll(self,*args):
+        raise ValueError('driver_scroll_scope_unavailable')
+
+    def exit_events(self):
+        raise ValueError('driver_process_evidence_unavailable')
