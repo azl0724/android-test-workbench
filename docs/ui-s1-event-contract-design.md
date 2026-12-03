@@ -1,7 +1,8 @@
 # S1 有限架构修订：唯一事件准入与确定性证据归约
 
 状态：设计提案，待原独立 Astra 审准确文档提交；无实现、运行或验收通过声明。
-本单交付只有本文。Codex 负责设计，dots 回传 Muse，Muse 管理公开记录；设计明确
+本单交付只有本文。返工键：`ui-v1-s1-architecture-rework-75c3a19a-v1`。
+Codex 负责设计，dots 回传 Muse，Muse 管理公开记录；设计明确
 通过并经原链接续后才实施。此次不写 GitHub、不改冻结 PR #5 或 DRIVER #7。
 
 ## 1. 权威输入、准确基准及不变范围
@@ -10,15 +11,21 @@
 - [冻结候选复审摘要](https://github.com/azl0724/android-test-workbench/issues/8#issuecomment-7372193584)：
   缺滚动确认字段导致假完成、畸形 dispatch_id 导致有效前缀丢失，均为待消除的 P1。
 - 远端固定基准：`0b2e1ff9181ca15d8bb6cc3c2404ccced9dca698`。
-- 本地等价源及本设计的本地父：`b3947edd59e0c6d96f4bcdfa7ee36eb1b8716e59`。
+- 原冻结实现的本地等价源：`b3947edd59e0c6d96f4bcdfa7ee36eb1b8716e59`。
 - 两者完整 tree：`718889974b43ebf19fbdd02366504f984e4e15b9`。本轮已分别读取
   远端 Git 对象、PR head 与本地对象；只认 tree 等价，不将两个 commit 混称相同。
+- 本次设计父：本地 `8901022497709f44da5e448c54a4b8c85eaa8922`，公开
+  `75c3a19a8a5a6f866d720f90f1cf0e543a7dffee`，共同 tree
+  `2ebf6fd1dd2acd77b7ccc774ec4cd30455c03a17`。
+  [准确父版本设计审查](https://github.com/azl0724/android-test-workbench/issues/8#issuecomment-7375323784)
+  的三项修订仅影响本文合同，未实施。
 - 正式任务仍为 ANDROID-UI-V1-20261201 / #8，源于 #4 全产品目标；本文仅收敛
   S1 事件边界。#7 驱动、S2–S4 与 #3 设备验收保持独立。
 
 保留用户可见语义：显式 `dfs-v1`、首页第1层、最多第4层、业务页/模态占层、
 已确认同页滚动与系统覆盖层不加层；页面去重、回退、浅路径重访和预算截止继续存在。
-已知同页视口在深度边界仍属域内；未证实同页的入口在边界只列深度排除，不派发。
+已知同页视口在深度边界仍属域内；未知手势在边界不派发，但保留
+scroll_unconfirmed/退出2。只有证实跨层的入口才列深度排除；禁派发不等于已完成。
 窗口/动作授权、建会话准入、截止和清理隔离要求不放宽。
 
 新预算只用于 dfs-v1。legacy run 的12页/深度3/40次候选操作默认、合法的零深度/
@@ -99,7 +106,7 @@ anchors、controls_inventory、scroll_evidence、actual_visit，以及对应rece
 | --- | --- | --- |
 | start | 日志版本、package、limits、evidence_kind、任务摘要；全日志唯一且首条 | 冻结范围和预算；无页面/完成事实 |
 | intent | 唯一dispatch_id、operation/category、预扣、源页/视口、actual/source path、动作与条目、截止上下文；按operation闭合variant | 记录预扣和未决派发；初始execution_unknown |
-| terminal | dispatch引用、status、同操作receipt、executed状态；completed分支观察嵌套全校验；源/目的路径和层级精确关联 | 锁定派发终态；及时观察的事实与全部子待办原子接纳 |
+| terminal | dispatch引用、status、同操作receipt、executed状态；有观察则嵌套全校验；null点击回执不附造观察 | 锁定派发终态；点击仅建立已点及destination_pending；及时观察与子待办原子接纳 |
 | late_receipt | 已有dispatch、合法已封存终态、原因及只作附件的回执 | 追加迟到证据；不把unknown翻成completed |
 | page | 合法观察引用、路径/层级、identity_version/signature、盘点及视口状态 | 确认/补全同一事实；无独立证据不新造页面；同dispatch冲突零副作用 |
 | coverage/control | record_type明确；库存、display、blocked、深度排除、click_completed、navigation_reached、known_expansion、expansion_completed各自闭合variant | 状态投影或完成证明；不由任意status取消库存 |
@@ -108,7 +115,7 @@ anchors、controls_inventory、scroll_evidence、actual_visit，以及对应rece
 | error | 稳定reason及类型正确的frontier附件 | 保留首错、追加后错；不清待办 |
 | health | ready/finished/quarantined合法迁移及清理证据引用 | 隔离是粘性的；单行finished不解除未知会话 |
 | business_finish | bool声明、对应业务截止事实 | 仅声明业务工作结束，仍核对域内义务与截止；不等同cleanup完成 |
-| finish | bool声明、单一终结边界 | 验证完成条件后封存；不覆盖派生完整性、失败或待办 |
+| finish | bool声明、单一终结边界；v2完整性另需§5绑定确认 | 仅候选终结；不覆盖派生完整性、失败或待办，单行可读不等于持久完成 |
 
 operation至少闭合restart/observe/tap/back/scroll/close及基准已有的具体运输操作；
 实施前从固定producer枚举其全集。若发现遗漏，先在合同表新增受审variant与测试，
@@ -123,10 +130,28 @@ State至少独立持有：dispatch事实；按观察派发索引的不可变page
 page/viewport集合；按实际路径与剩余深度索引的route_work；控件库存与子展开义务；
 完成展开证据对；已知失败/首错及后续错误；预算预扣；隔离/结束状态。
 
-任何证明完成的引用必须匹配同一实际dispatch：源页、源视口、control、item、
-operation、receipt.executed、实际目的页/视口/path/depth/remaining一致。requested
-path只保留请求意图，不能替代receipt的actual path。actual_target与target等所有
-目的字段必须一致；observe/restart零点击记录不能证明某控件已操作。
+任何证明完成的引用必须匹配实际派发及其因果链：源页、源视口、control、item、
+operation、receipt.executed、实际访问path/depth/remaining一致。requested path和
+expected_target只保留预期；actual_target及其他标为实际观察的字段须与观察回执一致。
+observe/restart零点击记录不得单独证明某控件已操作。
+
+真实Appium支持两个独立派发：click D1成功返回null，只证明命令完成，原子建立
+click_completed及destination_pending(D1)；随后GET /source D2独立预扣、持久intent、
+取得最终发送许可。D2显式引用caused_by=D1，记录同一attempt/session/窗口代次、
+D1已核源页/视口/控件/条目锚点、D1完成序号及D2观察序号。窗口核验同取证边界，
+仅获准窗口的观察进入页面事实。D1与D2之间不得插入其他改变页面的动作；串行派发
+记录与窗口/页面代次必须证明观察连续性。异步跳转或外部变化无法排除时保留未知，
+不把任意后来的页面绑定为D1结果。D1触发的自身页面转换由D2确认，不算外部插入动作。
+
+准入校验D1先完成、D2后发起及后完成，二者同尝试、同会话且中间动作序列无冲突；
+错绑另一点击、跨尝试或矛盾实际字段为日志损坏，保留有效前缀。合法D2观察到B而
+expected_target=A时，保留真实B及其库存/待办，记录destination_mismatch业务不符，
+不是journal_damaged；只对B记录实际到达，不生成到达A或完成A预期的证明。
+有效业务失败依原退出优先级处理。D2观察及D1目的绑定原子接纳；无充分因果证据则
+保留目的待证。夹具可单回执携带原子观察，仍走同一事实关联合同，不要求真实驱动伪造它。
+
+截止落在D1与D2之间：保留已完成点击、destination_pending和已耗额度，D2底层
+GET /source请求数为零，退出2；不借“补取证据”越过业务截止。D2已发而迟到沿用unknown。
 
 点击完成、目的到达、库存已确认、子树展开完成四种事实分列：已点不等于已到达；
 已到达不等于已盘点；已盘点不等于展开完毕。known_expansion复用的remaining与
@@ -139,7 +164,7 @@ path只保留请求意图，不能替代receipt的actual path。actual_target与
 新State。错误返回Rejected(code,seq,offset,field_path)，S字节等价不变。外层记录
 terminal damage诊断并停止后缀，禁止部分update后捕获异常继续下条。
 
-terminal中合法、及时的观察接纳为一个原子事实组：已达页面/视口＋此次已知控件
+携带观察的terminal中合法、及时的观察接纳为一个原子事实组：已达页面/视口＋此次已知控件
 库存＋待测视口＋actual route义务；未知库存则产生明确inventory_pending。page/
 navigation_reached后续行只确认相同事实，不能成为“若SIGINT没写就丢待办”的窗口。
 viewport_observed可确认全局覆盖，但只有同时建立其库存子义务后，才消除同路线
@@ -163,14 +188,16 @@ terminal尚未落盘时，已有intent仍为unknown、预算已耗；不凭进�
   不清浅路线第3层的未展开控件；同深度已完成证据重复可复用，不重列无效待办。
 - 环检测是当前栈的调度事实，不是点击/展开证据；另一条合法路径重访重新评估。
 - 域外深度排除、显示控件不计域内frontier。未知手势在边界不发操作；同页已确认
-  的滚动预算限制仍保留域内待测视口，不用excluded_by_depth掩盖缺测。
+  的滚动预算限制仍保留域内待测视口，不用excluded_by_depth掩盖缺测。Unknown即使
+  首屏空且max_depth=1也保留scroll_unconfirmed；仅证实跨层才可深度排除。
 - `finish(true)`前所有域内义务必须已有可追溯证明；父展开完成不能跨越未盘点或
   未完成子边。提前完成声明视作语义冲突，保留前缀及exit2，而不是last-write-wins。
 
 ## 5. 持久化、最后有效前缀与报告发布
 
 Journal.append首先通过同一accept_record做预检；通过后写单条记录、flush/fsync，
-再提交内存State与checkpoint。预检Rejected不发动作或写伪正常记录，封存错误并
+再提交内存State与checkpoint。finish适用下述额外终结确认，普通checkpoint不作完成证明。
+预检Rejected不发动作或写伪正常记录，封存错误并
 从已持久前缀发布部分报告。若flush/fsync状态未知，停止本轮；不重发动作，不回退
 预算，再读磁盘得到确定可解码前缀，标记storage_unknown/exit2。
 
@@ -191,13 +218,41 @@ ui-run摘要；中断不得用一份新报告配旧manifest伪装一致。输出
 验收档案。manifest仍不是授权或真实性签名。日志目录写不出报告时清楚报告I/O失败，
 保留原文件及进程退出2，不声称已生成完整结果。
 
+### 5.1 v2 最终持久化确认（定版）
+
+只增加一个终结侧文件final-confirmation.json，不增加每条事件的确认链。其封闭字段
+为schema、finish_seq、end_offset、prefix_sha256；摘要覆盖原始日志开头至完整finish
+行（含换行），offset指该行后首字节。finish须为最后一条事件，尾随事件/残尾或字段
+不匹配均不认可完整性。侧文件是持久化证明索引，不是授权或防篡改签名。
+
+严格顺序：①追加合法finish完整行，flush及日志fsync成功；②更新覆盖该finish的普通
+checkpoint临时文件，fsync文件、原子rename、fsync父目录均成功；③写确认临时文件，
+fsync文件、原子rename到最终名、fsync父目录；④共同确认读取器核对字段、日志边界、
+摘要及终结语义，再发布报告。步骤①或②失败或中断时根本不进入③。每轮独立新输出
+目录，无旧确认复用；临时文件永远不算确认。普通动作checkpoint滞后仍可正常重放。
+
+相同可读finish字节：日志fsync失败，或日志fsync成功后checkpoint更新前SIGINT，
+均无最终确认；live/rebuild保留全部有效事实及首错/待办，附finalization_unconfirmed，
+complete=false、退出2。有finish不再由可读性推定同步成功。健康完成上述顺序且其余
+条件满足才可退出0（有效业务失败仍为1）。原始持久化异常作为独立诊断保留；重建
+仅凭日志无法分辨上述两种历史原因时诚实报告“未确认”，不臆造原始异常。
+
+确认自身故障分界：写入/文件fsync/rename前失败只留下临时文件，退出2；rename后
+目录fsync失败或进程中断时，最终名可能可见但持久性尚未证实。live与rebuild均使用
+同一确认读取器：对可见最终文件重新核验内容，并成功fsync确认文件及父目录后才
+承认当前恢复完成，记录finalization_recovered；失败则保留事实、退出2。只读介质或
+I/O失败不以“看见文件”代替同步。该恢复仅固化已有匹配确认，不创建缺失确认、不
+补写finish，不将历史失败说成当时成功；不同故障时间的结果明确分开。后续重启若
+确认文件消失仍退出2。报告manifest只绑定该确认摘要，不充当它的替代品。
+
 ## 6. live/rebuild 共用方式与退出真值
 
 live producer → 同一accept_record → 持久前缀 → 同一State投影；rebuild字节读取 →
 同一accept_record → 同一State投影。`Journal.publish`继续以持久日志为权威，可重读
 或使用已核对同一offset/hash的State；禁止使用DFS临时集合补写“成功”。
 两者的事实、错误码、frontier、path_work、四字段、预算和退出码对相同持久前缀
-必须一致。运行时间/输出目录等外围呈现差异在测试中显式排除，非任意删字段。
+必须一致。v2输入还包括同一最终确认状态；两端共享§5.1核验/恢复口径，不由live
+内存中的fsync返回值单独宣称成功。运行时间/输出目录等外围呈现差异显式排除。
 
 优先级为 incomplete/damaged/quarantined → 2；完整且有效失败 → 1；完整且无失败
 → 0。错误和有效失败并存时退出2但失败保留。complete指本次选定范围完整，不等于
@@ -205,10 +260,10 @@ live producer → 同一accept_record → 持久前缀 → 同一State投影；r
 
 | 持久事实 | 预期 |
 | --- | --- |
-| H首页无控件，明确KnownNone，首页锚点/清理均核验，合法finish | 范围完整/0，业务率无可判定用例 |
+| H首页无控件，明确KnownNone，首页锚点/清理均核验，合法finish及v2确认 | 范围完整/0，业务率无可判定用例 |
 | 第4层至第5层仅域外入口，域内全部完成 | excluded_by_depth；源页下一层操作0；可0 |
 | max-pages=1留下域内H→A，或同页滚动超预算 | 保留frontier/2 |
-| Unknown滚动或库存、未决intent、缺finish | 保留未知及待办/2 |
+| Unknown滚动或库存、未决intent、缺finish或v2终结确认 | 保留未知及待办/2 |
 | 有效失败后畸形dispatch_id或SIGINT | 页面/失败/待办保留；首错不被后错覆盖；2 |
 | 合法全范围有业务断言失败，无未决/损坏 | 1，分母保留通过+失败 |
 
@@ -228,6 +283,8 @@ v1外层语法时识别为历史v1；不是任何未知对象都按legacy接受�
    完成事实被新版terminal原子持有后，历史page确认行仍按此规则幂等接纳。
 6. 更严格判定可把旧“成功”改判证据不足，须输出迁移说明；保留原报告文件不改写。
    legacy业务三份归档不经过该DFS迁移器，输入及原compare语义保持不变。
+7. v1没有v2最终确认：保留可证事实和历史声明，标legacy_durability_unconfirmed，
+   新合同重建不授予持久完整结论，退出2；不反向制作确认。既有旧报告文件不变。
 
 ## 8. 精确文件责任与实施顺序（待批准）
 
@@ -235,7 +292,7 @@ v1外层语法时识别为历史v1；不是任何未知对象都按legacy接受�
 | --- | --- | --- |
 | 新 workbench/ui_events.py | v1迁移、v2封闭类型/嵌套准入、不可变Facts、错误结构 | I/O、设备调用、凭status清待办 |
 | 新 workbench/ui_reducer.py | 唯一accept_record编排、关联验证、原子transition、State和纯报告投影 | 文件读取、默认补false、动作派发 |
-| 既有 workbench/ui_journal.py | framing、严格JSON、持久化/checkpoint、以同一合同重建及发布；兼容旧公开函数壳 | 独立第二套语义验证或可变reducer |
+| 既有 workbench/ui_journal.py | framing、严格JSON、持久化/checkpoint及§5.1确认读取器、同合同重建发布；兼容旧公开函数壳 | 独立第二套语义验证或可变reducer |
 | 既有 workbench/ui_transport.py | 保持预扣/最终发送许可/截止/迟回执，按新合同构造完整terminal | 自定完成/覆盖结论 |
 | 既有 workbench/ui_dfs.py | DFS调度；按同一事实合同生产page/coverage及显式Unknown | 直接修改Report、以调度集合补证据 |
 | 既有 workbench/ui_fixture_worker.py | 合成实际路径/视口/条目/滚动状态回执 | 根据caller期望伪造actual路径 |
@@ -263,6 +320,13 @@ DRIVER文件所有权独立，不在此S1提交引入任何真实会话准入候
 | P1-B | 有效页+失败+待办前缀后，将所有可引用位置dispatch_id替换为list/dict/null/空串/int/bool | 第一坏记录前状态不变，journal_damaged/2，无裸TypeError，部分报告实际写出 |
 | 结构全集 | 每个事件及coverage/operation variant逐个缺必填、错根/嵌套类型、超限、未知枚举、重复JSON键、非有限值 | 唯一门禁同一错误，不进入索引；合法variant正例对应通过 |
 | 滚动三态 | 明确无滚动、有同页滚动、Unknown；空库存Known与Unknown；有/无字段组合 | 完成/待测/未知分离；缺字段不等于false |
+| 同一深度边界前缀 | max_depth=1，H首页及空首视口已核；分别缺同页字段、证实跨层、证实同页但预算不足 | 都零越界派发；依次scroll_unconfirmed/2、excluded_by_depth且其余完成可0、保留视口/2；live/rebuild一致 |
+| 真实两派发因果 | click D1回null、GET /source D2；同尝试/窗口/源条目/顺序；错误绑定其他点击及插入改变页面动作 | 正例已点与实际到达分列；错误引用损坏保留前缀；连续性未知保留目的待证 |
+| 预计与实际目标 | 预期A，合法绑定D2确证B | 保留B库存/待办及业务不符，无journal_damaged，无到达A证明 |
+| 点击后截止 | D1完成后、D2发送前到期 | D1已点保留、目的待证、GET /source底层0次、2；正例截止前D2可确认 |
+| v2终结相同字节 | 完整finish可读，分别注入日志fsync失败及日志fsync后checkpoint前SIGINT | 都无确认、有效事实/首错保留、live/rebuild complete=false且2 |
+| v2确认自身边界 | 确认临时写/文件fsync/rename前失败；rename后目录fsync失败或SIGINT；健康确认 | 临时文件不认可；可见最终名须共同读取器重核验并重新同步，失败2，恢复成功明确标恢复；健康无失败0 |
+| 普通checkpoint滞后 | 非终结checkpoint后已有合法terminal，终结确认缺失或健康存在分别对照 | 回执均恢复；缺确认2，有正确最终确认且域内完成可0；坏确认序号/offset/digest保留事实2 |
 | 零准入 | 首次restart allowed=false后追加稀疏page与finish(true) | 已验证页面0、保留受阻、2 |
 | 重复/冲突 | 每事实原样重发；同dispatch改四字段、目标、源视口、条目、实际路径/depth/remaining | 原样幂等且无重复预扣；冲突零状态写入，停止后缀 |
 | 结论变体 | navigation_reached仅改status，tap引用observe/restart，actual_target单独改值 | 同一证据合同拒绝伪结论，零点击不算operated |
