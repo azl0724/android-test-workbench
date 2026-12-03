@@ -1,0 +1,490 @@
+{
+  "schema": "cto-acceptance-vectors/1",
+  "purpose": "CTO 固定验收输入与预期；供 #9 HTML 第三实施线和 #10/#11 无依赖准备复用。仅合成数据，不是运行证据、生产报告 schema 或已获独立审查的实现。不得改变已批准产品契约和既有 legacy JSON/Markdown/compare 行为。",
+  "parent_contract": "b853d621290d276c7955b885fd7eff6c076aa4e8",
+  "issues": [
+    9,
+    10,
+    11
+  ],
+  "implementation_notes": [
+    "Codex 选择适配方法，DeepSeek 可承担无冲突的渲染/夹具工作；不得修改 DRIVER 或 S1 文件。",
+    "报告输入为归一化的合成事实；生产转换须明确证据来源，不能将 fixture 标成真机或模拟器实跑。",
+    "以单一用例最终判定为通过率单位，独立列出 blocked/not_run/unknown；重复尝试不增加用例分母。下列向量仅含明确最终判定，混合结果必须按真实证据单独处理。",
+    "输出须保留原始结构化证据、路径、限制和失败归属。HTML 中所有 App 文本作为数据转义，证据引用仅指向本轮证据目录中的已核验安全文件。"
+  ],
+  "html_vectors": [
+    {
+      "id": "H01-mixed-outcomes",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "package": "com.example.fixture",
+        "app_version": "2.0",
+        "device": "synthetic-A",
+        "complete": false,
+        "cases": [
+          {
+            "id": "auto-read",
+            "source": "auto",
+            "verdict": "passed",
+            "attempts": 2,
+            "page": "home",
+            "control": "catalog",
+            "path": [
+              "home",
+              "catalog"
+            ],
+            "expected": "目录可见",
+            "actual": "目录可见",
+            "evidence": []
+          },
+          {
+            "id": "manual-save",
+            "source": "manual",
+            "verdict": "passed",
+            "attempts": 1,
+            "page": "edit",
+            "control": "save",
+            "path": [
+              "home",
+              "edit"
+            ],
+            "expected": "重开后值一致",
+            "actual": "重开后值一致",
+            "evidence": []
+          },
+          {
+            "id": "manual-assert",
+            "source": "manual",
+            "verdict": "failed",
+            "attempts": 1,
+            "page": "detail",
+            "control": "title",
+            "path": [
+              "home",
+              "detail"
+            ],
+            "expected": "标题 A",
+            "actual": "标题 B",
+            "attribution": "app",
+            "evidence": [
+              "evidence/assertion.png"
+            ]
+          },
+          {
+            "id": "permission",
+            "source": "auto",
+            "verdict": "blocked",
+            "attempts": 1,
+            "page": "home",
+            "control": "permission",
+            "path": [
+              "home"
+            ],
+            "reason": "authorization_missing",
+            "attribution": "environment",
+            "evidence": []
+          },
+          {
+            "id": "budget",
+            "source": "auto",
+            "verdict": "not_run",
+            "attempts": 0,
+            "page": "detail",
+            "control": "next",
+            "path": [
+              "home",
+              "detail"
+            ],
+            "reason": "budget_exhausted",
+            "evidence": []
+          },
+          {
+            "id": "unknown-result",
+            "source": "auto",
+            "verdict": "unknown",
+            "attempts": 1,
+            "page": "home",
+            "control": "refresh",
+            "path": [
+              "home"
+            ],
+            "reason": "missing_observation",
+            "attribution": "insufficient_evidence",
+            "evidence": []
+          }
+        ],
+        "inventory": [
+          {
+            "page": "home",
+            "control": "label",
+            "state": "discovered"
+          },
+          {
+            "page": "home",
+            "control": "catalog",
+            "state": "operated"
+          },
+          {
+            "page": "catalog",
+            "control": "title",
+            "state": "verified"
+          },
+          {
+            "page": "home",
+            "control": "permission",
+            "state": "blocked"
+          },
+          {
+            "page": "detail",
+            "control": "next",
+            "state": "not_run"
+          }
+        ],
+        "artifact_manifest": [
+          {
+            "path": "evidence/assertion.png",
+            "exists": true,
+            "kind": "synthetic_image"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 6,
+        "passed": 2,
+        "failed": 1,
+        "blocked": 1,
+        "not_run": 1,
+        "unknown": 1,
+        "denominator": 3,
+        "pass_rate": {
+          "numerator": 2,
+          "denominator": 3,
+          "display_percent": "66.7%"
+        },
+        "complete": false,
+        "inventory_states": [
+          "discovered",
+          "operated",
+          "verified",
+          "blocked",
+          "not_run"
+        ],
+        "failure_attribution": "app",
+        "linkable_evidence": [
+          "evidence/assertion.png"
+        ]
+      }
+    },
+    {
+      "id": "H02-no-denominator",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "complete": false,
+        "cases": [
+          {
+            "id": "blocked",
+            "verdict": "blocked",
+            "reason": "device_disconnected"
+          },
+          {
+            "id": "unexecuted",
+            "verdict": "not_run",
+            "reason": "budget_exhausted"
+          },
+          {
+            "id": "unknown",
+            "verdict": "unknown",
+            "reason": "missing_observation"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 3,
+        "passed": 0,
+        "failed": 0,
+        "blocked": 1,
+        "not_run": 1,
+        "unknown": 1,
+        "denominator": 0,
+        "pass_rate": null,
+        "display": "无可判定用例",
+        "complete": false
+      }
+    },
+    {
+      "id": "H03-discovered-not-passed",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "complete": true,
+        "cases": [],
+        "inventory": [
+          {
+            "page": "home",
+            "control": "open",
+            "state": "operated"
+          },
+          {
+            "page": "detail",
+            "control": "label",
+            "state": "discovered"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 0,
+        "denominator": 0,
+        "pass_rate": null,
+        "display": "无可判定用例",
+        "no_business_pass_claim": true
+      }
+    },
+    {
+      "id": "H04-escape-and-evidence",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "title": "<b>测试文本 & 引号 \"</b>",
+        "app_text": "<script>fixture_only</script>",
+        "evidence": [
+          "evidence/ok.png",
+          "evidence/missing.png",
+          "../outside.png",
+          "https://example.invalid/test.png",
+          "evidence/../secret.png",
+          "evidence/link-outside.png"
+        ],
+        "artifact_manifest": [
+          {
+            "path": "evidence/ok.png",
+            "exists": true,
+            "within_run": true
+          },
+          {
+            "path": "evidence/missing.png",
+            "exists": false
+          },
+          {
+            "path": "evidence/link-outside.png",
+            "exists": true,
+            "within_run": false
+          }
+        ]
+      },
+      "expected": {
+        "linkable_evidence": [
+          "evidence/ok.png"
+        ],
+        "reject_external_or_missing_links": true,
+        "display_app_text_as_literal": true,
+        "no_active_script": true,
+        "missing_evidence_visible": true
+      }
+    },
+    {
+      "id": "H05-legacy-compatibility",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "legacy_report": {
+          "schema": 1,
+          "package": "com.example.fixture",
+          "mode": "run",
+          "environment": {
+            "version": "1.0",
+            "model": "synthetic",
+            "android_version": "34"
+          },
+          "exploration": {
+            "pages": [
+              {
+                "id": "home",
+                "title": "首页",
+                "path": []
+              }
+            ],
+            "coverage": [],
+            "issues": []
+          },
+          "validation": {
+            "coverage": [],
+            "issues": []
+          },
+          "issues": []
+        }
+      },
+      "expected": {
+        "legacy_schema_unchanged": 1,
+        "legacy_files_unchanged": [
+          "report.json",
+          "coverage.md",
+          "issues.md"
+        ],
+        "html_distinct_artifact": true,
+        "original_fixture_bytes_unchanged": true,
+        "legacy_compare_contract_unchanged": true
+      }
+    }
+  ],
+  "s3_preparation_vectors": [
+    {
+      "id": "S3-01-isolation",
+      "mode": "mirror",
+      "input": {
+        "devices": [
+          {
+            "id": "fixture-A",
+            "events": [
+              "start",
+              "disconnect"
+            ]
+          },
+          {
+            "id": "fixture-B",
+            "events": [
+              "start",
+              "case_passed",
+              "finish"
+            ]
+          }
+        ],
+        "evidence_kind": "synthetic_fixture"
+      },
+      "expected": {
+        "fixture_A": "blocked",
+        "fixture_B": "passed",
+        "healthy_device_not_cancelled": true,
+        "device_fault_not_app_bug": true,
+        "real_two_device_acceptance": false
+      }
+    },
+    {
+      "id": "S3-02-branch-recovery",
+      "input": {
+        "events": [
+          "home",
+          "branch-A",
+          "synthetic_app_crash",
+          "recover_home",
+          "branch-B",
+          "assert_passed"
+        ]
+      },
+      "expected": {
+        "branch_A": "failed",
+        "branch_B": "passed",
+        "preserve_crash_evidence_or_missing_reason": true,
+        "real_android_crash_acceptance": false
+      }
+    }
+  ],
+  "s4_preparation_vectors": [
+    {
+      "id": "S4-01-five-to-eight",
+      "input": {
+        "task_id": "edit-display-name",
+        "same_start": true,
+        "same_test_data": true,
+        "same_completion": true,
+        "old": [
+          [
+            "open_profile",
+            "tap"
+          ],
+          [
+            "open_edit",
+            "tap"
+          ],
+          [
+            "set_name",
+            "input"
+          ],
+          [
+            "save",
+            "tap"
+          ],
+          [
+            "confirm_save",
+            "confirm"
+          ]
+        ],
+        "new": [
+          [
+            "open_profile",
+            "tap"
+          ],
+          [
+            "open_edit",
+            "tap"
+          ],
+          [
+            "set_name",
+            "input"
+          ],
+          [
+            "repeat_name",
+            "input"
+          ],
+          [
+            "save",
+            "tap"
+          ],
+          [
+            "repeat_popup",
+            "popup_dismiss"
+          ],
+          [
+            "additional_confirm",
+            "confirm"
+          ],
+          [
+            "confirm_save",
+            "confirm"
+          ]
+        ],
+        "framework_retries_old": 1,
+        "framework_retries_new": 3
+      },
+      "expected": {
+        "old_user_actions": 5,
+        "new_user_actions": 8,
+        "delta": 3,
+        "added": [
+          {
+            "id": "repeat_name",
+            "category": "重复输入",
+            "new_position": 4
+          },
+          {
+            "id": "repeat_popup",
+            "category": "额外弹窗",
+            "new_position": 6
+          },
+          {
+            "id": "additional_confirm",
+            "category": "额外确认",
+            "new_position": 7
+          }
+        ],
+        "framework_retries_excluded": true,
+        "real_replay_acceptance": false
+      }
+    },
+    {
+      "id": "S4-02-not-comparable",
+      "input": {
+        "task_id": "edit-display-name",
+        "same_start": false,
+        "same_test_data": true,
+        "same_completion": true
+      },
+      "expected": {
+        "comparable": false,
+        "delta": null,
+        "reason": "different_start"
+      }
+    }
+  ],
+  "acceptance_limits": [
+    "合成夹具验证通过只证明报告与对比/隔离合同，不替代真实设备、实际 Appium、真实业务断言、两设备或独立审查。",
+    "不更改旧任务的数据授权。新正式 schema 与 S1 已审设计衔接由 Codex 提交并由 Astra 审查。"
+  ]
+}
