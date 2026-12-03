@@ -4,12 +4,50 @@ Not a public CLI admission path. See docs/driver-foundation-contract.md.
 """
 from contextlib import contextmanager
 from pathlib import Path
+import threading
+import time
 from urllib.parse import quote
 from .device_lease import DeviceLease
 from .driver_runtime import ManagedAppium, verify_code, verify_toolchain
 from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
+
+CLEANUP_SECONDS = 5
+
+
+class ProcessDeadline:
+    """Stop only our owned server even when the caller is blocked in storage.
+
+    This does not unblock a Python writer or prove Android-side cleanup. The
+    lease stays quarantined until the normal lifecycle records that uncertainty.
+    """
+    def __init__(self, process, seconds):
+        self.process=process; self.lock=threading.Lock(); self.expired=False
+        self.closed=False; self.generation=0; self.deadline=float('inf'); self.timer=None
+        self.shorten(seconds)
+
+    def shorten(self, seconds):
+        with self.lock:
+            deadline=time.monotonic()+seconds
+            if self.closed or deadline >= self.deadline:return
+            self.deadline=deadline;self.generation+=1
+            if self.timer:self.timer.cancel()
+            self.timer=threading.Timer(max(0,deadline-time.monotonic()),self.stop,args=(self.generation,))
+            self.timer.daemon=True;self.timer.start()
+
+    def stop(self, generation):
+        with self.lock:
+            if self.closed or generation!=self.generation:return
+            self.expired=True
+            if self.process is not None and self.process.poll() is None:
+                try:self.process.kill()
+                except ProcessLookupError:pass
+
+    def close(self):
+        with self.lock:
+            self.closed=True
+            if self.timer:self.timer.cancel()
 
 
 def require(value, reason):
@@ -57,11 +95,14 @@ def owned_session(profile, limits, root, journal):
         session = None
         create_attempted = False
         cleanup_confirmed = False
+        watchdog = None
         runtime = ManagedAppium(**paths, directory=root / "runtime-private")
         try:
             with runtime:
                 runtime.verify_live()
+                server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
                 http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
+                watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
                     create_attempted = True
                     response = http.request("POST", "/session", {"capabilities": {"alwaysMatch":
@@ -73,6 +114,7 @@ def owned_session(profile, limits, root, journal):
                     session = "/session/" + quote(value["sessionId"], safe="")
                     yield http, value["sessionId"], state
                 finally:
+                    watchdog.shorten(CLEANUP_SECONDS)
                     try:
                         if session:
                             response = http.request("DELETE", session, category="cleanup", cleanup=True)
@@ -85,6 +127,10 @@ def owned_session(profile, limits, root, journal):
             # cleanup must not become quarantine merely because a consumer failed.
             error = exc
         finally:
+            if watchdog:
+                watchdog.close()
+                if watchdog.expired and http is not None:
+                    http.quarantined=True
             # The owned server has exited before this decision. Never reuse an
             # attempt with unconfirmed create/delete or an unknown dispatch.
             stopped = runtime.process is None or runtime.process.poll() is not None
