@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock,MagicMock,patch
 import unittest
+from contextlib import ExitStack
 import test_driver_entry as entry
 from workbench.cli import execute
 
@@ -41,3 +42,48 @@ class NativeCleanupTests(unittest.TestCase):
                 else:
                     lease.finish.assert_not_called()
                     self.assertEqual(report['cleanup_errors'][0]['phase'],'session_delete')
+
+    def test_virtual_clock_watchdog_after_delete_preserves_full_evidence(self):
+        from workbench.driver_session import ProcessDeadline
+        for already_stopped in (False,True):
+            with self.subTest(already_stopped=already_stopped),ExitStack() as stack:
+                clock=[100.0];timers=[]
+                class Timer:
+                    def __init__(self,delay,fn,args):self.fn,self.args=fn,args;timers.append(self)
+                    def start(self):pass
+                    def cancel(self):pass
+                stack.enter_context(patch('workbench.driver_session.time.monotonic',side_effect=lambda:clock[0]))
+                stack.enter_context(patch('workbench.driver_session.threading.Timer',Timer))
+                lease=MagicMock();lease.__enter__.return_value=lease
+                runtime=MagicMock();runtime.__enter__.return_value=runtime
+                runtime.process.poll.return_value=None
+                runtime.process.kill.side_effect=lambda:setattr(runtime.process.poll,'return_value',-9)
+                http=Mock(quarantined=False,may_have_sent=True)
+                http.request.side_effect=[{'value':{'sessionId':'synthetic'}},{'value':None}]
+                def exit_runtime(*args):
+                    if already_stopped:runtime.process.poll.return_value=0
+                    clock[0]+=6
+                    timers[-1].fn(*timers[-1].args)
+                    return False
+                runtime.__exit__.side_effect=exit_runtime
+                for name,value in [('verify_code',None),('verify_toolchain',None),('verify_preinstalled_helpers',None),
+                                   ('DeviceLease',lease),('ManagedAppium',runtime),('DeadlineHTTP',http),('record_final',None)]:
+                    stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
+                stack.enter_context(patch('workbench.driver_entry.ScopedObserver'))
+                stack.enter_context(patch('workbench.driver_entry.AndroidExplorerTransport'))
+                stack.enter_context(patch('workbench.cli.explore',side_effect=ValueError('original-work')))
+                code,folder=execute(self.args())
+                report=json.loads((folder/'report.json').read_text())
+                self.assertEqual(code,2);self.assertEqual(report['errors'],['original-work'])
+                self.assertTrue(report['cleanup_status']['delete_confirmed'])
+                self.assertTrue(report['cleanup_status']['server_stopped'])
+                if already_stopped:
+                    self.assertNotIn('cleanup_errors',report);lease.finish.assert_called_once()
+                    self.assertFalse(report['cleanup_status']['quarantined'])
+                    runtime.process.kill.assert_not_called()
+                else:
+                    self.assertEqual(report['cleanup_errors'],[dict(phase='server_shutdown',type='ValueError',
+                                     reason='driver_server_shutdown_deadline')])
+                    self.assertTrue(report['cleanup_status']['quarantined'])
+                    self.assertTrue(report['cleanup_status']['watchdog_expired'])
+                    lease.finish.assert_not_called();runtime.process.kill.assert_called_once()

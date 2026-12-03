@@ -195,6 +195,8 @@ def execute(args, device_factory=AndroidDevice):
         result["errors"].append(str(error) or type(error).__name__)
         if getattr(error,'driver_cleanup_errors',None):
             result['cleanup_errors'] = error.driver_cleanup_errors
+        if getattr(error,'driver_cleanup_status',None):
+            result['cleanup_status'] = error.driver_cleanup_status
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)

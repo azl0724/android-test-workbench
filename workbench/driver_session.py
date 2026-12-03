@@ -40,8 +40,8 @@ class ProcessDeadline:
     def stop(self, generation):
         with self.lock:
             if self.closed or generation!=self.generation:return
-            self.expired=True
             if self.process is not None and self.process.poll() is None:
+                self.expired=True
                 try:self.process.kill()
                 except ProcessLookupError:pass
 
@@ -92,8 +92,8 @@ def owned_session(profile, limits, root, journal):
     verify_preinstalled_helpers(profile)
     error = None
     cleanup_errors = []
-    def cleanup_failure(phase, exc):
-        cleanup_errors.append((phase, exc))
+    def cleanup_failure(phase, exc, reason=None):
+        cleanup_errors.append((phase, exc, reason))
     state = {"clean": False}
     with DeviceLease(profile["serial"]) as lease:
         http = None
@@ -143,6 +143,8 @@ def owned_session(profile, limits, root, journal):
                 watchdog.close()
                 if watchdog.expired and http is not None:
                     http.quarantined=True
+                    cleanup_failure('server_shutdown', ValueError('driver_server_shutdown_deadline'),
+                                    'driver_server_shutdown_deadline')
             # The owned server has exited before this decision. Never reuse an
             # attempt with unconfirmed create/delete or an unknown dispatch.
             stopped = runtime.process is None or runtime.process.poll() is not None
@@ -158,11 +160,18 @@ def owned_session(profile, limits, root, journal):
             except BaseException as exc:
                 state['clean'] = False
                 cleanup_failure('lifecycle_finalize', exc)
+    details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
+               for phase,exc,reason in cleanup_errors]
+    cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,
+                          watchdog_expired=bool(watchdog and watchdog.expired),
+                          quarantined=not state['clean'],clean=state['clean'])
     if error is not None:
+        error.driver_cleanup_status = cleanup_status
         if cleanup_errors:
-            error.driver_cleanup_errors = [{'phase':phase,'type':type(exc).__name__} for phase,exc in cleanup_errors]
+            error.driver_cleanup_errors = details
         raise error
     if cleanup_errors:
         error=cleanup_errors[0][1]
-        error.driver_cleanup_errors = [{'phase':phase,'type':type(exc).__name__} for phase,exc in cleanup_errors]
+        error.driver_cleanup_errors = details
+        error.driver_cleanup_status = cleanup_status
         raise error

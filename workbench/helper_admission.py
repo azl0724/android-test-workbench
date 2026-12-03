@@ -1,6 +1,8 @@
 """Host-only identity contract. No online verifier is admitted yet."""
 import re
 import math
+import copy
+import threading
 
 PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test')
 
@@ -53,3 +55,33 @@ def validate_bound_observation(expected, observation, *, device_key, lease_key,
             not start <= now < end or not 0 < end-start <= 30):
         raise ValueError('helper_observation_expired')
     return validate_helper_identities(expected,observation['components'],authorization_ref)
+
+
+class HelperVerificationAttempt:
+    """Single-use interface for a future admitted read-only provider.
+
+    Injection is for host contract testing only. No production provider registry
+    exists, and verify_preinstalled_helpers never instantiates this class.
+    """
+    def __init__(self, expected, *, device_key, lease_key, attempt_key, authorization_ref,
+                 provider, active_context, clock):
+        if not all(callable(f) for f in (provider,active_context,clock)):
+            raise ValueError('helper_trusted_provider_required')
+        self._expected=copy.deepcopy(expected)
+        self._context=dict(device_key=device_key,lease_key=lease_key,attempt_key=attempt_key)
+        if any(not isinstance(v,str) or not v for v in self._context.values()):
+            raise ValueError('helper_observation_binding')
+        validate_helper_identities(self._expected,self._expected,authorization_ref)
+        self._authorization=authorization_ref
+        self._provider,self._active,self._clock=provider,active_context,clock
+        self._lock=threading.Lock();self._used=False
+
+    def consume(self):
+        with self._lock:
+            if self._used:raise ValueError('helper_attempt_consumed')
+            self._used=True
+        if self._active()!=self._context:raise ValueError('helper_lease_not_active')
+        observed=self._provider(dict(self._context))
+        if self._active()!=self._context:raise ValueError('helper_lease_changed')
+        return validate_bound_observation(self._expected,observed,**self._context,
+                   authorization_ref=self._authorization,now=self._clock())
