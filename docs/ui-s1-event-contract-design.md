@@ -1,7 +1,7 @@
 # S1 有限架构修订：唯一事件准入与确定性证据归约
 
 状态：设计提案，待原独立 Astra 审准确文档提交；无实现、运行或验收通过声明。
-本单交付只有本文。返工键：`ui-v1-s1-architecture-rework-75c3a19a-v1`。
+本单交付只有本文。返工键：`ui-v1-s1-architecture-window-rework-f1f54e88-v1`。
 Codex 负责设计，dots 回传 Muse，Muse 管理公开记录；设计明确
 通过并经原链接续后才实施。此次不写 GitHub、不改冻结 PR #5 或 DRIVER #7。
 
@@ -14,11 +14,16 @@ Codex 负责设计，dots 回传 Muse，Muse 管理公开记录；设计明确
 - 原冻结实现的本地等价源：`b3947edd59e0c6d96f4bcdfa7ee36eb1b8716e59`。
 - 两者完整 tree：`718889974b43ebf19fbdd02366504f984e4e15b9`。本轮已分别读取
   远端 Git 对象、PR head 与本地对象；只认 tree 等价，不将两个 commit 混称相同。
-- 本次设计父：本地 `8901022497709f44da5e448c54a4b8c85eaa8922`，公开
+- 上轮设计父：本地 `8901022497709f44da5e448c54a4b8c85eaa8922`，公开
   `75c3a19a8a5a6f866d720f90f1cf0e543a7dffee`，共同 tree
   `2ebf6fd1dd2acd77b7ccc774ec4cd30455c03a17`。
   [准确父版本设计审查](https://github.com/azl0724/android-test-workbench/issues/8#issuecomment-7375323784)
   的三项修订仅影响本文合同，未实施。
+- 本次设计父：本地 `1c3a60fdef7670a84f4be472e2767af95b2d3cd4`，公开
+  `f1f54e88349a75e508c7407ad028ac3136f50291`，共同 tree
+  `34f24fea1bc42f91c9ecbe74c351ac37f07e212b`。
+  [本次设计复审](https://github.com/azl0724/android-test-workbench/issues/8#issuecomment-7375832768)
+  已关闭深度及finish两项；此次仅修窗口因果合同与目的不符口径，未实施。
 - 正式任务仍为 ANDROID-UI-V1-20261201 / #8，源于 #4 全产品目标；本文仅收敛
   S1 事件边界。#7 驱动、S2–S4 与 #3 设备验收保持独立。
 
@@ -108,6 +113,7 @@ anchors、controls_inventory、scroll_evidence、actual_visit，以及对应rece
 | intent | 唯一dispatch_id、operation/category、预扣、源页/视口、actual/source path、动作与条目、截止上下文；按operation闭合variant | 记录预扣和未决派发；初始execution_unknown |
 | terminal | dispatch引用、status、同操作receipt、executed状态；有观察则嵌套全校验；null点击回执不附造观察 | 锁定派发终态；点击仅建立已点及destination_pending；及时观察与子待办原子接纳 |
 | late_receipt | 已有dispatch、合法已封存终态、原因及只作附件的回执 | 追加迟到证据；不把unknown翻成completed |
+| window_transition | §4.1完整来源、操作关联、双窗口代次及连续事件区间；嵌套字段按封闭类型验证 | 仅提供跨窗因果证据，须与D2稳定获准观察联合核验才确认到达；单行不清待办 |
 | page | 合法观察引用、路径/层级、identity_version/signature、盘点及视口状态 | 确认/补全同一事实；无独立证据不新造页面；同dispatch冲突零副作用 |
 | coverage/control | record_type明确；库存、display、blocked、深度排除、click_completed、navigation_reached、known_expansion、expansion_completed各自闭合variant | 状态投影或完成证明；不由任意status取消库存 |
 | coverage/viewport | 明确类型、页/视口、实际访问路径及remaining、scroll派发引用、观察及库存绑定 | 已观测全局事实与本路线工作分别处理 |
@@ -137,17 +143,35 @@ observe/restart零点击记录不得单独证明某控件已操作。
 
 真实Appium支持两个独立派发：click D1成功返回null，只证明命令完成，原子建立
 click_completed及destination_pending(D1)；随后GET /source D2独立预扣、持久intent、
-取得最终发送许可。D2显式引用caused_by=D1，记录同一attempt/session/窗口代次、
-D1已核源页/视口/控件/条目锚点、D1完成序号及D2观察序号。窗口核验同取证边界，
-仅获准窗口的观察进入页面事实。D1与D2之间不得插入其他改变页面的动作；串行派发
-记录与窗口/页面代次必须证明观察连续性。异步跳转或外部变化无法排除时保留未知，
-不把任意后来的页面绑定为D1结果。D1触发的自身页面转换由D2确认，不算外部插入动作。
+取得最终发送许可。D2显式引用caused_by=D1，固定同一attempt/session及既有授权范围，
+分别绑定D1源窗口W1与D2目的窗口W2的真实native标识和代次，不要求两者代次相等。
+D1绑定已核源页/视口/控件/条目锚点、动作前稳定获准窗口及完成序号；D2绑定采集
+开始与结束的稳定获准窗口、观察序号及库存。窗口核验沿用取证边界；同包不自动授权。
+D1与D2之间不得插入其他改变页面的动作。相同窗口时仍核对页面连续性；窗口变化时
+须另有独立可回放转换事实，不从click的null回执、同包或时间先后推导因果。
+
+转换证据为不可变window_transition事实：包含证据提供方及版本、已批准来源引用、
+attempt/session、cause_dispatch_id=D1、W1/W2各自标识和代次、转换事件序号、
+覆盖D1至D2的连续事件区间、与D1绑定的操作关联凭据、原始事件证据摘要和授权引用。
+来源须事先获准且能够独立证明操作与窗口转换关联；字段或摘要本身不建立可信性。
+准入核对关联凭据、事件无缺口/无其他致页变化动作、源为D1的W1、目的为D2稳定W2，
+并在重建时用冻结的来源合同及留存事件重验，禁止仅信任布尔caused_by声明。
+字段形状/引用自相矛盾按损坏处理；缺少可核因果、来源未知或事件缺口保留已点和
+destination_pending/2。官方驱动若只提供click(null)和source而无上述可证关联，
+跨窗口到达保持待证；不新增设备权限、辅助包或推测性转换事实。
+
+正例：D1由W1首页打开同一目标App中已获准的业务对话框W2；转换证据与D2匹配，
+才原子登记W2为第2层独立业务页及其库存，保留一次实际点击。系统覆盖层仍沿原层级
+定义。跨包、不在既有授权范围，或D2读页期间窗口/代次漂移，均不确认该目的页；
+保留已点与目的待证/受阻及退出2，按原取证策略不保存越界内容。来源缺证据不是
+伪造日志；伪称已确认或错绑另一派发则是合同冲突。异步/外部变化未经证实不归因D1。
 
 准入校验D1先完成、D2后发起及后完成，二者同尝试、同会话且中间动作序列无冲突；
 错绑另一点击、跨尝试或矛盾实际字段为日志损坏，保留有效前缀。合法D2观察到B而
-expected_target=A时，保留真实B及其库存/待办，记录destination_mismatch业务不符，
+expected_target=A时，保留真实B及其库存/待办，记录destination_mismatch目的不符，
 不是journal_damaged；只对B记录实际到达，不生成到达A或完成A预期的证明。
-有效业务失败依原退出优先级处理。D2观察及D1目的绑定原子接纳；无充分因果证据则
+目的不符本身不计业务失败或业务分母；仅已声明业务断言实际失败才计失败并依原退出
+优先级处理，原路线未完成义务仍保留。D2观察及D1目的绑定原子接纳；无充分因果证据则
 保留目的待证。夹具可单回执携带原子观察，仍走同一事实关联合同，不要求真实驱动伪造它。
 
 截止落在D1与D2之间：保留已完成点击、destination_pending和已耗额度，D2底层
@@ -321,8 +345,11 @@ DRIVER文件所有权独立，不在此S1提交引入任何真实会话准入候
 | 结构全集 | 每个事件及coverage/operation variant逐个缺必填、错根/嵌套类型、超限、未知枚举、重复JSON键、非有限值 | 唯一门禁同一错误，不进入索引；合法variant正例对应通过 |
 | 滚动三态 | 明确无滚动、有同页滚动、Unknown；空库存Known与Unknown；有/无字段组合 | 完成/待测/未知分离；缺字段不等于false |
 | 同一深度边界前缀 | max_depth=1，H首页及空首视口已核；分别缺同页字段、证实跨层、证实同页但预算不足 | 都零越界派发；依次scroll_unconfirmed/2、excluded_by_depth且其余完成可0、保留视口/2；live/rebuild一致 |
-| 真实两派发因果 | click D1回null、GET /source D2；同尝试/窗口/源条目/顺序；错误绑定其他点击及插入改变页面动作 | 正例已点与实际到达分列；错误引用损坏保留前缀；连续性未知保留目的待证 |
-| 预计与实际目标 | 预期A，合法绑定D2确证B | 保留B库存/待办及业务不符，无journal_damaged，无到达A证明 |
+| 真实两派发因果 | click D1回null、GET /source D2；同尝试/会话/授权范围，各自稳定窗口代次及源条目/顺序；保留同窗正例 | 已点与实际到达分列；错误引用损坏保留前缀；连续性未知保留目的待证 |
+| 获准跨窗口正例 | W1首页按钮打开同App获准业务对话框W2；独立转换事件、操作关联凭据及D2稳定W2观察完整 | live/rebuild均保留一次点击、第2层W2到达及库存；native代次不同不构成冲突 |
+| 跨窗口欠证 | 同样W1→W2，只有同包与先后，无独立转换证据；另测来源未知、事件缺口 | 已点保留、destination_pending/2；不制造W2导航证明，官方驱动欠证亦同 |
+| 窗口边界与错绑 | 跨包/未获准窗口、D2采集中窗口漂移；另测转换引用另一点击或错误源/目的代次 | 前者不确认目的及越界内容、保留受阻/2；后者损坏并保留有效前缀；两端一致 |
+| 预计与实际目标 | 预期A，合法绑定D2确证B；有/无已声明业务断言分别对照 | 保留B库存/待办及目的不符，无journal_damaged，无到达A证明；仅声明断言实际失败计业务失败/分母 |
 | 点击后截止 | D1完成后、D2发送前到期 | D1已点保留、目的待证、GET /source底层0次、2；正例截止前D2可确认 |
 | v2终结相同字节 | 完整finish可读，分别注入日志fsync失败及日志fsync后checkpoint前SIGINT | 都无确认、有效事实/首错保留、live/rebuild complete=false且2 |
 | v2确认自身边界 | 确认临时写/文件fsync/rename前失败；rename后目录fsync失败或SIGINT；健康确认 | 临时文件不认可；可见最终名须共同读取器重核验并重新同步，失败2，恢复成功明确标恢复；健康无失败0 |
