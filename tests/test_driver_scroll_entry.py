@@ -42,9 +42,16 @@ class ScrollEntryTests(unittest.TestCase):
     def test_matching_container_invokes_shared_scoped_gesture(self):
         self.prepare();device=ScopedLegacyDevice(self.package,self.p,self.t,self.root/'ledger')
         device.observer=Mock(package=self.package)
+        device.session='/session/synthetic'
         device.observer.nodes=[('anchor',{'content-desc':'page:C'}),('container',{'content-desc':'container:catalog'})]
-        with patch('workbench.driver_entry.ScopedScroller.step',return_value={'can_scroll_more':False}) as step:
+        result=dict(can_scroll_more=False,moved=False,command='http-gesture',
+                    before={'identity':{'viewport_signature':'view'}},
+                    after={'identity':{'viewport_signature':'view','logical_page':'page'}})
+        with patch('workbench.driver_entry.ScopedScroller.step',return_value=result) as step:
             self.assertFalse(device.scroll('down'));step.assert_called_once_with('down')
+        receipt=device.scroll_receipt('down')
+        self.assertEqual(receipt['dispatch_id'],'http-gesture');self.assertFalse(receipt['moved'])
+        with self.assertRaisesRegex(ValueError,'receipt_missing'):device.scroll_receipt('down')
         device.observer.nodes.append(('duplicate',{'content-desc':'container:catalog'}))
         with patch('workbench.driver_entry.ScopedScroller.step') as step:
             with self.assertRaisesRegex(ValueError,'ambiguous'):device.scroll('down')

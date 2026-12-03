@@ -11,7 +11,7 @@ from urllib.parse import quote
 from .driver_session import owned_session, require, session_inputs
 from .ui_android import AndroidExplorerTransport
 from .ui_observation import ScopedObserver
-from .ui_elements import descriptors
+from .ui_elements import descriptors, fingerprint
 from .ui_scroll import ScopedScroller
 from .driver_errors import Halt
 
@@ -175,6 +175,17 @@ class ScopedLegacyDevice:
     def back(self):
         self.adapter.request('back',category='recovery')
 
+    def rule_back(self):
+        """An explicit user step, unlike exploration/backtracking recovery."""
+        self.adapter.request('back',category='user_action')
+        semantic = self.adapter.last_completed_dispatch
+        physical = self.adapter.last_completed_command
+        require(isinstance(semantic,str) and semantic and isinstance(physical,str) and physical,
+                'back_action_receipt_missing')
+        return dict(schema='android-back-action/1',package=self.package,
+                    session=fingerprint(self.session.split('/')[2]),
+                    semantic_dispatch_id=semantic,dispatch_id=physical)
+
     def screenshot(self):
         raise ValueError('scoped_screenshot_unavailable')
 
@@ -182,6 +193,7 @@ class ScopedLegacyDevice:
         raise ValueError('driver_write_scope_unavailable')
 
     def scroll(self,direction):
+        self._scroll_receipt=None
         require(direction in ('up','down'),'driver_scroll_direction')
         grants=self.profile.get('scroll_grants',[])
         require('scroll' in self.profile['allowed_operations'] and grants,'driver_scroll_unverified')
@@ -192,7 +204,19 @@ class ScopedLegacyDevice:
         candidates=[g for g in grants if direction in g['directions'] and matches(g)]
         require(len(candidates)==1,'driver_scroll_ambiguous')
         result=ScopedScroller(self.observer,candidates[0]).step(direction)
+        self._scroll_receipt=dict(schema='android-scroll-action/1',package=self.package,
+            session=fingerprint(self.session.split('/')[2]),dispatch_id=result['command'],
+            direction=direction,can_scroll_more=result['can_scroll_more'],moved=result['moved'],
+            logical_page=result['after']['identity']['logical_page'],
+            source_viewport=result['before']['identity']['viewport_signature'],
+            destination_viewport=result['after']['identity']['viewport_signature'])
         return result['can_scroll_more']
+
+    def scroll_receipt(self,direction):
+        receipt=getattr(self,'_scroll_receipt',None)
+        self._scroll_receipt=None
+        require(isinstance(receipt,dict) and receipt['direction']==direction,'scroll_action_receipt_missing')
+        return receipt
 
     def exit_events(self):
         raise ValueError('driver_process_evidence_unavailable')

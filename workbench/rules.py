@@ -176,6 +176,21 @@ def _attempt(device, package, rule, number, evidence):
                 device.tap(value)
             elif op == "scroll":
                 device.scroll(value)
+                reader = getattr(device, 'scroll_receipt', None)
+                if callable(reader):
+                    receipt = reader(value)
+                    if not isinstance(receipt, dict):
+                        raise Blocked('scroll_action_receipt_missing')
+                    record.setdefault('actions', []).append(dict(step=pos,receipt=receipt))
+            elif op == "back":
+                action = getattr(device, 'rule_back', None)
+                if callable(action):
+                    receipt = action()
+                    if not isinstance(receipt, dict):
+                        raise Blocked('back_action_receipt_missing')
+                    record.setdefault('navigation_actions', []).append(dict(step=pos,receipt=receipt))
+                else:
+                    device.back()
             else:
                 getattr(device, op)()
     except Mismatch as error:
