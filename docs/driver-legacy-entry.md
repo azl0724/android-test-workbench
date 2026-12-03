@@ -29,7 +29,14 @@ authorization_ref 与首页锚点；任务 strategy 必须为 legacy。默认 da
 
 本入口连接闭合会话生命周期、目标包元素观察、显式导航点击、Back、重启与首页核对，
 以及只读规则断言。只读取目标包投影，不请求全窗 XML；截图尚缺可靠窗口绑定，明确缺项，
-没有 ADB 或其他全窗补取。写入、滚动、进程异常复测和自动收藏执行仍为后续接入项。
+没有 ADB 或其他全窗补取。写入、进程异常复测和自动收藏执行仍为后续接入项。
+
+可选 scroll_grants 只允许声明为同页的指定容器：每项包含 package、authorization_ref、
+page_anchor、container、same_page=true 和 directions（up/down）。授权引用须与 profile 一致，
+allowed_operations 同时追加 scroll；缺任一条件均停止该动作。手势前校验当前包、唯一页面
+锚点、唯一容器及真实子树归属；手势后再次核对逻辑页与视口。使用 Appium 的实际容器元素
+执行 scrollGesture，禁止坐标猜测和跨页滑动。每次手势共用既有绝对运输截止与预扣额度，
+记录命令、前后观察与结果；不向 S1 推断任何页面/路线已覆盖。
 
 driver-private 目录存储原始运输 journal 与生命周期证据；不含 S1 覆盖重建。
 ledger 的 finish.complete 固定为 false：它不宣称任何 UI/业务完成。业务结果只在 schema 1

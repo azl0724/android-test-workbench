@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
@@ -11,6 +12,8 @@ from .driver_session import owned_session, require, session_inputs
 from .ui_android import AndroidExplorerTransport
 from .ui_observation import ScopedObserver
 from .ui_elements import descriptors
+from .ui_scroll import ScopedScroller
+from .driver_errors import Halt
 
 
 def read_json(path, private=False):
@@ -42,13 +45,25 @@ def load_scope(package, profile_path, task_path):
             and not task.get('permissions') and not task.get('agreements'), 'driver_task_scope')
     fields = {'schema','profile_id','authorization_ref','serial','package','activity','system_port',
               'runtime','navigation','home_anchor','data_scope','allowed_operations','helper_packages'}
-    require(isinstance(profile,dict) and set(profile) == fields, 'driver_profile_fields')
+    require(isinstance(profile,dict) and set(profile)-{'scroll_grants'} == fields, 'driver_profile_fields')
     require(profile['schema'] == 'android-ui-device/1' and profile['package'] == package
             and profile['data_scope'] == 'read_only', 'driver_profile_scope')
     for field, reference in [('profile_id','driver_profile_ref'),('authorization_ref','authorization_ref')]:
         require(isinstance(profile[field],str) and 0 < len(profile[field]) <= 160
                 and profile[field] == task.get(reference), 'driver_authorization_binding')
-    require(profile['allowed_operations'] == ['session','activate','observe','navigate','back','cleanup','restart']
+    operations = ['session','activate','observe','navigate','back','cleanup','restart']
+    if 'scroll_grants' in profile:
+        grants = profile['scroll_grants']
+        require(isinstance(grants,list) and 1 <= len(grants) <= 8, 'driver_scroll_grants')
+        seen=set()
+        for grant in grants:
+            try: ScopedScroller(SimpleNamespace(package=package),grant)
+            except Halt as error: raise ValueError('driver_scroll_grant') from error
+            require(grant['authorization_ref']==profile['authorization_ref'],'driver_scroll_authorization')
+            key=(tuple(grant['page_anchor']),tuple(grant['container']))
+            require(key not in seen,'driver_scroll_duplicate');seen.add(key)
+        operations.append('scroll')
+    require(profile['allowed_operations'] == operations
             and profile['helper_packages'] == ['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test'],
             'driver_lifecycle_scope')
     def selector(value):
@@ -88,10 +103,13 @@ class ScopedLegacyDevice:
                              source_kind='flat-package-element-projection',process_exit_evidence='unavailable')
 
     def validate_rules(self, rules):
-        # Keep writes, scrolling, diagnostics and foreign scope outside this entry.
+        # Keep writes, diagnostics and foreign scope outside this entry.
         for rule in rules:
             for step in rule['steps']:
-                require(set(step) <= {'tap','expect','expect_absent','require','back','restart'}, 'driver_rule_scope')
+                require(set(step) <= {'tap','expect','expect_absent','require','back','restart','scroll'}, 'driver_rule_scope')
+                if 'scroll' in step:
+                    require(any(step['scroll'] in g['directions'] for g in self.profile.get('scroll_grants',[])),
+                            'driver_scroll_unverified')
                 if 'tap' in step:
                     fields = {'id':'resource-id','desc':'content-desc','text':'text'}
                     selector = step['tap']; key,value = next(iter(selector.items()))
@@ -163,8 +181,18 @@ class ScopedLegacyDevice:
     def input(self,*args):
         raise ValueError('driver_write_scope_unavailable')
 
-    def scroll(self,*args):
-        raise ValueError('driver_scroll_scope_unavailable')
+    def scroll(self,direction):
+        require(direction in ('up','down'),'driver_scroll_direction')
+        grants=self.profile.get('scroll_grants',[])
+        require('scroll' in self.profile['allowed_operations'] and grants,'driver_scroll_unverified')
+        self.observer.snapshot()
+        def matches(grant):
+            return all(sum(node.get(field)==value for _,node in self.observer.nodes)==1
+                       for field,value in (grant['page_anchor'],grant['container']))
+        candidates=[g for g in grants if direction in g['directions'] and matches(g)]
+        require(len(candidates)==1,'driver_scroll_ambiguous')
+        result=ScopedScroller(self.observer,candidates[0]).step(direction)
+        return result['can_scroll_more']
 
     def exit_events(self):
         raise ValueError('driver_process_evidence_unavailable')

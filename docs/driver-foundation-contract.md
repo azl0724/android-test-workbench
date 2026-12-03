@@ -46,5 +46,5 @@ owned_session 先验证 capabilities、预算和运行时路径结构，再验�
 
 接续已加入独立 CLI profile 绑定及目标包观察/导航层，正向入口以离线替身验证。
 尚缺：S1 journal/rebuild 合同集成、完整 run/retest 的候选隔离模拟器复验、
-写入/滚动等后续接入、截图、准确新 SHA CI 和原 Astra 审查。
+写入等后续接入、截图、准确新 SHA CI 和原 Astra 审查。可选容器滚动的准入与边界见接入文档。
 本候选不宣称完成 #7，更不替代完整产品验收。
