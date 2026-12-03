@@ -1,0 +1,114 @@
+"""Host-local cooperative device exclusion with durable crash quarantine.
+
+This is not a device authorization or a distributed lock. All workbench attempts
+on a host must share this directory and canonical ADB serial. Lock files are
+never unlinked, and an abandoned active state is never automatically cleared.
+"""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import stat
+
+
+class LeaseBlocked(ValueError):
+    pass
+
+
+class DeviceLease:
+    def __init__(self, serial, directory=None):
+        if not isinstance(serial, str) or not serial or len(serial) > 512:
+            raise ValueError("device_identity")
+        self.key = hashlib.sha256(serial.encode()).hexdigest()
+        self.directory = Path(directory) if directory is not None else (
+            Path.home() / ".local/state/android-test-workbench/device-leases")
+        self.fd = self.dirfd = None
+        self.acquired = False
+        self.finished = False
+
+    @staticmethod
+    def private(info, directory=False):
+        expected = stat.S_ISDIR if directory else stat.S_ISREG
+        if (not expected(info.st_mode) or info.st_uid != os.getuid() or
+                info.st_mode & 0o077 or not directory and info.st_nlink != 1):
+            raise LeaseBlocked("lease_storage_not_private")
+
+    def write_state(self, status):
+        name = self.key + ".state"
+        temporary = name + "." + secrets.token_hex(12)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=self.dirfd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write((json.dumps({"schema": "device-lease/1", "status": status}) + "\n").encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, name, src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
+            os.fsync(self.dirfd)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=self.dirfd)
+            except FileNotFoundError:
+                pass
+
+    def __enter__(self):
+        if self.fd is not None or self.acquired:
+            raise LeaseBlocked("lease_reentered")
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            self.dirfd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            self.private(os.fstat(self.dirfd), directory=True)
+            self.fd = os.open(self.key + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                              0o600, dir_fd=self.dirfd)
+            self.private(os.fstat(self.fd))
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LeaseBlocked("device_busy") from None
+            try:
+                statefd = os.open(self.key + ".state", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.dirfd)
+            except FileNotFoundError:
+                state = None
+            else:
+                with os.fdopen(statefd, "rb") as stream:
+                    self.private(os.fstat(stream.fileno()))
+                    try:
+                        state = json.loads(stream.read(4097))
+                    except (ValueError, UnicodeError):
+                        raise LeaseBlocked("lease_state_damaged") from None
+                if state != {"schema": "device-lease/1", "status": "clean"}:
+                    raise LeaseBlocked("device_quarantined")
+            # Durable intent precedes every device operation/session creation.
+            self.write_state("active")
+            self.acquired = True
+            self.finished = False
+            return self
+        except BaseException:
+            self.release()
+            raise
+
+    def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
+        if not self.acquired or self.finished:
+            raise LeaseBlocked("lease_not_active")
+        if cleanup_confirmed is not True or transport_quarantined is not False or server_stopped is not True:
+            raise LeaseBlocked("cleanup_unverified")
+        self.write_state("clean")
+        self.finished = True
+
+    def release(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+        if self.dirfd is not None:
+            os.close(self.dirfd)
+            self.dirfd = None
+        self.acquired = False
+
+    def __exit__(self, exc_type, *args):
+        try:
+            if exc_type is not None and self.finished:
+                self.write_state("active")
+        finally:
+            self.release()

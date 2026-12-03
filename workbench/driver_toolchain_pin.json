@@ -1,0 +1,10 @@
+{
+  "schema": "workbench-toolchain/1",
+  "sdk": {
+    "build-tools": "d644050355cc16a9826d258ba57eba111c02fb95f9d49c298ea35a81868538b2",
+    "cmdline-tools": "c33ab88d591001b1a21f3a29539ec63092621f6edf578548d821ff21358799c1",
+    "platform-tools": "553e678838c8d6dec1f032d195e6cb4cbcf048c29f46c54f19025dfc9ed3163f",
+    "platforms": "1f31d62eb99e5daf46d7ddcfdceb1299af1b0a257d6311a25c61a1c10eda3202"
+  },
+  "java": "367a1bca675dac6b084ff93739caa56678358461a372aac40efd0693795ef033"
+}

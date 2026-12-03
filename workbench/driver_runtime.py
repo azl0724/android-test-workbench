@@ -1,0 +1,221 @@
+"""Owned local Appium process with byte-pinned code, not device authorization.
+
+No arbitrary server URL or inherited Node/Appium configuration is admitted.
+Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import stat
+import subprocess
+import time
+from .lifecycle_evidence import record_start
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
+
+
+class RuntimeMismatch(ValueError):
+    pass
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def tree_digest(root, external_links=None):
+    """Hash every path/type/mode/content; symlinks may target only pinned trees.
+
+    Directory links are not traversed. Their normalized target is bound instead;
+    external_links names are independently hashed by verify_code below.
+    """
+    root = Path(root).resolve(strict=True)
+    external_links = external_links or {}
+    h = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        name = path.relative_to(root).as_posix()
+        mode = path.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            target = path.resolve(strict=True)
+            if target.is_relative_to(root):
+                value = "internal:" + target.relative_to(root).as_posix()
+            elif name in external_links and target == Path(external_links[name]).resolve(strict=True):
+                value = "external:" + name
+            else:
+                raise RuntimeMismatch("runtime_symlink_out_of_scope")
+            record = [name, "link", value]
+        elif stat.S_ISREG(mode):
+            record = [name, "file", mode & 0o111, digest(path)]
+        elif stat.S_ISDIR(mode):
+            record = [name, "directory"]
+        else:
+            raise RuntimeMismatch("runtime_special_file")
+        h.update((json.dumps(record, separators=(",", ":")) + "\n").encode())
+    return h.hexdigest()
+
+
+def code_identity(runtime, candidate, node):
+    runtime, candidate, node = (Path(p).resolve(strict=True) for p in (runtime, candidate, node))
+    modules = runtime / "node_modules"
+    upstream = modules / "appium-uiautomator2-driver"
+    packages = []
+    for path, name, version in [(modules / "appium", "appium", "3.9.0"),
+                                (upstream, "appium-uiautomator2-driver", "8.7.3"),
+                                (candidate, "appium-uiautomator2-driver", "8.7.3")]:
+        package = json.loads((path / "package.json").read_text())
+        if (package.get("name"), package.get("version")) != (name, version):
+            raise RuntimeMismatch("runtime_package_identity")
+        packages.append([name, version])
+    return dict(schema="workbench-runtime-code/1", packages=packages,
+                lock_sha256=digest(runtime / "package-lock.json"), node_sha256=digest(node),
+                modules_sha256=tree_digest(modules),
+                candidate_sha256=tree_digest(candidate, {"node_modules": upstream / "node_modules"}))
+
+
+def verify_code(runtime, candidate, node):
+    pins = json.loads(Path(__file__).with_name("driver_runtime_pin.json").read_text())
+    actual = code_identity(runtime, candidate, node)
+    if actual != pins:
+        raise RuntimeMismatch("runtime_code_drift")
+    return actual
+
+
+def toolchain_identity(sdk, java):
+    """Bind complete SDK/JDK contents, including executable modes and links.
+
+    SDK component roots may be install-manager links; their resolved contents
+    are hashed separately. Nested escapes remain forbidden by tree_digest.
+    OS-provided dynamic libraries and an existing ADB server are separate gates.
+    """
+    sdk, java = (Path(p).resolve(strict=True) for p in (sdk, java))
+    components = {"platform-tools", "build-tools", "cmdline-tools", "platforms"}
+    if {p.name for p in sdk.iterdir()} != components:
+        raise RuntimeMismatch("sdk_layout_drift")
+    if not (sdk / "platform-tools/adb").is_file() or not (java / "bin/java").is_file():
+        raise RuntimeMismatch("toolchain_entry_missing")
+    return dict(schema="workbench-toolchain/1",
+                sdk={name: tree_digest(sdk / name) for name in sorted(components)},
+                java=tree_digest(java))
+
+
+def verify_toolchain(sdk, java):
+    expected = json.loads(Path(__file__).with_name("driver_toolchain_pin.json").read_text())
+    actual = toolchain_identity(sdk, java)
+    if actual != expected:
+        raise RuntimeMismatch("toolchain_code_drift")
+    return actual
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise RuntimeMismatch("runtime_redirect")
+
+
+def listener_owned(pid, port):
+    # Identity comes from the kernel, not an HTTP status document. No device I/O.
+    result = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP:" + str(port),
+                             "-sTCP:LISTEN", "-Fp"], capture_output=True, text=True, timeout=2)
+    owners = {int(line[1:]) for line in result.stdout.splitlines() if line.startswith("p")}
+    return result.returncode == 0 and owners == {pid}
+
+
+class ManagedAppium:
+    """Fresh extension home and loopback server; never attaches to existing service."""
+    def __init__(self, runtime, candidate, node, directory, sdk, java, startup_seconds=30):
+        self.runtime, self.candidate, self.node = (Path(p).resolve(strict=True) for p in (runtime, candidate, node))
+        self.directory = Path(directory).resolve()
+        self.sdk, self.java = Path(sdk).resolve(strict=True), Path(java).resolve(strict=True)
+        if not 1 <= startup_seconds <= 120:
+            raise ValueError("startup deadline")
+        self.startup_seconds = startup_seconds
+        self.process = None
+        self.log = None
+        self.url = None
+
+    def __enter__(self):
+        # Verify before creating output, executing code or opening a socket.
+        self.identity = verify_code(self.runtime, self.candidate, self.node)
+        self.toolchain = verify_toolchain(self.sdk, self.java)
+        self.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+        home = self.directory / "appium-home"
+        home.mkdir(mode=0o700)
+        prefix = self.directory / "npm-global"
+        prefix.mkdir(mode=0o700)
+        (prefix / "lib").mkdir(mode=0o700)
+        (prefix / "lib/node_modules").mkdir(mode=0o700)
+        (prefix / "bin").mkdir(mode=0o700)
+        npm_configs = {}
+        for kind in ("user", "global"):
+            config = self.directory / ("npm-" + kind + ".conf")
+            fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            os.close(fd)
+            npm_configs[kind] = str(config.resolve())
+        self.environment = dict(PATH=os.pathsep.join([str(self.node.parent), str(self.sdk / "platform-tools"),
+                                                      str(self.java / "bin"), "/usr/bin", "/bin", "/usr/sbin"]),
+                                HOME=str(self.directory.resolve()), TMPDIR=str(self.directory.resolve()),
+                                APPIUM_HOME=str(home.resolve()), ANDROID_HOME=str(self.sdk),
+                                JAVA_HOME=str(self.java), LANG="en_US.UTF-8",
+                                NPM_CONFIG_PREFIX=str(prefix.resolve()),
+                                NPM_CONFIG_USERCONFIG=npm_configs["user"],
+                                NPM_CONFIG_GLOBALCONFIG=npm_configs["global"])
+        command = [str(self.node), str(self.runtime / "node_modules/appium/build/lib/main.js")]
+        self.log = (self.directory / "server-private.log").open("xb")
+        try:
+            subprocess.run([*command, "driver", "install", "--source=local", str(self.candidate)],
+                           env=self.environment, cwd=self.directory, stdout=self.log, stderr=subprocess.STDOUT,
+                           timeout=self.startup_seconds, check=True)
+            # Registration must not modify the pinned code/dependencies.
+            verify_code(self.runtime, self.candidate, self.node)
+            verify_toolchain(self.sdk, self.java)
+            with socket.socket() as reservation:
+                reservation.bind(("127.0.0.1", 0))
+                self.port = reservation.getsockname()[1]
+            self.base_path = "/workbench-" + secrets.token_hex(16)
+            self.process = subprocess.Popen([*command, "--address", "127.0.0.1", "--port", str(self.port),
+                "--base-path", self.base_path, "--use-drivers", "uiautomator2", "--log-no-colors"],
+                env=self.environment, cwd=self.directory, stdout=self.log, stderr=subprocess.STDOUT)
+            self.url = f"http://127.0.0.1:{self.port}{self.base_path}"
+            record_start(self.directory,self.process,self.url,self.identity)
+            deadline = time.monotonic() + self.startup_seconds
+            opener = build_opener(ProxyHandler({}), NoRedirect())
+            while time.monotonic() < deadline:
+                if self.process.poll() is not None:
+                    raise RuntimeMismatch("managed_server_exited")
+                if listener_owned(self.process.pid, self.port):
+                    try:
+                        with opener.open(Request(self.url + "/status"), timeout=1) as response:
+                            value = json.loads(response.read(65537))["value"]
+                        if value.get("ready") is True and value.get("build", {}).get("version") == "3.9.0":
+                            return self
+                    except (OSError, ValueError, KeyError):
+                        pass
+                time.sleep(0.05)
+            raise RuntimeMismatch("managed_server_startup_timeout")
+        except BaseException:
+            self.close()
+            raise
+
+    def verify_live(self):
+        if not self.process or self.process.poll() is not None or not listener_owned(self.process.pid, self.port):
+            raise RuntimeMismatch("managed_server_identity_lost")
+        verify_code(self.runtime, self.candidate, self.node)
+        verify_toolchain(self.sdk, self.java)
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=1)
+        if self.log and not self.log.closed:
+            self.log.close()
+
+    def __exit__(self, *args):
+        self.close()
