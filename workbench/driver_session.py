@@ -12,6 +12,7 @@ from .driver_runtime import ManagedAppium, verify_code, verify_toolchain
 from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
+from .helper_admission import verify_preinstalled_helpers
 
 CLEANUP_SECONDS = 5
 
@@ -88,7 +89,11 @@ def owned_session(profile, limits, root, journal):
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
     verify_toolchain(paths["sdk"], paths["java"])
+    verify_preinstalled_helpers(profile)
     error = None
+    cleanup_errors = []
+    def cleanup_failure(phase, exc):
+        cleanup_errors.append((phase, exc))
     state = {"clean": False}
     with DeviceLease(profile["serial"]) as lease:
         http = None
@@ -113,6 +118,8 @@ def owned_session(profile, limits, root, journal):
                             value["sessionId"], "session_identity_missing")
                     session = "/session/" + quote(value["sessionId"], safe="")
                     yield http, value["sessionId"], state
+                except BaseException as exc:
+                    error = exc
                 finally:
                     watchdog.shorten(CLEANUP_SECONDS)
                     try:
@@ -120,12 +127,17 @@ def owned_session(profile, limits, root, journal):
                             response = http.request("DELETE", session, category="cleanup", cleanup=True)
                             cleanup_confirmed = (isinstance(response, dict) and "value" in response and
                                                  response["value"] is None)
+                            require(cleanup_confirmed, 'driver_cleanup_unverified')
+                    except BaseException as exc:
+                        cleanup_failure('session_delete', exc)
                     finally:
-                        http.close()
+                        try: http.close()
+                        except BaseException as exc: cleanup_failure('transport_close', exc)
         except BaseException as exc:
             # Defer rethrow until after the lease context: successful bounded
             # cleanup must not become quarantine merely because a consumer failed.
-            error = exc
+            if error is None: error = exc
+            else: cleanup_failure('runtime_exit', exc)
         finally:
             if watchdog:
                 watchdog.close()
@@ -135,12 +147,22 @@ def owned_session(profile, limits, root, journal):
             # attempt with unconfirmed create/delete or an unknown dispatch.
             stopped = runtime.process is None or runtime.process.poll() is not None
             no_creation_sent = not create_attempted or http is not None and http.may_have_sent is False
-            clean = stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
+            clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
             state["clean"] = clean
-            record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
-                         cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,clean=clean)
-            if clean:
-                lease.finish(cleanup_confirmed=True, transport_quarantined=False, server_stopped=True)
-            journal.append("health", status="finished" if clean else "quarantined")
+            try:
+                record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
+                             cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,clean=clean)
+                journal.append("health", status="finished" if clean else "quarantined")
+                if clean:
+                    lease.finish(cleanup_confirmed=True, transport_quarantined=False, server_stopped=True)
+            except BaseException as exc:
+                state['clean'] = False
+                cleanup_failure('lifecycle_finalize', exc)
     if error is not None:
+        if cleanup_errors:
+            error.driver_cleanup_errors = [{'phase':phase,'type':type(exc).__name__} for phase,exc in cleanup_errors]
+        raise error
+    if cleanup_errors:
+        error=cleanup_errors[0][1]
+        error.driver_cleanup_errors = [{'phase':phase,'type':type(exc).__name__} for phase,exc in cleanup_errors]
         raise error

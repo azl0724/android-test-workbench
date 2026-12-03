@@ -77,7 +77,8 @@ with DeviceLease('synthetic-device', sys.argv[1]):
         profile=dict(serial='synthetic-device',package='com.example.fixture',activity='.Main',system_port=8297,
             runtime={k:self.tmp for k in ('runtime','candidate','node','sdk','java')})
         with self.lease() as held:
-            with patch('workbench.driver_session.verify_code'), patch('workbench.driver_session.verify_toolchain'), \
+            with patch('workbench.driver_session.verify_preinstalled_helpers'), \
+                    patch('workbench.driver_session.verify_code'), patch('workbench.driver_session.verify_toolchain'), \
                     patch('workbench.driver_session.DeviceLease',side_effect=lambda serial:self.lease(serial)), \
                     patch('workbench.driver_session.ManagedAppium') as work:
                 with self.assertRaisesRegex(LeaseBlocked, "device_busy"):

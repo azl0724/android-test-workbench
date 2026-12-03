@@ -61,7 +61,8 @@ class FoundationTests(unittest.TestCase):
         http = Mock(quarantined=False, may_have_sent=True)
         http.request.side_effect = responses
         journal = Mock(); state = None; error = None
-        with patch('workbench.driver_session.verify_code'), patch('workbench.driver_session.verify_toolchain'), \
+        with patch('workbench.driver_session.verify_preinstalled_helpers'), \
+             patch('workbench.driver_session.verify_code'), patch('workbench.driver_session.verify_toolchain'), \
              patch('workbench.driver_session.DeviceLease',return_value=lease), \
              patch('workbench.driver_session.ManagedAppium',return_value=runtime), \
              patch('workbench.driver_session.DeadlineHTTP',return_value=http), \
@@ -86,6 +87,19 @@ class FoundationTests(unittest.TestCase):
                 lease,http,journal,state,error,audit=self.lifecycle(responses)
                 lease.finish.assert_not_called(); http.close.assert_called_once()
                 journal.append.assert_any_call('health',status='quarantined')
+
+    def test_simultaneous_work_and_cleanup_failure_preserves_first(self):
+        for cleanup in (TimeoutError('cleanup timed out'),{'value':'bad'}):
+            first=ValueError('work failed')
+            lease,http,journal,state,error,audit=self.lifecycle([{'value':{'sessionId':'fixture'}},cleanup],first)
+            self.assertIs(error,first)
+            self.assertFalse(state['clean']);lease.finish.assert_not_called()
+            self.assertEqual(error.driver_cleanup_errors[0]['phase'],'session_delete')
+
+    def test_cleanup_failure_without_work_error_is_visible(self):
+        lease,http,journal,state,error,audit=self.lifecycle([{'value':{'sessionId':'fixture'}},{'value':'bad'}])
+        self.assertEqual(str(error),'driver_cleanup_unverified')
+        self.assertFalse(state['clean']);lease.finish.assert_not_called()
 
     def test_no_transitive_s1_imports(self):
         root=Path(__file__).resolve().parents[1]/'workbench'

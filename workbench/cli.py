@@ -193,6 +193,8 @@ def execute(args, device_factory=AndroidDevice):
                     result["validation"][field].extend(checked[field])
     except (Exception, KeyboardInterrupt) as error:
         result["errors"].append(str(error) or type(error).__name__)
+        if getattr(error,'driver_cleanup_errors',None):
+            result['cleanup_errors'] = error.driver_cleanup_errors
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)
