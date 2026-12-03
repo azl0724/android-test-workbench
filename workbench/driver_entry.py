@@ -137,6 +137,11 @@ class ScopedLegacyDevice:
     def __exit__(self,*exc):
         try:
             result = self.context.__exit__(*exc)
+            # contextmanager returns False (rather than raising) when the inner
+            # generator rethrows the identical work exception. Preserve that
+            # exception, including the cleanup details attached by owned_session.
+            if exc[1] is not None:
+                return False
             require(self.state['clean'],'driver_cleanup_unverified')
             return result
         finally:

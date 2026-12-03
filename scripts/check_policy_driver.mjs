@@ -55,6 +55,7 @@ const caps = {
   platformName: 'Android', 'appium:automationName': 'UiAutomator2',
   'appium:preservePlatformPolicy': true, 'appium:noReset': true, 'appium:autoLaunch': false,
   'appium:skipDeviceInitialization': true, 'appium:skipUnlock': true, 'appium:skipLogcatCapture': true,
+  'appium:skipServerInstallation': true,
   'appium:disableWindowAnimation': false, 'appium:disableSuppressAccessibilityService': true,
   'appium:autoGrantPermissions': false, 'appium:fullReset': false, 'appium:shouldTerminateApp': false,
   'appium:udid': 'SYNTHETIC', 'appium:appPackage': 'com.example.fixture', 'appium:appActivity': '.MainActivity',

@@ -56,6 +56,7 @@ const caps = {
  platformName:'Android', 'appium:automationName':'UiAutomator2', 'appium:preservePlatformPolicy':true,
  'appium:noReset':true, 'appium:autoLaunch':false, 'appium:skipDeviceInitialization':true,
  'appium:skipUnlock':true, 'appium:skipLogcatCapture':true, 'appium:disableWindowAnimation':false,
+ 'appium:skipServerInstallation':true,
  'appium:disableSuppressAccessibilityService':true,
  'appium:autoGrantPermissions':false, 'appium:fullReset':false, 'appium:shouldTerminateApp':false,
  'appium:udid':'FIXTURE', 'appium:appPackage':'com.example.fixture', 'appium:appActivity':'.MainActivity'
@@ -84,3 +85,22 @@ console.log('candidate capability contract passed');
         result = subprocess.run([shutil.which("node"), "--input-type=module", "-e", code],
                                 cwd=ROOT, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required')
+    def test_actual_python_caps_cross_candidate_js_boundary(self):
+        from workbench.ui_profile import policy_capabilities
+        caps=policy_capabilities('SYNTHETIC','fixture.app','.Main',8297)
+        code="""
+import assert from 'node:assert/strict';
+import {validatePolicyCaps} from './scripts/policy_caps.mjs';
+const caps=JSON.parse(process.argv[1]);
+assert.deepEqual(validatePolicyCaps({alwaysMatch:caps,firstMatch:[{}]}),caps);
+for (const value of [undefined,false,'true',1,null]) {
+ const other={...caps,'appium:skipServerInstallation':value};
+ if(value===undefined)delete other['appium:skipServerInstallation'];
+ assert.throws(()=>validatePolicyCaps({alwaysMatch:other}),/policy_profile/);
+}
+"""
+        result=subprocess.run([shutil.which('node'),'--input-type=module','-e',code,json.dumps(caps)],
+                              cwd=ROOT,capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr)

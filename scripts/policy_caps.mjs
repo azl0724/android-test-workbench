@@ -23,6 +23,7 @@ export function validatePolicyCaps(...envelopes) {
     platformName: 'Android', 'appium:automationName': 'UiAutomator2',
     'appium:preservePlatformPolicy': true, 'appium:noReset': true, 'appium:autoLaunch': false,
     'appium:skipDeviceInitialization': true, 'appium:skipUnlock': true, 'appium:skipLogcatCapture': true,
+    'appium:skipServerInstallation': true,
     'appium:disableWindowAnimation': false, 'appium:autoGrantPermissions': false,
     'appium:fullReset': false, 'appium:shouldTerminateApp': false,
   };

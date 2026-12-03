@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from workbench.helper_admission import PACKAGES, validate_helper_identities
+from workbench.helper_admission import PACKAGES, validate_helper_identities, validate_bound_observation
 from workbench.driver_session import owned_session
 
 
@@ -13,6 +13,23 @@ class HelperAdmissionTests(unittest.TestCase):
 
     def test_trusted_host_contract_matches_both_components(self):
         self.assertTrue(validate_helper_identities(self.expected,copy.deepcopy(self.expected),'synthetic-grant'))
+
+    def test_bound_observation_rejects_stale_cross_device_lease_and_attempt(self):
+        context=dict(device_key='synthetic-device-key',lease_key='lease-one',attempt_key='attempt-one',
+                     authorization_ref='synthetic-grant',now=20)
+        envelope=dict(device_key=context['device_key'],lease_key=context['lease_key'],
+                      attempt_key=context['attempt_key'],observed_at=10,expires_at=30,
+                      components=copy.deepcopy(self.expected))
+        self.assertTrue(validate_bound_observation(self.expected,envelope,**context))
+        for field in ('device_key','lease_key','attempt_key','observed_at','expires_at','components'):
+            damaged=copy.deepcopy(envelope)
+            damaged[field]=({'device_key':'other','lease_key':'other','attempt_key':'other',
+                             'observed_at':21,'expires_at':20,'components':{}})[field]
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                validate_bound_observation(self.expected,damaged,**context)
+        for now in (float('nan'),float('inf'),True,30,9):
+            with self.assertRaises(ValueError):
+                validate_bound_observation(self.expected,envelope,**dict(context,now=now))
 
     def test_missing_mismatched_unknown_and_fake_success_fail(self):
         for component in PACKAGES:

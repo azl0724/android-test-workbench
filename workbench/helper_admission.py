@@ -1,5 +1,6 @@
 """Host-only identity contract. No online verifier is admitted yet."""
 import re
+import math
 
 PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test')
 
@@ -31,3 +32,24 @@ def verify_preinstalled_helpers(profile):
     # is evidence of current installed version/signature/ownership. Until a trusted
     # read-only verifier is integrated, all production sessions stop here.
     raise ValueError('helper_live_verifier_unavailable: no session created')
+
+
+def validate_bound_observation(expected, observation, *, device_key, lease_key,
+                               attempt_key, authorization_ref, now):
+    """Pure trusted-provider boundary; not an authenticator for profile JSON.
+
+    Caller supplies current live lease/attempt context and a monotonic clock from
+    the same process as the provider. Production must never accept this envelope
+    from a task file. The production gate remains closed until that provider exists.
+    """
+    fields={'device_key','lease_key','attempt_key','observed_at','expires_at','components'}
+    if not isinstance(observation,dict) or set(observation)!=fields:
+        raise ValueError('helper_observation_shape')
+    for name,value in (('device_key',device_key),('lease_key',lease_key),('attempt_key',attempt_key)):
+        if not isinstance(value,str) or not value or observation[name]!=value:
+            raise ValueError('helper_observation_binding')
+    start,end=observation['observed_at'],observation['expires_at']
+    if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (start,end,now)) or
+            not start <= now < end or not 0 < end-start <= 30):
+        raise ValueError('helper_observation_expired')
+    return validate_helper_identities(expected,observation['components'],authorization_ref)
