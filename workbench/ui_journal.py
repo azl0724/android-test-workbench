@@ -61,6 +61,7 @@ def reduce_events(events, damaged=False):
     navigations = set()
     visits = set()
     child_obligations = {}
+    page_facts = {}  # Immutable facts by observation dispatch, not mutable page summaries.
     def edge_key(row):
         return (row.get("page"), row.get("viewport"), row.get("control"), row.get("item"), row.get("target"))
     def covered_inventory(row):
@@ -138,26 +139,45 @@ def reduce_events(events, damaged=False):
             terminal = dispatch.get("terminal", {})
             observation = terminal.get("observation", {})
             expected_metadata = metadata(observation)
-            if "anchors" in observation and (expected_metadata is None or
-                    any(data.get(k) != v for k,v in expected_metadata.items())):
+            path = terminal.get("receipt", {}).get("destination_path")
+            required = {"id", "min_depth", "viewport", "dispatch_id", "path", "inventory",
+                        "identity_version", "signature", "pending_viewports"}
+            # Validate the whole observation claim before changing any coverage,
+            # visit, viewport, or summary. Sparse legacy rows remain insufficient.
+            valid = (required <= data.keys() and
+                     matched_observation(report["dispatches"], data.get("dispatch_id"), page, data.get("viewport")) and
+                     isinstance(path, list) and bool(path) and all(isinstance(p, str) for p in path) and
+                     path == data.get("path") and path[-1] == page and len(path) == data.get("min_depth") and
+                     isinstance(data.get("inventory"), list) and observation.get("controls") == data["inventory"] and
+                     all(isinstance(data.get(k), str) and data[k] for k in ("identity_version", "signature")) and
+                     isinstance(data.get("pending_viewports"), list) and
+                     all(type(v) is int and v >= 0 for v in data["pending_viewports"]))
+            if "anchors" in observation:
+                valid = valid and expected_metadata is not None and all(
+                    data.get(k) == v for k,v in (expected_metadata or {}).items())
+            elif type(observation.get("views")) is int and type(observation.get("same_page_scroll")) is bool:
+                valid = valid and data.get("pending_viewports") == (
+                    list(range(observation["viewport"] + 1, observation["views"]))
+                    if observation["same_page_scroll"] else [])
+            prior = next((p for p in report["pages"] if p["id"] == page), None)
+            fact = {k:data[k] for k in required} if valid else None
+            old_fact = page_facts.get(data.get("dispatch_id"))
+            if old_fact is not None and fact != old_fact:
+                valid = False
+            if prior and prior.get("dispatch_id") == data.get("dispatch_id"):
+                # Click-created placeholders may be enriched only where absent.
+                # min_depth is a summary of multiple independent visits.
+                valid = valid and all(prior[k] == data.get(k) for k in required - {"min_depth"} if k in prior)
+            if not valid:
                 damaged = True
-                continue
-            if "inventory" in data:
-                path = terminal.get("receipt", {}).get("destination_path")
-                if (not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data.get("viewport")) or
-                        path != data.get("path") or not isinstance(path, list) or not path or path[-1] != page or
-                        len(path) != data.get("min_depth") or
-                        terminal.get("observation", {}).get("controls") != data["inventory"]):
-                    damaged = True
-                    continue
-                report["coverage"].extend(inventory_rows(page, data["viewport"], data["inventory"], path, data["min_depth"]))
-                unconfirmed_scroll(observation, path, data["min_depth"])
-                visits.add(tuple(path))
-            if "viewport" in data:
-                if not matched_observation(report["dispatches"], data.get("dispatch_id"), page, data["viewport"]):
-                    damaged = True
-                    continue  # Never let an unbound duplicate mutate inventory or coverage.
-                observed_viewports.add((page, data["viewport"]))
+                break  # A conflicting suffix never gets to discharge prefix work.
+            if old_fact is not None:
+                continue  # Exact duplicates are idempotent, including inventory.
+            page_facts[data["dispatch_id"]] = dict(fact)
+            report["coverage"].extend(inventory_rows(page, data["viewport"], data["inventory"], path, data["min_depth"]))
+            unconfirmed_scroll(observation, path, data["min_depth"])
+            visits.add(tuple(path))
+            observed_viewports.add((page, data["viewport"]))
             pending_viewports.update((page, v) for v in data.get("pending_viewports", []))
             pending_viewports.difference_update(observed_viewports)
             prior = next((p for p in report["pages"] if p["id"] == data["id"]), None)
@@ -169,7 +189,7 @@ def reduce_events(events, damaged=False):
                         if name in data:prior[name] = data[name]
                 prior["min_depth"] = min(prior["min_depth"], data["min_depth"])
             else:
-                report["pages"].append(data)
+                report["pages"].append(dict(data))
         elif kind == "coverage":
             row_type = coverage_type(data)
             legacy_ambiguous = ("record_type" not in data and data.get("control") == data.get("item") == "__viewport__"

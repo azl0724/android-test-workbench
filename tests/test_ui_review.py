@@ -129,7 +129,7 @@ class ReviewTests(unittest.TestCase):
     def test_damaged_suffix_preserves_valid_page_and_failure(self):
         j = Journal(self.folder)
         j.append("start", package="com.example.fixture")
-        j.append("page", id="A", min_depth=1)
+        helpers.verified_empty_page(j, "A")
         j.append("coverage", page="A", status="failed", reason="assertion")
         j.append("coverage", page=[], status="failed", reason="bad_type")
         j.append("finish", complete=True)
@@ -190,7 +190,7 @@ class ReviewTests(unittest.TestCase):
     def test_lagging_checkpoint_digest_positive(self):
         j = Journal(self.folder)
         j.append("start", package="com.example.fixture")
-        j.append("page", id="A", min_depth=1)
+        helpers.verified_empty_page(j, "A")
         cp = (self.folder / "checkpoint.json").read_bytes()
         j.append("finish", complete=True)
         j.close()

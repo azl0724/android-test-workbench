@@ -28,6 +28,20 @@ def graph(links):
         p: {"views": [{"controls": [edge(t) for t in targets]}]} for p, targets in links.items()})
 
 
+def verified_empty_page(journal, page="H"):
+    """A valid observation prefix for storage-only tests (no user action)."""
+    journal.append("intent", dispatch_id="home", operation="restart",
+                   category="observation", source=None, action={})
+    journal.append("terminal", dispatch_id="home", status="completed",
+                   observation=dict(allowed=True, page=page, viewport=0,
+                                    controls=[], views=1, same_page_scroll=True),
+                   receipt=dict(operation="restart", executed=True, source_page=page,
+                                source_viewport=0, source_path=[page], destination_path=[page]))
+    journal.append("page", id=page, min_depth=1, viewport=0, dispatch_id="home",
+                   path=[page], inventory=[], identity_version="legacy",
+                   signature="verified-storage-fixture", pending_viewports=[])
+
+
 class S1Tests(unittest.TestCase):
     def setUp(self):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -184,7 +198,7 @@ class S1Tests(unittest.TestCase):
     def test_checkpoint_stale_completion_and_residual_tail(self):
         j = Journal(self.folder)
         j.append("start", package="com.example.fixture")
-        j.append("page", id="H", min_depth=1)
+        verified_empty_page(j)
         j.append("intent", dispatch_id="one", semantic_step_id="tap", category="user_action")
         stale = (self.folder / "checkpoint.json").read_bytes()
         j.append("terminal", dispatch_id="one", status="completed")
@@ -193,7 +207,8 @@ class S1Tests(unittest.TestCase):
         (self.folder / "checkpoint.json").write_bytes(stale)
         a = rebuild(j.path)
         self.assertEqual(a, rebuild(j.path))
-        self.assertEqual((a["operations"], a["exit_code"]), (1, 0))
+        # One observation plus one action, including the replayed completion.
+        self.assertEqual((a["operations"], a["exit_code"]), (2, 0))
         with j.path.open("ab") as f:
             f.write(b'{"event_seq":')
         self.assertEqual(rebuild(j.path)["exit_code"], 2)
@@ -234,14 +249,15 @@ class S1Tests(unittest.TestCase):
     def test_duplicate_completion_counted_once(self):
         j = Journal(self.folder)
         j.append("start", package="com.example.fixture")
-        j.append("page", id="H", min_depth=1)
+        verified_empty_page(j)
         j.append("intent", dispatch_id="one", category="user_action")
         j.append("terminal", dispatch_id="one", status="completed")
         j.append("terminal", dispatch_id="one", status="completed")
         j.append("finish", complete=True)
         j.close()
         r = rebuild(j.path)
-        self.assertEqual((r["operations"], r["exit_code"]), (1, 0))
+        # The duplicate terminal adds no debit to the observation + action.
+        self.assertEqual((r["operations"], r["exit_code"]), (2, 0))
 
     def test_fourth_layer_unknown_pager_not_sent(self):
         fixture = graph({"H": ["A"], "A": ["B"], "B": ["C"], "C": ["D"], "D": []})

@@ -164,7 +164,7 @@ class StrictReviewTests(unittest.TestCase):
 
     def test_unknown_terminal_cannot_be_upgraded_by_late_journal_record(self):
         j = Journal(self.folder); j.append("start", package="com.example.fixture")
-        j.append("page", id="H", min_depth=1)
+        helpers.verified_empty_page(j)
         j.append("coverage", page="H", status="failed", reason="existing_failure")
         j.append("intent", dispatch_id="one", category="user_action", operation="tap")
         j.append("terminal", dispatch_id="one", status="execution_unknown")
