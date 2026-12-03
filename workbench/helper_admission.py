@@ -3,6 +3,8 @@ import re
 import math
 import copy
 import threading
+import hashlib
+import json
 
 PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test')
 
@@ -85,3 +87,30 @@ class HelperVerificationAttempt:
         if self._active()!=self._context:raise ValueError('helper_lease_changed')
         return validate_bound_observation(self._expected,observed,**self._context,
                    authorization_ref=self._authorization,now=self._clock())
+
+
+class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
+    """Coordinator boundary, still not connected to production admission."""
+    def __init__(self, expected, *, lease, attempt_key, authorization_ref, provider, clock, deadline, authority):
+        if not callable(authority):raise ValueError('helper_authority_required')
+        self._authority=authority
+        self._lease,self._deadline=lease,deadline
+        context=dict(device_key=lease.key,lease_key=lease.verification_key,attempt_key=attempt_key)
+        def active():
+            if not lease.acquired or lease.finished or lease.verification_key!=context['lease_key']:
+                return None
+            return dict(context)
+        super().__init__(expected,**context,authorization_ref=authorization_ref,
+                         provider=provider,active_context=active,clock=clock)
+        self._binding=hashlib.sha256(json.dumps(dict(context,expected=self._expected,
+            authorization_ref=authorization_ref),sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+    def consume(self):
+        with self._lease.verification_claim(self._context['attempt_key'],self._binding,self._deadline,self._clock):
+            def current_authority():
+                if self._authority()!=dict(authorization_ref=self._authorization,components=self._expected):
+                    raise ValueError('helper_authority_changed')
+            current_authority()
+            result=super().consume()
+            current_authority()
+            return result

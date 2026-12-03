@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import threading
+import math
+from contextlib import contextmanager
 
 
 class LeaseBlocked(ValueError):
@@ -27,6 +30,44 @@ class DeviceLease:
         self.fd = self.dirfd = None
         self.acquired = False
         self.finished = False
+        self._verification_lock = threading.RLock()
+        self.verification_key = None
+
+    @contextmanager
+    def verification_claim(self, attempt_key, binding_digest, deadline, clock):
+        """Durable at-most-once admission, not a proof of device authorization.
+
+        A reserved or incomplete record is never retried, including across object
+        reconstruction. No receipt is reused to authorize another session.
+        """
+        with self._verification_lock:
+            if not self.acquired or self.finished or self.verification_key is None:
+                raise LeaseBlocked('verification_lease_inactive')
+            if (not isinstance(attempt_key,str) or not 0 < len(attempt_key) <= 256 or
+                    not isinstance(binding_digest,str) or len(binding_digest)!=64 or
+                    any(c not in '0123456789abcdef' for c in binding_digest) or
+                    type(deadline) not in (int,float) or not math.isfinite(deadline)):
+                raise LeaseBlocked('verification_binding_invalid')
+            def fresh():
+                now=clock()
+                if type(now) not in (int,float) or not math.isfinite(now) or now>=deadline:
+                    raise LeaseBlocked('verification_deadline')
+            fresh()
+            suffix=hashlib.sha256(attempt_key.encode()).hexdigest()
+            name=self.key+'.verification.'+suffix
+            try:
+                fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=self.dirfd)
+            except FileExistsError:
+                raise LeaseBlocked('verification_already_reserved_or_unknown') from None
+            # Keep even a partial file after write/fsync failure: unknown != retryable.
+            with os.fdopen(fd,'wb') as stream:
+                stream.write(json.dumps(dict(schema='helper-admission-intent/1',
+                    device=self.key,lease=self.verification_key,attempt=suffix,
+                    binding=binding_digest,status='reserved')).encode())
+                stream.flush();os.fsync(stream.fileno())
+            os.fsync(self.dirfd)
+            fresh()
+            yield
 
     @staticmethod
     def private(info, directory=False):
@@ -84,12 +125,18 @@ class DeviceLease:
             self.write_state("active")
             self.acquired = True
             self.finished = False
+            self.verification_key = secrets.token_hex(32)
             return self
         except BaseException:
             self.release()
             raise
 
     def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
+        with self._verification_lock:
+            self._finish(cleanup_confirmed=cleanup_confirmed,transport_quarantined=transport_quarantined,
+                         server_stopped=server_stopped)
+
+    def _finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
         if not self.acquired or self.finished:
             raise LeaseBlocked("lease_not_active")
         if cleanup_confirmed is not True or transport_quarantined is not False or server_stopped is not True:
@@ -98,6 +145,10 @@ class DeviceLease:
         self.finished = True
 
     def release(self):
+        with self._verification_lock:
+            self._release()
+
+    def _release(self):
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
@@ -105,6 +156,7 @@ class DeviceLease:
             os.close(self.dirfd)
             self.dirfd = None
         self.acquired = False
+        self.verification_key = None
 
     def __exit__(self, exc_type, *args):
         try:
