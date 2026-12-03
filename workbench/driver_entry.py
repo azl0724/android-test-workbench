@@ -154,11 +154,33 @@ class ScopedLegacyDevice:
         return self.observer.request('GET','/appium/device/current_package')
 
     def source(self):
-        self.observer.snapshot()
+        self._assertion_snapshot=None
+        snapshot=self.observer.snapshot()
         root = ET.Element('hierarchy',source='flat-package-element-projection')
         for _, node in self.observer.nodes:
             ET.SubElement(root,'node',{k:str(v).lower() if isinstance(v,bool) else str(v) for k,v in node.items()})
-        return ET.tostring(root,encoding='unicode')
+        xml=ET.tostring(root,encoding='unicode')
+        self._assertion_snapshot=(snapshot,dict(self.observer.last_links),list(self.observer.nodes))
+        return xml
+
+    def assertion_receipt(self,operation,selector):
+        cached=getattr(self,'_assertion_snapshot',None)
+        self._assertion_snapshot=None
+        fields={'id':'resource-id','desc':'content-desc','text':'text'}
+        require(cached is not None and operation in {'require','expect','expect_absent'} and
+                isinstance(selector,dict) and len(selector)==1 and next(iter(selector)) in fields,
+                'assertion_observation_missing')
+        key,value=next(iter(selector.items()));field=fields[key]
+        snapshot,links,nodes=cached
+        count=sum(node.get(field)==value for _,node in nodes)
+        require(bool(value) and (count==0 if operation=='expect_absent' else count>0),
+                'assertion_observation_mismatch')
+        require(snapshot.get('allowed') is True and all(isinstance(v,str) and v for v in links.values())
+                and set(links)=={'before','inventory','after'},'assertion_links_missing')
+        return dict(schema='android-business-assertion/1',operation=operation,
+                    selector_sha256=fingerprint((field,value)),match_count=count,package=self.package,
+                    session=fingerprint(self.session.split('/')[2]),
+                    observation={k:snapshot[k] for k in ('allowed','page','viewport')},links=links)
 
     def tap(self, selector):
         fields = {'id':'resource-id','desc':'content-desc','text':'text'}
@@ -171,6 +193,13 @@ class ScopedLegacyDevice:
         edge = matches[0]
         self.adapter.request('tap',edge=edge['id'],item=edge['item'],category='user_action',
                              semantic_context=[snapshot['page'],snapshot['viewport']])
+        semantic=self.adapter.last_completed_dispatch
+        physical=self.adapter.last_completed_command
+        require(isinstance(semantic,str) and semantic and isinstance(physical,str) and physical,
+                'tap_action_receipt_missing')
+        return dict(schema='android-tap-action/1',package=self.package,
+                    session=fingerprint(self.session.split('/')[2]),selector_sha256=fingerprint((field,value)),
+                    semantic_dispatch_id=semantic,dispatch_id=physical)
 
     def back(self):
         self.adapter.request('back',category='recovery')

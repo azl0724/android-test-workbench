@@ -69,6 +69,8 @@ class EntryTests(unittest.TestCase):
                 try:yield http,'synthetic-session',{'clean':True}
                 finally:closed.append(True)
             observer=Mock();observer.request.return_value=self.package
+            observer.snapshot.return_value=dict(allowed=True,page='H',viewport=0)
+            observer.last_links=dict(before='http-1',inventory='http-2',after='http-3')
             observer.nodes=[('one',dict(package=self.package,**{'content-desc':'home','text':'','displayed':True}))]
             adapter=Mock();adapter.request.return_value={'anchors':['home']}
             with patch('workbench.driver_entry.owned_session',session), \
