@@ -91,7 +91,7 @@ class ScopedLegacyDevice:
         # Keep writes, scrolling, diagnostics and foreign scope outside this entry.
         for rule in rules:
             for step in rule['steps']:
-                require(set(step) <= {'tap','expect','expect_absent','require'}, 'driver_rule_scope')
+                require(set(step) <= {'tap','expect','expect_absent','require','back','restart'}, 'driver_rule_scope')
                 if 'tap' in step:
                     fields = {'id':'resource-id','desc':'content-desc','text':'text'}
                     selector = step['tap']; key,value = next(iter(selector.items()))

@@ -93,6 +93,7 @@ class EntryTests(unittest.TestCase):
 
     def test_rule_write_gate_precedes_session_and_capture_has_no_fallback(self):
         device=ScopedLegacyDevice(self.package,self.p,self.t,self.root/'ledger')
+        device.validate_rules([dict(steps=[{'back':True},{'restart':True},{'expect':{'desc':'home'}}])])
         with self.assertRaisesRegex(ValueError,'driver_rule_scope'):
             device.validate_rules([dict(steps=[{'input':{'selector':{'id':'field'},'value':'test'}}])])
         with self.assertRaisesRegex(ValueError,'screenshot_unavailable'):device.screenshot()
