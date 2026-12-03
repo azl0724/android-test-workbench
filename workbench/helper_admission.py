@@ -85,6 +85,9 @@ class HelperVerificationAttempt:
         if self._active()!=self._context:raise ValueError('helper_lease_not_active')
         observed=self._provider(dict(self._context))
         if self._active()!=self._context:raise ValueError('helper_lease_changed')
+        return self._validate_observation(observed)
+
+    def _validate_observation(self, observed):
         return validate_bound_observation(self._expected,observed,**self._context,
                    authorization_ref=self._authorization,now=self._clock())
 
@@ -107,10 +110,24 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
 
     def consume(self):
         with self._lease.verification_claim(self._context['attempt_key'],self._binding,self._deadline,self._clock):
-            def current_authority():
-                if self._authority()!=dict(authorization_ref=self._authorization,components=self._expected):
-                    raise ValueError('helper_authority_changed')
-            current_authority()
-            result=super().consume()
-            current_authority()
-            return result
+            self._current_authority()
+            self._fresh_time()
+            return super().consume()
+
+    def _current_authority(self):
+        if self._authority()!=dict(authorization_ref=self._authorization,components=self._expected):
+            raise ValueError('helper_authority_changed')
+
+    def _fresh_time(self):
+        now=self._clock()
+        if type(now) not in (int,float) or not math.isfinite(now) or now>=self._deadline:
+            raise ValueError('verification_deadline')
+        return now
+
+    def _validate_observation(self, observed):
+        # Authority reads may block. Both time contracts use the same sample
+        # taken after the final read, never the pre-read observation check.
+        self._current_authority()
+        now=self._fresh_time()
+        return validate_bound_observation(self._expected,observed,**self._context,
+                   authorization_ref=self._authorization,now=now)

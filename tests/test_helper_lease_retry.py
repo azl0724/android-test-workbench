@@ -31,6 +31,59 @@ class HelperLeaseRetryTests(unittest.TestCase):
         files=list(self.root.glob('*.verification.*'));self.assertEqual(len(files),1)
         self.assertIn(b'"status": "reserved"',files[0].read_bytes())
 
+    def deadline_scenario(self, first_return, final_return, deadline, expires, error, calls,
+                          provider_return=None):
+        """Authority I/O advances time, independently of provider observation TTL."""
+        reads=[]
+        def authority():
+            reads.append(len(reads)+1)
+            self.clock.return_value=first_return if len(reads)==1 else final_return
+            return dict(authorization_ref='grant',components=copy.deepcopy(self.expected))
+        def query(context):
+            if provider_return is not None:self.clock.return_value=provider_return
+            return dict(context,observed_at=9,expires_at=expires,
+                        components=copy.deepcopy(self.expected))
+        self.provider.side_effect=query
+        attempt=self.attempt(authority=authority,deadline=deadline)
+        if error:
+            with self.assertRaisesRegex(ValueError,error):attempt.consume()
+        else:
+            self.assertTrue(attempt.consume())
+        self.assertEqual(self.provider.call_count,calls)
+        self.assertEqual(len(reads),1 if calls==0 else 2)
+        reservation=list(self.root.glob('*.verification.*'))
+        self.assertEqual(len(reservation),1)
+        before=reservation[0].read_bytes()
+        self.assertIn(b'"status": "reserved"',before)
+        # Reset the test clock to isolate durable retry denial from time denial.
+        self.clock.return_value=10
+        with self.assertRaisesRegex(LeaseBlocked,'reserved'):attempt.consume()
+        with self.assertRaisesRegex(LeaseBlocked,'reserved'):
+            self.attempt(authority=authority,deadline=deadline).consume()
+        self.assertEqual(reservation[0].read_bytes(),before)
+        self.assertEqual(self.provider.call_count,calls)
+
+    def test_first_authority_crosses_attempt_deadline_zero_provider(self):
+        self.deadline_scenario(21,21,20,30,'verification_deadline',0)
+
+    def test_final_authority_crosses_attempt_deadline_one_provider(self):
+        self.deadline_scenario(10,21,20,30,'verification_deadline',1)
+
+    def test_provider_returns_after_attempt_deadline_one_provider(self):
+        self.deadline_scenario(10,21,20,30,'verification_deadline',1,provider_return=21)
+
+    def test_final_authority_crosses_observation_expiry(self):
+        self.deadline_scenario(10,16,40,15,'helper_observation_expired',1)
+
+    def test_final_authority_before_deadline_and_expiry_succeeds_once(self):
+        self.deadline_scenario(10,19,20,30,None,1)
+
+    def test_exact_attempt_deadline_is_closed(self):
+        self.deadline_scenario(10,20,20,30,'verification_deadline',1)
+
+    def test_exact_observation_expiry_is_closed(self):
+        self.deadline_scenario(10,15,40,15,'helper_observation_expired',1)
+
     def test_concurrent_objects_query_at_most_once(self):
         attempts=[self.attempt() for _ in range(8)]
         def call(a):
