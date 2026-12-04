@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 import stat
 import os
+import re
 from copy import deepcopy
 
 
@@ -28,11 +29,18 @@ def projected_rules(data, rule_definitions=()):
     for rule in rules:
         rid = rule.get('rule_id')
         receipt = classifications.get(rid)
+        declared = rule.get('assertion_kind')
+        bound_hash = hashes.get(rid)
         if (isinstance(receipt, dict) and receipt.get('source') == 'validated_rule_definition/1'
-                and isinstance(hashes.get(rid), str) and receipt.get('rule_hash') == hashes[rid]
-                and receipt.get('kind') in {'business', 'navigation_reachability'}):
+                and isinstance(bound_hash, str) and re.fullmatch(r'[0-9a-f]{64}', bound_hash)
+                and receipt.get('rule_hash') == bound_hash
+                and rule.get('rule_hash') == bound_hash
+                and declared in (None, receipt.get('kind'))
+                and all(a.get('assertion_kind', receipt.get('kind')) == receipt.get('kind')
+                        for a in rule.get('attempts', []))
+                and receipt.get('kind') in ('business', 'navigation_reachability')):
             rule['assertion_kind'] = receipt['kind']
-        elif rid in hashes or rule.get('assertion_kind') not in {'business', 'navigation_reachability'}:
+        elif rid in hashes or receipt is not None or rule.get('assertion_kind') not in ('business', 'navigation_reachability'):
             rule['assertion_kind'] = 'unknown'
         if rule['assertion_kind'] == 'unknown' and rule.get('status') in {'passed', 'failed'}:
             rule['reported_status'] = rule['status']

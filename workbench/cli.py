@@ -188,7 +188,15 @@ def execute(args, device_factory=AndroidDevice):
                 checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture, progress=retain)
                 retain(checked)
     except (Exception, KeyboardInterrupt) as error:
-        result["errors"].append(str(error) or type(error).__name__)
+        interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
+                          for a in r.get('attempts', []))
+        if interrupted:
+            result['errors'].append('KeyboardInterrupt')
+        if not interrupted or not isinstance(error, KeyboardInterrupt):
+            result["errors"].append(str(error) or type(error).__name__)
+    if (any(a.get('interrupted') for r in result['validation']['coverage'] for a in r.get('attempts', []))
+            and 'KeyboardInterrupt' not in result['errors']):
+        result['errors'].append('KeyboardInterrupt')
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)

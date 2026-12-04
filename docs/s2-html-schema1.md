@@ -216,3 +216,55 @@ No device, Appium session, real Windows or independent approval is claimed.
 Local verification: macOS arm64 Python 3.11.16 and 3.12.13, each 145 offline
 tests passed; each archive verification returned 0/0/1 with unchanged inputs.
 Tests use synthetic host devices and real CLI/report file publication only.
+
+## Unified evidence-boundary review matrix (parent 7a0ba84a)
+
+Exact reviewed parent: `7a0ba84af401015aea220f5f571f1a061b380cdd`, tree
+`5cbdc153abdea4d47b7a188eedc6964cc4d67dcb`; equivalent local source
+`b428dac9e7ba41bf811025dbba512e161f92596b`.
+
+This repair supersedes reliance on display names for navigation identity.
+The generated package/path/final-anchor ID and actual validated steps determine
+the type. Name and timeout are presentation/timing fields, not business assertions;
+the full original fingerprint still includes both, with no rewritten input.
+Changing the actual assertion under the same ID still changes classification.
+
+Coverage now carries its own exact rule hash and assertion kind. Default HTML
+reconstruction checks the 64-lowercase-hex SHA-256, configured hash, classification
+receipt and coverage binding. Explicit type conflicts in coverage or attempts,
+missing row bindings, invalid hashes and unrecognized sources become unknown;
+no source silently overwrites a contradictory declaration. Original attempts
+remain visible. Legacy explicit type declarations without producer hashes retain
+their existing declaration-only semantics. These hashes bind report records,
+not an external signature or proof of device authenticity.
+
+An assertion mismatch is a fact before evidence collection. KeyboardInterrupt
+during screenshot/evidence capture carries that failed record to the batch
+snapshot, with a missing-evidence/interruption note. An interrupt before any
+assertion observation remains unknown. Ordinary capture errors preserve failure
+without masquerading as a user interrupt. A later context cleanup error retains
+the interrupt and earlier issue separately; even a suppressed interrupt yields
+CLI exit 2. This does not add device lifecycle admission or crash durability.
+
+Issue `attempts` now counts actual records, not requested repeats. The separate
+`planned_attempts` appears on coverage and issues. Partial three-repeat retest
+with two records and one observed failure retains exit 2 and failure evidence;
+the unchanged compare entry accepts the internally consistent counts and reports
+reproduced but incomplete, rather than a counter contradiction.
+
+| Matrix | Required observation |
+| --- | --- |
+| Earlier three cases | default timeout invariant; CLI/default rebuild same type; prior failure survives next restart interruption |
+| Screenshot interrupt | one pass + one observed fail gives 1/2, one issue, interrupt, exit 2 |
+| Capture/cleanup neighbors | ordinary capture exception retains fail; capture interrupt plus cleanup error retains both |
+| Name × timeout | original/renamed × omitted/explicit 5: navigation 2, business empty |
+| Binding conflicts | empty/short/nonhex hashes; row hash absent/wrong; opposite explicit type: unknown, attempts retained |
+| Interrupted retest + compare | planned 3; actual 2; valid 1; failed 1; no count contradiction; exit 2 |
+| Existing positive contracts | handwritten real assertion, default rebuild, H01–H05, Windows-capability downgrade, legacy archives |
+
+All four new test groups fail on the reviewed parent (nine failing subcases).
+The first compare fixture initially lacked a required synthetic version; it was
+corrected without changing compare's validation. Verification is host-only;
+no device, Appium, real Windows, visual review or independent approval is claimed.
+macOS arm64 Python 3.11.16 and 3.12.13 each pass 149 offline tests; both archive
+runs retain 0/0/1 and unchanged input hashes. Earlier regression tests are retained.
