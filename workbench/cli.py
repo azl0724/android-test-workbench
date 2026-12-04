@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from .android import AndroidDevice
 from .explore import explore
-from .rules import load_rules, run_rules
+from .rules import load_rules, run_rules, rule_kind
 
 
 def now():
@@ -146,6 +146,10 @@ def execute(args, device_factory=AndroidDevice):
     result = dict(schema=1, started_at=now(), package=package, environment={}, mode=args.command,
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
+    result['validation']['execution_started'] = False
+    result['rule_classifications'] = {
+        r['id']: dict(rule_hash=fingerprint(r), kind=rule_kind(r, package), source='validated_rule_definition/1')
+        for r in rules}
     if old is not None:
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
@@ -165,6 +169,8 @@ def execute(args, device_factory=AndroidDevice):
                         generated.append(rule)
                         rules.append(rule)
                         result["rule_hashes"][rule["id"]] = fingerprint(rule)
+                        result['rule_classifications'][rule['id']] = dict(
+                            rule_hash=fingerprint(rule), kind=rule_kind(rule, package), source='validated_rule_definition/1')
                     else:
                         result["validation"]["coverage"].append({
                             "rule_id":"auto.library-persistence", "name":"收藏后重启仍可见",
@@ -174,9 +180,13 @@ def execute(args, device_factory=AndroidDevice):
                 from .explore import replay_fault
                 result["exploration"] = replay_fault(device, package, issue, repeats=args.repeats, evidence=capture)
             if rules and (issue is None or issue["kind"] == "business_assertion"):
-                checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture)
-                for field in ("coverage", "issues"):
-                    result["validation"][field].extend(checked[field])
+                result['validation']['execution_started'] = True
+                prior = {field: list(result['validation'][field]) for field in ('coverage', 'issues')}
+                def retain(checked):
+                    for field in ('coverage', 'issues'):
+                        result['validation'][field] = prior[field] + list(checked[field])
+                checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture, progress=retain)
+                retain(checked)
     except (Exception, KeyboardInterrupt) as error:
         result["errors"].append(str(error) or type(error).__name__)
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]

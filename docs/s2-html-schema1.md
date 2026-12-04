@@ -165,3 +165,54 @@ The added byte-comparison test initially omitted the same synthetic evidence
 from its legacy output directory, changing Markdown's existing-file links.
 After copying that evidence into the comparison fixture, both full suites were
 rerun; no legacy report behavior was changed to satisfy the test.
+
+## Persistent classification and interrupted validation repair
+
+Reviewed remote parent: `eaa3edab1946f8cc14efe8885172da454bb6262a`,
+tree `94944f4b03ace1fdae947e77cafbf4ef102fb591`; local equivalent
+`a6ccc10148f44cf37f58ee08184ac32522392f90`. This section supersedes the
+previous HTML-only ephemeral classification and missing-coverage assumptions.
+
+Schema remains 1, with two additive producer fields. `rule_classifications`
+maps each configured rule ID to `rule_hash`, `kind` and
+`source=validated_rule_definition/1`. The hash is the full, unchanged existing
+rule fingerprint, including an explicitly supplied timeout. Classification
+uses the validated definition's navigation path/anchor identity and exact
+generated name independently of timeout spelling: omitted/default 5 produces
+the same navigation kind, but different full hashes. A genuine handwritten
+assertion retaining a nav-prefixed ID stays business. This is deterministic
+semantic classification, not authenticated authorship or screenshot proof.
+No raw rule input values are added to reports by this extension.
+
+Both initial HTML and default `write_report(folder, data, html_report=True)`
+read the same persisted, hash-bound classification. New rendering does not
+depend on freshly discovered suggestions or the ephemeral `rule_definitions`
+argument (retained for API compatibility). Absent or conflicting classification
+is explicitly unknown: original verdict and attempts remain visible, but a
+passed/failed attempt of unknown type is not a business denominator member.
+Legacy explicit `assertion_kind` declarations without producer hashes retain
+their declared meaning. Synthetic business vectors now explicitly declare that
+type rather than relying on the old missing-type-means-business assumption;
+the H01–H05 expected counts and positive cases are unchanged.
+
+`validation.execution_started=false` proves no rule execution was entered.
+Only that explicit fact permits configured-minus-covered rows to be `not_run`.
+Missing or true execution_started with missing coverage is
+`execution_extent_unknown`, not proof of no execution. The rule runner supplies
+completed per-rule coverage and issues to the CLI before starting the next rule.
+KeyboardInterrupt inside an attempt retains earlier completed attempts and
+issues, adds an unknown interrupted-attempt outcome, publishes the snapshot and
+propagates the interrupt. The CLI preserves exit 2 and the original interruption.
+This is in-process graceful interruption retention, not crash/fsync durability.
+
+Three formal-entry counterexamples fail on the reviewed parent: explicit default
+timeout misclassification, default report reconstruction without current
+suggestions, and first failed rule followed by interruption in the next restart.
+Healthy controls cover unchanged/modified navigation identity, successful manual
+business retest, intact input, old unclassified results, and all rules completing.
+Windows missing-capability downgrade and legacy archive semantics remain covered.
+No device, Appium session, real Windows or independent approval is claimed.
+
+Local verification: macOS arm64 Python 3.11.16 and 3.12.13, each 145 offline
+tests passed; each archive verification returned 0/0/1 with unchanged inputs.
+Tests use synthetic host devices and real CLI/report file publication only.

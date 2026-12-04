@@ -29,7 +29,7 @@ class BusinessHTMLTests(unittest.TestCase):
 
     def test_denominator_excludes_blocked_and_unexecuted(self):
         data=report();data['validation']['coverage']=[
-            dict(rule_id=s,status=s,attempts=[dict(status=s)])
+            dict(rule_id=s,status=s,assertion_kind='business',attempts=[dict(status=s)])
             for s in ('passed','failed','blocked')]
         data['validation']['coverage'].append(dict(rule_id='pending',status='not_run',attempts=[]))
         html=render(data)

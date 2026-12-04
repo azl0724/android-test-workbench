@@ -57,7 +57,8 @@ class HTMLReviewTests(unittest.TestCase):
             self.assertIn("无可判定用例", render(data))
             bad = copy.deepcopy(data)
             bad["rule_hashes"][rules[0]["id"]] = "mismatched-definition"
-            self.assertIn("1/1 (100.0%)", render(bad))
+            self.assertIn("无可判定用例", render(bad))
+            self.assertIn("classification_unverified", render(bad))
             # Retest has no new exploration suggestions; exact configured definition still binds.
             replay = copy.deepcopy(data)
             replay["exploration"] = {}
@@ -73,7 +74,7 @@ class HTMLReviewTests(unittest.TestCase):
             self.assertIn("导航尝试 0", html)
 
     def test_configured_difference_does_not_duplicate_coverage_or_change_input(self):
-        data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"coverage": [
+        data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"execution_started": False, "coverage": [
             {"rule_id": "done", "status": "passed", "attempts": [{"status": "passed"}]}]}}
         before = copy.deepcopy(data)
         rows = projected_rules(data)

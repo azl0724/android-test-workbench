@@ -29,7 +29,7 @@ def adapted(vector):
                            "model": source.get("device", "unknown")}
     for case in source.get("cases", []):
         row = copy.deepcopy(case)
-        row.update(rule_id=case["id"], name=case["id"], status=case["verdict"],
+        row.update(rule_id=case["id"], name=case["id"], status=case["verdict"], assertion_kind='business',
                    attempts=[{"status": case["verdict"]} for _ in range(case.get("attempts", 0))])
         data["validation"]["coverage"].append(row)
     data["exploration"]["coverage"] = [

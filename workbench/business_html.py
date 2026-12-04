@@ -7,7 +7,6 @@ from urllib.parse import quote
 import stat
 import os
 from copy import deepcopy
-from hashlib import sha256
 
 
 def evidence_open_supported():
@@ -16,37 +15,29 @@ def evidence_open_supported():
 
 
 def projected_rules(data, rule_definitions=()):
-    """HTML-only view: bind exact generated definitions, never a nav- prefix."""
+    """Project persisted classification; never infer business from missing provenance."""
     rules = deepcopy(data.get("validation", {}).get("coverage", []))
     hashes = data.get("rule_hashes", {})
-    definitions = [*data.get("exploration", {}).get("suggested_rules", []), *rule_definitions]
-    navigation = set()
-    for rule in definitions:
-        steps = rule.get("steps", [])
-        if (set(rule) != {"id", "name", "steps"} or len(steps) < 2
-                or set(steps[-1]) != {"expect"}):
-            continue
-        if any(not isinstance(step, dict) or len(step) != 1
-               or next(iter(step)) not in {"tap", "back", "scroll"} for step in steps[:-1]):
-            continue
-        anchor = steps[-1]["expect"]
-        if not isinstance(anchor, dict) or len(anchor) != 1:
-            continue
-        rid = "nav-" + sha256(json.dumps([data.get("package"), steps[:-1], anchor],
-                                       sort_keys=True).encode()).hexdigest()[:12]
-        digest = sha256(json.dumps(rule, sort_keys=True, ensure_ascii=False,
-                                   separators=(",", ":")).encode()).hexdigest()
-        if (rule["id"] == rid and rule["name"] == "导航检查 · " + str(next(iter(anchor.values())))
-                and hashes.get(rid) == digest):
-            navigation.add(rid)
+    classifications = data.get('rule_classifications', {})
     covered = {r.get("rule_id") for r in rules}
     for rid in hashes:
         if rid not in covered:
-            rules.append(dict(rule_id=rid, status="not_run", attempts=[],
-                              reason="configured_rule_without_coverage"))
+            not_started = data.get('validation', {}).get('execution_started') is False
+            rules.append(dict(rule_id=rid, status="not_run" if not_started else "unknown", attempts=[],
+                              reason="configured_rule_without_coverage" if not_started else "execution_extent_unknown"))
     for rule in rules:
-        if rule.get("rule_id") in navigation:
-            rule["assertion_kind"] = "navigation_reachability"
+        rid = rule.get('rule_id')
+        receipt = classifications.get(rid)
+        if (isinstance(receipt, dict) and receipt.get('source') == 'validated_rule_definition/1'
+                and isinstance(hashes.get(rid), str) and receipt.get('rule_hash') == hashes[rid]
+                and receipt.get('kind') in {'business', 'navigation_reachability'}):
+            rule['assertion_kind'] = receipt['kind']
+        elif rid in hashes or rule.get('assertion_kind') not in {'business', 'navigation_reachability'}:
+            rule['assertion_kind'] = 'unknown'
+        if rule['assertion_kind'] == 'unknown' and rule.get('status') in {'passed', 'failed'}:
+            rule['reported_status'] = rule['status']
+            rule['status'] = 'unknown'
+            rule['reason'] = 'classification_unverified'
     return rules
 
 
@@ -166,7 +157,7 @@ def render(data, *, run_root=None, rule_definitions=()):
     unexecuted_attempts = 0
     for rule in rules:
         if rule.get('assertion_kind') != 'navigation_reachability':
-            planned = rule.get('planned_attempts', 1 if not rule.get('attempts') else 0)
+            planned = rule.get('planned_attempts', 1 if rule.get('status') == 'not_run' else 0)
             pending = rule.get('unexecuted_attempts', 0)
             if type(planned) is not int or type(pending) is not int or min(planned, pending) < 0:
                 raise ValueError('invalid planned attempt count')
@@ -185,7 +176,8 @@ def render(data, *, run_root=None, rule_definitions=()):
                         position=entry.get("step"), kind=group, receipt=entry.get("receipt")))
             for position, step in enumerate(attempt.get("steps", []), 1):
                 steps.append(dict(rule=rule.get("rule_id"), attempt=number, position=position, step=step))
-    business = [a for a in attempts if a['assertion_kind'] != 'navigation_reachability']
+    business = [a for a in attempts if a['assertion_kind'] == 'business']
+    unclassified = [a for a in attempts if a['assertion_kind'] == 'unknown']
     navigation = [a for a in attempts if a['assertion_kind'] == 'navigation_reachability']
     cases = case_results(rules)
     totals = Counter(a["status"] for a in cases)
@@ -202,6 +194,8 @@ def render(data, *, run_root=None, rule_definitions=()):
         table("自动导航回放（仅路径可达，不计入业务通过率）",
               [("rule","规则"),("attempt","执行序号"),("status","状态"),
                ("position","最终步骤"),("actual","实际结果")], navigation),
+        table("类型待定尝试（不计入业务分母）", [("rule","规则"),("attempt","执行序号"),
+              ("status","原状态"),("actual","实际结果")], unclassified),
         table("自动导航规划缺项",
               [("rule_id","规则"),("status","状态"),("actual","缺项")],
               [r for r in rules if r.get('assertion_kind') == 'navigation_reachability' and not r.get('attempts')]),
