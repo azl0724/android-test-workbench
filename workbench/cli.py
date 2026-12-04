@@ -50,6 +50,7 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--html-report", action="store_true", help="附加本地静态 HTML 报告（不自动脱敏）")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
         cmd.add_argument("--repeats", type=bounds(1, 20), default=1, help="业务规则或问题的复测次数")
@@ -181,7 +182,7 @@ def execute(args, device_factory=AndroidDevice):
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)
-    write_report(root, result)
+    write_report(root, result, html_report=getattr(args, "html_report", False))
     suggestions = result["exploration"].get("suggested_rules", [])
     if suggestions:
         (root / "suggested-rules.json").write_text(

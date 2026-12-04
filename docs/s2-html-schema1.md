@@ -1,0 +1,115 @@
+# S2: independent schema-1 static HTML slice
+
+Base: `0eadc6b9e08bda2056dcfafe6d5f64bb0895fd0b`.
+Renderer extracted from `bbc36093b0adf41b3157f500c39ee07ac97d817a`;
+its stacked parent and DRIVER/S1 implementations are not dependencies.
+
+## Contract and entry
+
+Opt in with `python -m workbench run --package PACKAGE --html-report`, or
+add `--html-report` to the existing retest invocation. These commands retain
+their existing device behavior; this slice does not grant device access.
+The host API is `write_report(folder, data, html_report=True)`.
+By default the original three files, schema 1, run/retest options and exit
+semantics remain unchanged; compare is untouched. Run defaults remain 12/3/40.
+Rendering happens before publication and participates in existing rollback.
+
+HTML is a standard-library-only projection of a trusted schema-1 report, not a
+new event validator or proof of execution. Passed / (passed + failed) counts
+unique business cases with explicit final decisions only. Navigation reachability is separate; discovered pages,
+operated controls and receipts are not additional business cases. Blocked,
+unknown and not-run statuses never enter the denominator. Empty denominators
+say “无可判定用例”. Planned/unexecuted overlapping counts are not added twice.
+Original statuses and evidence notes are preserved, not inferred from exit 0.
+
+Dynamic text is escaped, with a CSP disabling scripts and external resources.
+Escaping is NOT redaction: environment, input, errors and receipts can contain
+private values. This is a local report, not automatically a public artifact.
+Screenshots are not loaded, embedded or verified, including external references.
+Their content is not verified. Referenced, existing regular PNG files under the
+current run's evidence directory now receive download links after the checks
+below. Missing or unsafe references are explicitly listed. Existing Markdown
+evidence links retain their original behavior.
+
+## Verification scope
+
+Synthetic host tests cover mixed/empty denominators, discovery vs operation vs
+assertion, navigation exclusion, blocked/unknown/not-run, immutable inputs,
+HTML escaping and resource tags, opt-in byte compatibility, write/render error
+rollback and the formal run entry with a host-only failing device factory.
+Existing offline tests and the three immutable archive comparisons are retained.
+No test needs a device, Appium, credentials, network or a model call.
+
+This slice does not implement S1 v2, driver admission, screenshot validation,
+automatic redaction, replay generation, permissions/dialog handling, cross-app
+navigation or new business assertions. Historical simulator CRUD/replay results
+remain bound to their original sources, not this candidate. Browser visual
+review, physical-device acceptance and independent review remain outstanding.
+
+## Actual host verification
+
+On macOS arm64, Python 3.11.16 and 3.12.13 each ran
+`python -m unittest discover -s tests -v`: 126 tests passed (113 baseline,
+13 added). Each also ran `scripts/verify_comparisons.py --output OUTPUT`:
+fixed-shelf / fixed-help / crash-repeat exits 0/0/1; archive hashes unchanged.
+The initial new entry test incorrectly compared the (exit, path) return tuple
+with an integer; corrected the test to inspect exit and reran both full suites.
+No device, simulator, Appium session or browser visual check was run.
+
+## H01–H05 revision contract
+
+Supersedes the initial attempt-count denominator and no-links policy above.
+Fixed synthetic vectors: commit
+`7bc255146c30504998ac5755e5262d15a68f9ddb`, original blob
+`3993f530af4f4a0780930c1b66e0b124835b397d`.
+Only its H01–H05 objects are copied into the test fixture. The test-only adapter
+maps explicit synthetic verdicts to schema-1 aggregate statuses; it is not a
+production adapter, execution receipt or proposed production schema.
+
+The real schema-1 producer in `workbench/rules.py:run_rules` emits the uniform
+attempt status, or `mixed` for heterogeneous attempts. HTML now counts each
+`rule_id` once using that explicit aggregate status. Passed/failed require
+nonempty, consistent attempt statuses. Missing final status, mixed attempts,
+contradictory final status, absent identity or conflicting duplicate identities
+remain unknown. Exact duplicate rows are idempotent; original attempt details
+are retained. No majority vote, last-attempt selection or implicit pass is used.
+Blocked, not_run and unknown are separate case counts; navigation stays separate.
+Unknown/mixed does not erase recorded failed attempts or issues.
+
+Production gaps: schema 1 has no general terminal decision that supersedes a
+mixed result, no universal auto/manual provenance, evidence-domain marker,
+completeness marker or failure-attribution field. Missing metadata stays unknown
+or absent; HTML does not manufacture it. If a future producer needs a final
+decision overriding mixed attempts, the minimal extension is an explicit
+case-ID-bound decision with its evidence references and aggregation policy,
+plus validated source/domain metadata; that extension is not implemented here.
+Synthetic source/page/control/path/attribution fields remain visible in the
+original case record without asserting they came from production.
+
+Evidence references come only from this report's top-level, case, attempt and
+issue records, never a directory scan or an artifact_manifest claim. The caller
+supplies the run root; write_report supplies its current output directory.
+Only evidence-relative PNG paths with regular, singly-linked files and PNG
+signatures are linked. Absolute/external paths, traversal, ambiguous URL syntax,
+missing files, symbolic links at every child component, hard links and non-PNG
+files stay missing_or_unsafe_evidence. Directory-descriptor no-follow opens
+avoid check-then-open symlink races; nonblocking reads avoid FIFO waits.
+Names are URL-encoded and HTML-escaped. Images are not embedded; links download.
+This checks file existence/type at rendering, not screenshot authenticity,
+ownership or immutable content. Keep the report and evidence directory sealed
+after rendering: later filesystem replacement is outside static HTML's control.
+No link is emitted without an explicit run root. Escaping is not redaction.
+
+H01 reproduction on parent cd83abf: 1/2/3 auto-read attempts yield respectively
+2/3, 3/4 and 4/5; revised output is 2/3 (66.7%) in all three cases. H04 parent
+emits no links; revised output links only the actual local evidence/ok.png.
+H02/H03 retain a zero denominator; H05 compares original JSON/Markdown bytes
+with HTML disabled/enabled. The default CLI, JSON and Markdown producers and
+compare semantics are untouched.
+
+Revision verification: macOS arm64, Python 3.11.16 and 3.12.13 each passed
+136 tests (126 prior tests adapted to the corrected counting contract, plus
+10 vector/edge/producer tests). Both archive runs returned 0/0/1 and unchanged
+input hashes. H04 additionally exercised the formal write_report HTML path.
+No device, browser visual review, production final-decision extension or
+independent review was executed in this revision.
