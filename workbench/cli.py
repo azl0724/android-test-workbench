@@ -182,7 +182,7 @@ def execute(args, device_factory=AndroidDevice):
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)
-    write_report(root, result, html_report=getattr(args, "html_report", False))
+    write_report(root, result, html_report=getattr(args, "html_report", False), rule_definitions=rules)
     suggestions = result["exploration"].get("suggested_rules", [])
     if suggestions:
         (root / "suggested-rules.json").write_text(

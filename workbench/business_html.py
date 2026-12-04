@@ -6,10 +6,54 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 import stat
 import os
+from copy import deepcopy
+from hashlib import sha256
+
+
+def evidence_open_supported():
+    return (all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK"))
+            and os.open in getattr(os, "supports_dir_fd", ()))
+
+
+def projected_rules(data, rule_definitions=()):
+    """HTML-only view: bind exact generated definitions, never a nav- prefix."""
+    rules = deepcopy(data.get("validation", {}).get("coverage", []))
+    hashes = data.get("rule_hashes", {})
+    definitions = [*data.get("exploration", {}).get("suggested_rules", []), *rule_definitions]
+    navigation = set()
+    for rule in definitions:
+        steps = rule.get("steps", [])
+        if (set(rule) != {"id", "name", "steps"} or len(steps) < 2
+                or set(steps[-1]) != {"expect"}):
+            continue
+        if any(not isinstance(step, dict) or len(step) != 1
+               or next(iter(step)) not in {"tap", "back", "scroll"} for step in steps[:-1]):
+            continue
+        anchor = steps[-1]["expect"]
+        if not isinstance(anchor, dict) or len(anchor) != 1:
+            continue
+        rid = "nav-" + sha256(json.dumps([data.get("package"), steps[:-1], anchor],
+                                       sort_keys=True).encode()).hexdigest()[:12]
+        digest = sha256(json.dumps(rule, sort_keys=True, ensure_ascii=False,
+                                   separators=(",", ":")).encode()).hexdigest()
+        if (rule["id"] == rid and rule["name"] == "导航检查 · " + str(next(iter(anchor.values())))
+                and hashes.get(rid) == digest):
+            navigation.add(rid)
+    covered = {r.get("rule_id") for r in rules}
+    for rid in hashes:
+        if rid not in covered:
+            rules.append(dict(rule_id=rid, status="not_run", attempts=[],
+                              reason="configured_rule_without_coverage"))
+    for rule in rules:
+        if rule.get("rule_id") in navigation:
+            rule["assertion_kind"] = "navigation_reachability"
+    return rules
 
 
 def local_png(root, parts):
     """Read through no-follow directory descriptors, not a check-then-open path."""
+    if not evidence_open_supported():
+        return False
     descriptors = []
     try:
         descriptors.append(os.open(Path(root).resolve(strict=True),
@@ -23,7 +67,7 @@ def local_png(root, parts):
         info = os.fstat(fd)
         return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
                 and os.read(fd, 8) == b"\x89PNG\r\n\x1a\n")
-    except (OSError, ValueError):
+    except (OSError, ValueError, NotImplementedError):
         return False
     finally:
         for fd in reversed(descriptors):
@@ -45,7 +89,7 @@ def case_results(rules):
         if not conflict and rule.get("assertion_kind") == "navigation_reachability":
             continue
         status = rule.get("status")
-        reason = ""
+        reason = rule.get("reason", "")
         if conflict or not isinstance(key, str):
             status, reason = "unknown", "conflicting_or_missing_case_identity"
         elif status not in {"passed", "failed", "blocked", "not_run", "unknown"}:
@@ -83,7 +127,9 @@ def evidence_table(data, rules, run_root):
                     and not any(c in ref for c in "\\:%?#")
                     and not any(ord(c) < 32 or ord(c) == 127 for c in ref)
                     and PurePosixPath(ref).suffix.lower() == ".png"):
-                if local_png(run_root, parts):
+                if not evidence_open_supported():
+                    reason = "platform_safe_evidence_open_unavailable"
+                elif local_png(run_root, parts):
                     href = quote(ref, safe="/")
         if href is not None:
             value = f'<a href="{escape(href, quote=True)}" download>本轮 PNG 文件</a>'
@@ -111,10 +157,10 @@ def table(title, columns, rows):
 
 
 
-def render(data, *, run_root=None):
+def render(data, *, run_root=None, rule_definitions=()):
     if data.get("schema") != 1:
         raise ValueError("unsupported business report schema")
-    rules = data.get("validation", {}).get("coverage", [])
+    rules = projected_rules(data, rule_definitions)
     attempts, steps, receipts = [], [], []
     unexecuted = 0
     unexecuted_attempts = 0
@@ -179,7 +225,7 @@ main{max-width:1200px;margin:auto}header,section{background:white;padding:20px;m
 </style><main><header><h1>Android 业务测试报告</h1>''' + (
         f"<p>包：{cell(data.get('package'))} · 模式：{cell(data.get('mode'))}</p>"
         f"<p>业务通过率（按唯一用例最终判定）：{rate}；用例 {len(cases)}，通过 {passed}，失败 {failed}，受阻 {totals['blocked']}，"
-        f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}。</p>"
+        f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}；导航尝试 {len(navigation)}。</p>"
         "<p>通过率 = 通过 /（通过 + 失败）。导航可达、点击成功及 CLI 退出码不替代业务断言。"
         "步骤记录可能包含框架恢复，不据此推断 5→8 用户操作变化。</p>"
         f"<p>环境：{cell(data.get('environment',{}))}</p>"

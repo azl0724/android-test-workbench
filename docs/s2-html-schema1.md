@@ -113,3 +113,55 @@ Revision verification: macOS arm64, Python 3.11.16 and 3.12.13 each passed
 input hashes. H04 additionally exercised the formal write_report HTML path.
 No device, browser visual review, production final-decision extension or
 independent review was executed in this revision.
+
+## PR #14 limited review repair
+
+Reviewed remote parent: `b32fcbadb9127187d5e0be847d7fcbe64e3c90d2`,
+tree `f615f1f6ded53a7667283eb171a4f16c517e16fc` (equivalent local source
+`368cd537f9eb9bab8a0e2430da49d8e96ac013ad`). Only this HTML slice changes.
+
+Navigation projection now binds a complete generated rule definition to the
+configured `rule_hashes` fingerprint, the generator's package/path/anchor ID,
+exact generated name, navigation-only path and final page-anchor assertion.
+A `nav-` prefix alone proves nothing; modified rules, including a handwritten
+business assertion retaining a generated ID, remain business cases. Definitions
+come from current exploration suggestions or the CLI's actual loaded rules,
+passed only to HTML rendering (also available to retest). This recognizes the
+deterministic generator contract, not authorship or an authenticated origin.
+Without a matching definition/hash there is no inferred navigation provenance.
+Generic historical schema-1 data still has no universal provenance field.
+No JSON, rule format, issue classification or compare semantics are changed.
+
+Configured IDs absent from coverage receive HTML-only `not_run` rows with
+`configured_rule_without_coverage`; the original run error is displayed separately.
+They are not business passes or failures. Covered IDs are not duplicated and
+the input report remains unchanged. Missing metadata is not reconstructed as
+an executed attempt or an invented final decision.
+
+On hosts lacking directory-descriptor/no-follow support, valid-looking local
+image references show `platform_safe_evidence_open_unavailable`, with no link
+and no fallback path open. JSON/Markdown publication and original exit codes
+remain intact. The file/path/PNG checks still apply on supporting hosts.
+The compatibility test removes `O_DIRECTORY` through a host replacement;
+it is not an actual Windows execution or a screenshot-content verification.
+
+Regression evidence: the three new formal-entry scenarios failed on the reviewed
+implementation (two assertions and one `AttributeError: O_DIRECTORY`). The
+navigation scenario uses real `explore` suggestions and `run_rules` with a
+synthetic host device, not a fabricated coverage row. The repaired run reports
+two successful navigation attempts, zero business denominator; its modified
+handwritten assertion reports one business case. The startup failure preserves
+exit 2 and lists the configured unexecuted rule. The missing-flag case preserves
+exit 1 and all four report files, with original three files byte-identical to
+HTML-disabled publication. Exact-definition mismatch, immutable inputs,
+configured-minus-covered and no-new-suggestions replay are also checked.
+
+macOS arm64 Python 3.11.16 and 3.12.13 each pass all 140 offline tests (including
+H01–H05) using `python -m unittest discover -s tests -v`. Both run
+`python scripts/verify_comparisons.py --output OUTPUT`: 0/0/1 and unchanged
+archive input hashes. No Windows host, device, Appium session, visual inspection
+or independent approval is claimed. This is a review candidate, not S2 acceptance.
+The added byte-comparison test initially omitted the same synthetic evidence
+from its legacy output directory, changing Markdown's existing-file links.
+After copying that evidence into the comparison fixture, both full suites were
+rerun; no legacy report behavior was changed to satisfy the test.

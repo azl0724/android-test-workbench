@@ -1,0 +1,124 @@
+"""Host-only formal-entry regressions for PR #14; no Android connection."""
+import json
+import os
+import copy
+import shutil
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_explore import Device, tree, PKG
+from test_functional_cli import NoDevice
+from workbench.cli import execute, parser
+from workbench.business_html import render, projected_rules
+from workbench.report import write_report
+
+
+class HostDevice(Device):
+    metadata = {"source": "synthetic-host"}
+
+    def __init__(self, package, serial=None):
+        super().__init__({"home": tree("Home", ("Help", {})),
+                          "help": tree("Book details")}, {("home", "Help"): "help"})
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def back(self):
+        self.page = "home"
+
+    def screenshot(self):
+        return b"\x89PNG\r\n\x1a\nsynthetic"
+
+
+class HTMLReviewTests(unittest.TestCase):
+    def run_cli(self, root, *options, factory=HostDevice):
+        args = parser().parse_args(["run", "--package", PKG, "--output", str(root),
+                                   "--html-report", *options])
+        code, folder = execute(args, device_factory=factory)
+        return code, folder, json.loads((folder / "report.json").read_text()), (folder / "report.html").read_text()
+
+    def test_generated_navigation_replay_and_handwritten_nav_assertion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, first, _, _ = self.run_cli(root)
+            rules = json.loads((first / "suggested-rules.json").read_text())["rules"]
+            self.assertEqual(len(rules), 1)
+            code, _, data, html = self.run_cli(root, "--rules", str(first / "suggested-rules.json"), "--repeats", "2")
+            self.assertEqual(code, 0)
+            self.assertEqual([a["status"] for a in data["validation"]["coverage"][0]["attempts"]], ["passed"] * 2)
+            self.assertIn("无可判定用例", html)
+            self.assertIn("导航尝试 2", html)
+            before = copy.deepcopy(data)
+            self.assertIn("无可判定用例", render(data))
+            bad = copy.deepcopy(data)
+            bad["rule_hashes"][rules[0]["id"]] = "mismatched-definition"
+            self.assertIn("1/1 (100.0%)", render(bad))
+            # Retest has no new exploration suggestions; exact configured definition still binds.
+            replay = copy.deepcopy(data)
+            replay["exploration"] = {}
+            self.assertIn("无可判定用例", render(replay, rule_definitions=rules))
+            self.assertEqual(data, before)
+            # Same generated ID, but modified actual assertion: not navigation provenance.
+            rules[0]["steps"][-1] = {"expect_absent": {"text": "Missing"}}
+            custom = root / "manual.json"
+            custom.write_text(json.dumps({"rules": rules}))
+            code, _, _, html = self.run_cli(root, "--rules", str(custom), "--repeats", "2")
+            self.assertEqual(code, 0)
+            self.assertIn("1/1 (100.0%)", html)
+            self.assertIn("导航尝试 0", html)
+
+    def test_configured_difference_does_not_duplicate_coverage_or_change_input(self):
+        data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"coverage": [
+            {"rule_id": "done", "status": "passed", "attempts": [{"status": "passed"}]}]}}
+        before = copy.deepcopy(data)
+        rows = projected_rules(data)
+        self.assertEqual([r["rule_id"] for r in rows], ["done", "missing"])
+        self.assertEqual(rows[1]["status"], "not_run")
+        self.assertEqual(data, before)
+
+    def test_no_directory_flag_keeps_formal_report_and_exit(self):
+        class MissingDirectoryFlag:
+            def __getattr__(self, name):
+                if name == "O_DIRECTORY":
+                    raise AttributeError(name)
+                return getattr(os, name)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # A real failed rule causes Evidence to create and reference a PNG.
+            rules = root / "rules.json"
+            rules.write_text(json.dumps({"rules": [{"id": "assertion", "name": "assertion", "timeout": 0,
+                                                    "steps": [{"expect": {"text": "Missing"}}]}]}))
+            with patch("workbench.business_html.os", MissingDirectoryFlag()):
+                code, folder, data, html = self.run_cli(root, "--rules", str(rules))
+            self.assertEqual(code, 1)
+            self.assertEqual(data["exit_code"], 1)
+            self.assertEqual({p.name for p in folder.iterdir()} - {"evidence", "suggested-rules.json"},
+                             {"report.json", "report.html", "coverage.md", "issues.md"})
+            self.assertIn("platform_safe_evidence_open_unavailable", html)
+            self.assertNotIn('<a href=', html)
+            legacy = root / "legacy"
+            legacy.mkdir()
+            shutil.copytree(folder / "evidence", legacy / "evidence")
+            write_report(legacy, data)
+            for name in ("report.json", "coverage.md", "issues.md"):
+                self.assertEqual((legacy / name).read_bytes(), (folder / name).read_bytes())
+
+    def test_startup_failure_lists_configured_unexecuted_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            rules = root / "rules.json"
+            rules.write_text(json.dumps({"rules": [{"id": "configured-only", "name": "Configured", "steps": [
+                {"expect": {"text": "Home"}}]}]}))
+            code, _, data, html = self.run_cli(root, "--rules", str(rules), factory=NoDevice)
+            self.assertEqual(code, 2)
+            self.assertEqual(data["validation"]["coverage"], [])
+            self.assertIn("configured-only", data["rule_hashes"])
+            self.assertIn("configured-only", html)
+            self.assertIn("未执行用例 1", html)
+            self.assertIn("configured_rule_without_coverage", html)
+            self.assertIn("无可判定用例", html)
