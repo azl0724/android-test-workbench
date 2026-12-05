@@ -1,0 +1,206 @@
+"""Single-request loopback HTTP transport with an explicit final send boundary.
+
+This primitive grants no device/session permission. Its caller must own and
+admit the server, scope, command and lifecycle. No retry, proxy or redirect.
+"""
+import hashlib
+import http.client
+import json
+import socket
+import threading
+import time
+from urllib.parse import urlsplit
+
+from .driver_errors import Halt
+from .ui_http_evidence import command_evidence, response_evidence
+
+
+class DeadlineHTTP:
+    def __init__(self, url, journal, seconds, operations):
+        target = urlsplit(url)
+        if (target.scheme != "http" or target.hostname != "127.0.0.1" or not target.port or
+                target.username or target.password or target.query or target.fragment or
+                any(ord(c) <= 32 for c in target.path)):
+            raise ValueError("owned loopback endpoint required")
+        if not 0 < seconds <= 86400 or type(operations) is not int or not 1 <= operations <= 10000:
+            raise ValueError("transport budget")
+        self.host, self.port, self.prefix = target.hostname, target.port, target.path.rstrip("/")
+        self.journal, self.limit, self.used = journal, operations, 0
+        self.deadline = time.monotonic() + seconds
+        self.lock = threading.Lock()
+        self.serial = threading.Lock()
+        self.socket = None
+        self.active = None
+        self.decisions = {}
+        # Monotone conservative evidence: set BEFORE attempting a socket send.
+        # False proves no request bytes could have left this transport, even if
+        # intent persistence/queueing failed or the deadline expired first.
+        self.may_have_sent = False
+        self.revoked = self.quarantined = False
+        self.cleanup_deadline = None
+        self.closed = False
+        self.timer = self.arm(self.deadline, False)
+        self.cleanup_timer = None
+
+    def arm(self, deadline, cleanup):
+        timer = threading.Timer(max(0, deadline - time.monotonic()), self.expire, args=(cleanup,))
+        timer.daemon = True
+        timer.start()
+        return timer
+
+    def expire(self, cleanup=False):
+        with self.lock:
+            if not cleanup:
+                self.revoked = True
+            elif self.cleanup_deadline is not None and time.monotonic() >= self.cleanup_deadline:
+                self.quarantined = True
+            connection = None
+            if self.active and self.active[1] == cleanup:
+                key = self.active[0]
+                if self.decisions.get(key) == "pending":
+                    self.decisions[key] = "execution_unknown"
+                    self.quarantined = True
+                connection = self.socket
+        # No journal I/O and no waiting for a writer; interrupt a hung read.
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def begin_cleanup(self):
+        # Repeated calls never extend the original cleanup window.
+        if self.cleanup_deadline is None:
+            self.expire()
+            self.cleanup_deadline = time.monotonic() + 5
+            self.cleanup_timer = self.arm(self.cleanup_deadline, True)
+
+    def check_business(self):
+        if self.revoked or time.monotonic() >= self.deadline:
+            raise Halt("time_limit")
+        if self.quarantined:
+            raise Halt("device_quarantined")
+
+    def request(self, method, route, body=None, *, category="observation", cleanup=False):
+        if self.closed:
+            raise Halt("transport_closed")
+        if method not in {"GET", "POST", "DELETE"} or not route.startswith("/") or \
+                any(ord(c) <= 32 or ord(c) >= 127 for c in route) or "#" in route:
+            raise ValueError("invalid HTTP command")
+        if cleanup and (method != "DELETE" or not route.startswith("/session/") or route.count("/") != 2):
+            raise ValueError("cleanup permits session deletion only")
+        if category not in {"user_action", "observation", "framework_revisit", "recovery", "cleanup"}:
+            raise ValueError("invalid category")
+        if cleanup != (category == "cleanup"):
+            raise ValueError("cleanup category mismatch")
+        payload = b"" if body is None else json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
+        path = self.prefix + route
+        wire = (f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+                "Connection: close\r\n\r\n").encode() + payload
+        if len(wire) > 65536:
+            raise ValueError("request too large")
+        # One socket/decision at a time. Waiting here does not pre-authorize send.
+        with self.serial:
+            if self.closed:
+                raise Halt("transport_closed")
+            if cleanup:
+                self.begin_cleanup()
+            else:
+                self.check_business()
+                if self.used >= self.limit:
+                    raise Halt("operation_limit")
+            end = self.cleanup_deadline if cleanup else self.deadline
+            self.used += 1
+            key = "http-" + str(self.used)
+            command = command_evidence(method, route, body)
+            self.journal.append("intent", dispatch_id=key, operation="http", category=category,
+                                command=command,
+                                reserved=1, deadline=end,
+                                semantic_step_id=hashlib.sha256(wire).hexdigest(),
+                                action={"method": method, "route_sha256": hashlib.sha256(route.encode()).hexdigest()})
+            connection = None
+            response = None
+            status = "execution_unknown"
+            response_code = None
+            result = None
+            failure = "execution_unknown"
+            sent = False
+            interrupted = False
+            try:
+                if time.monotonic() >= end:
+                    status, failure = "not_sent_deadline", "time_limit"
+                else:
+                    connection = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    connection.settimeout(max(0.001, end - time.monotonic()))
+                    with self.lock:
+                        self.socket, self.active = connection, (key, cleanup)
+                        self.decisions[key] = "preparing"
+                    connection.connect((self.host, self.port))
+                    connection.setblocking(False)
+                    with self.lock:
+                        # Last controllable boundary: all disk/queue/connect work
+                        # finished; this one send is nonblocking, with no retry.
+                        if time.monotonic() >= end or not cleanup and self.revoked:
+                            status, failure = "not_sent_deadline", "time_limit"
+                            self.decisions[key] = status
+                        else:
+                            self.may_have_sent = True
+                            count = connection.send(wire)
+                            sent = count > 0
+                            self.decisions[key] = "pending"
+                    if status != "not_sent_deadline":
+                        if count != len(wire):
+                            raise Halt("partial_http_send")
+                        connection.settimeout(max(0.001, end - time.monotonic()))
+                        response = http.client.HTTPResponse(connection)
+                        response.begin()
+                        response_code = response.status
+                        raw = response.read(8 * 1024 * 1024 + 1)
+                        if len(raw) > 8 * 1024 * 1024:
+                            raise Halt("response_too_large")
+                        result = json.loads(raw)
+                        with self.lock:
+                            if self.decisions[key] == "pending" and time.monotonic() < end:
+                                self.decisions[key] = "completed"
+                            else:
+                                self.decisions[key] = "execution_unknown"
+                            status = self.decisions[key]
+                        if status == "completed":
+                            failure = None if 200 <= response_code < 300 else "webdriver_http_error"
+            except KeyboardInterrupt:
+                # Preserve the already sealed decision, including a timely
+                # completion, before propagating cancellation to the rule layer.
+                interrupted = True
+            except (OSError, ValueError, http.client.HTTPException, Halt):
+                # Connection/send uncertainty never becomes a successful action.
+                failure = "execution_unknown"
+            finally:
+                with self.lock:
+                    self.active, self.socket = None, None
+                    self.decisions[key] = status
+                    if status == "execution_unknown" or cleanup and failure:
+                        self.quarantined = True
+                if connection is not None:
+                    connection.close()
+                if response is not None:
+                    response.close()
+            # A decision made in time is immutable even if persistence is slow.
+            self.journal.append("terminal", dispatch_id=key, status=status,
+                                transport_sent=sent, http_status=response_code,
+                                evidence=response_evidence(command, result) if status == "completed" else {},
+                                observation={"allowed": False})
+            if interrupted:
+                raise KeyboardInterrupt()
+            if failure:
+                raise Halt(failure)
+            self.last_completed_dispatch = key
+            return result
+
+    def close(self):
+        self.closed = True
+        self.expire()
+        self.expire(True)
+        self.timer.cancel()
+        if self.cleanup_timer:
+            self.cleanup_timer.cancel()

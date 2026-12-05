@@ -1,0 +1,177 @@
+"""Internal owned lifecycle; caller validates task/profile and supplies durable journal.
+
+Not a public CLI admission path. See docs/driver-foundation-contract.md.
+"""
+from contextlib import contextmanager
+from pathlib import Path
+import threading
+import time
+from urllib.parse import quote
+from .device_lease import DeviceLease
+from .driver_runtime import ManagedAppium, verify_code, verify_toolchain
+from .ui_http import DeadlineHTTP
+from .ui_profile import policy_capabilities
+from .lifecycle_evidence import record_final
+from .helper_admission import verify_preinstalled_helpers
+
+CLEANUP_SECONDS = 5
+
+
+class ProcessDeadline:
+    """Stop only our owned server even when the caller is blocked in storage.
+
+    This does not unblock a Python writer or prove Android-side cleanup. The
+    lease stays quarantined until the normal lifecycle records that uncertainty.
+    """
+    def __init__(self, process, seconds):
+        self.process=process; self.lock=threading.Lock(); self.expired=False
+        self.closed=False; self.generation=0; self.deadline=float('inf'); self.timer=None
+        self.shorten(seconds)
+
+    def shorten(self, seconds):
+        with self.lock:
+            deadline=time.monotonic()+seconds
+            if self.closed or deadline >= self.deadline:return
+            self.deadline=deadline;self.generation+=1
+            if self.timer:self.timer.cancel()
+            self.timer=threading.Timer(max(0,deadline-time.monotonic()),self.stop,args=(self.generation,))
+            self.timer.daemon=True;self.timer.start()
+
+    def stop(self, generation):
+        with self.lock:
+            if self.closed or generation!=self.generation:return
+            if self.process is not None and self.process.poll() is None:
+                self.expired=True
+                try:self.process.kill()
+                except ProcessLookupError:pass
+
+    def close(self):
+        with self.lock:
+            self.closed=True
+            if self.timer:self.timer.cancel()
+
+
+def require(value, reason):
+    if not value:
+        raise ValueError(reason)
+
+
+def session_inputs(profile, limits):
+    """Validate/copy caller inputs before code checks, lease, or server startup.
+
+    Structural admission is not task authorization; the caller still owns that
+    separate gate. Never let mutable caller dictionaries change admitted caps.
+    """
+    require(isinstance(profile, dict) and isinstance(limits, dict), "session_input_type")
+    seconds, actions = limits.get("max_seconds"), limits.get("max_actions")
+    require(type(seconds) in {int, float} and 0 < seconds <= 86400
+            and type(actions) is int and 1 <= actions <= 10000, "session_budget")
+    runtime = profile.get("runtime")
+    require(isinstance(runtime, dict) and set(runtime) == {"runtime", "candidate", "node", "sdk", "java"},
+            "session_runtime_fields")
+    require(all(isinstance(v, str) and v and "\x00" not in v and Path(v).is_absolute()
+                for v in runtime.values()), "session_runtime_path")
+    caps = policy_capabilities(profile.get("serial"), profile.get("package"),
+                               profile.get("activity"), profile.get("system_port"))
+    snapshot = dict(profile, runtime=dict(runtime))
+    return snapshot, dict(max_seconds=seconds, max_actions=actions), caps
+
+
+@contextmanager
+def owned_session(profile, limits, root, journal):
+    """Shared owned lifecycle, independent of DFS versus legacy report consumers.
+
+    Callers first validate their explicit profile. A failed business assertion
+    does not taint confirmed cleanup; unknown transport/lifecycle results do.
+    """
+    profile, limits, capabilities = session_inputs(profile, limits)
+    paths = {k: Path(v) for k, v in profile["runtime"].items()}
+    # Local code checks precede any resource occupation or device activity.
+    verify_code(paths["runtime"], paths["candidate"], paths["node"])
+    verify_toolchain(paths["sdk"], paths["java"])
+    verify_preinstalled_helpers(profile)
+    error = None
+    cleanup_errors = []
+    def cleanup_failure(phase, exc, reason=None):
+        cleanup_errors.append((phase, exc, reason))
+    state = {"clean": False}
+    with DeviceLease(profile["serial"]) as lease:
+        http = None
+        session = None
+        create_attempted = False
+        cleanup_confirmed = False
+        watchdog = None
+        runtime = ManagedAppium(**paths, directory=root / "runtime-private")
+        try:
+            with runtime:
+                runtime.verify_live()
+                server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
+                http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
+                watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
+                try:
+                    create_attempted = True
+                    response = http.request("POST", "/session", {"capabilities": {"alwaysMatch":
+                        capabilities,
+                        "firstMatch": [{}]}}, category="recovery")
+                    value = response.get("value") if isinstance(response, dict) else None
+                    require(isinstance(value, dict) and isinstance(value.get("sessionId"), str) and
+                            value["sessionId"], "session_identity_missing")
+                    session = "/session/" + quote(value["sessionId"], safe="")
+                    yield http, value["sessionId"], state
+                except BaseException as exc:
+                    error = exc
+                finally:
+                    watchdog.shorten(CLEANUP_SECONDS)
+                    try:
+                        if session:
+                            response = http.request("DELETE", session, category="cleanup", cleanup=True)
+                            cleanup_confirmed = (isinstance(response, dict) and "value" in response and
+                                                 response["value"] is None)
+                            require(cleanup_confirmed, 'driver_cleanup_unverified')
+                    except BaseException as exc:
+                        cleanup_failure('session_delete', exc)
+                    finally:
+                        try: http.close()
+                        except BaseException as exc: cleanup_failure('transport_close', exc)
+        except BaseException as exc:
+            # Defer rethrow until after the lease context: successful bounded
+            # cleanup must not become quarantine merely because a consumer failed.
+            if error is None: error = exc
+            else: cleanup_failure('runtime_exit', exc)
+        finally:
+            if watchdog:
+                watchdog.close()
+                if watchdog.expired and http is not None:
+                    http.quarantined=True
+                    cleanup_failure('server_shutdown', ValueError('driver_server_shutdown_deadline'),
+                                    'driver_server_shutdown_deadline')
+            # The owned server has exited before this decision. Never reuse an
+            # attempt with unconfirmed create/delete or an unknown dispatch.
+            stopped = runtime.process is None or runtime.process.poll() is not None
+            no_creation_sent = not create_attempted or http is not None and http.may_have_sent is False
+            clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
+            state["clean"] = clean
+            try:
+                record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
+                             cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,clean=clean)
+                journal.append("health", status="finished" if clean else "quarantined")
+                if clean:
+                    lease.finish(cleanup_confirmed=True, transport_quarantined=False, server_stopped=True)
+            except BaseException as exc:
+                state['clean'] = False
+                cleanup_failure('lifecycle_finalize', exc)
+    details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
+               for phase,exc,reason in cleanup_errors]
+    cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,
+                          watchdog_expired=bool(watchdog and watchdog.expired),
+                          quarantined=not state['clean'],clean=state['clean'])
+    if error is not None:
+        error.driver_cleanup_status = cleanup_status
+        if cleanup_errors:
+            error.driver_cleanup_errors = details
+        raise error
+    if cleanup_errors:
+        error=cleanup_errors[0][1]
+        error.driver_cleanup_errors = details
+        error.driver_cleanup_status = cleanup_status
+        raise error

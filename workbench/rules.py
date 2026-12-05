@@ -112,6 +112,16 @@ def _target_description(selector):
     return f"{ATTR[key]}={value!r}"
 
 
+def _assertion_receipt(device, op, selector):
+    hook=getattr(device,'assertion_receipt',None)
+    if not callable(hook):
+        return None  # Compatibility: no provenance is invented for legacy devices.
+    receipt=hook(op,selector)
+    if not isinstance(receipt,dict):
+        raise Blocked('assertion_observation_receipt_missing')
+    return receipt
+
+
 def _wait(device, package, op, selector, timeout):
     kind, value = next(iter(selector.items()))
     attr = ATTR[kind]
@@ -125,11 +135,11 @@ def _wait(device, package, op, selector, timeout):
             matched = any(n.get(attr) == value for n in nodes)
             if op == "expect_absent":
                 if not matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时目标仍然可见"
             else:
                 if matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时未发现指定的可见节点"
             outcome = Blocked if op == "require" else Mismatch
         except Blocked as error:
@@ -167,15 +177,34 @@ def _attempt(device, package, rule, number, evidence):
             record.update(step=pos, operation=op)
             record["steps"].append(_describe_step(step))
             if op in ASSERTIONS | {"require"}:
-                _wait(device, package, op, value, rule.get("timeout", 5))
+                receipt=_wait(device, package, op, value, rule.get("timeout", 5))
+                if isinstance(receipt,dict):
+                    record.setdefault('assertions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "input":
                 has_input = True
                 data = os.environ[value["env"]] if "env" in value else value["value"]
                 device.input(value["selector"], data)
             elif op == "tap":
-                device.tap(value)
+                receipt=device.tap(value)
+                if isinstance(receipt,dict):
+                    record.setdefault('actions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "scroll":
                 device.scroll(value)
+                reader = getattr(device, 'scroll_receipt', None)
+                if callable(reader):
+                    receipt = reader(value)
+                    if not isinstance(receipt, dict):
+                        raise Blocked('scroll_action_receipt_missing')
+                    record.setdefault('actions', []).append(dict(step=pos,receipt=receipt))
+            elif op == "back":
+                action = getattr(device, 'rule_back', None)
+                if callable(action):
+                    receipt = action()
+                    if not isinstance(receipt, dict):
+                        raise Blocked('back_action_receipt_missing')
+                    record.setdefault('navigation_actions', []).append(dict(step=pos,receipt=receipt))
+                else:
+                    device.back()
             else:
                 getattr(device, op)()
     except Mismatch as error:
