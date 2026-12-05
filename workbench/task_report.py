@@ -132,7 +132,7 @@ def render(result, old, new):
            f'<p class="delta">{cell(delta)}</p><p>比较完成不表示新版体验更好，也不表示整体工程验收通过。</p></header>']
     parts.append(table('任务与可比条件',[('field','字段'),('old','旧轨迹'),('new','新轨迹')],
         [dict(field=k,old=old.get(k, '未提供'),new=new.get(k, '未提供')) for k in
-         ('task','package','version','version_source','evidence_kind','start','data','completion','comparability_basis','completed')]))
+         ('task','package','version','version_source','evidence_kind','start','data','completion','comparability_basis','completed','action_observation_complete')]))
     if not comparable:
         parts.append(table('未满足条件',[('reason','原因')],[{'reason':r} for r in result['reasons']]))
     categories=('user_action','observation','wait','recovery','retry')
@@ -155,7 +155,7 @@ def render(result, old, new):
              ('id','派发 ID'),('value_digest','值摘要')],
             [dict(position=i,**e) for i,e in enumerate(user,1)]))
         parts.append(table(label+'：重复交互',
-            [('operation','操作'),('positions','位置'),('count','次数'),('target','定位摘要 / 标识')],
+            [('operation','操作'),('positions','原始用户事件位置'),('dispatch_ids','派发 ID'),('count','次数'),('target','定位摘要 / 标识')],
             metrics['repeated_interactions']))
         parts.append(table(label+'：重复操作序列候选（不是页面循环证明）',
             [('period','单元长度'),('repetitions','连续次数'),('user_event_positions','用户事件位置'),

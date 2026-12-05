@@ -1,6 +1,17 @@
 """Repeated completed user-action sequences, not proof of a page cycle."""
 
 
+def comparable_signature(event):
+    target = event.get('target')
+    digest = event.get('value_digest')
+    if not isinstance(target, str) or not target.strip():
+        return None
+    # Value-less navigation is meaningful; an input with no value evidence is not.
+    if event['operation'] == 'input' and (not isinstance(digest, str) or not digest.strip()):
+        return None
+    return event['operation'], target, digest
+
+
 def repeated_sequences(events):
     segments, current, position = [], [], 0
     for event in events:
@@ -8,7 +19,8 @@ def repeated_sequences(events):
             position += 1
         # Recovery/retry may change state. Unknown observations also break the
         # evidence chain; never glue completed actions across these boundaries.
-        if event['status'] != 'completed' or event['category'] in {'recovery', 'retry'}:
+        if (event['status'] != 'completed' or event['category'] in {'recovery', 'retry'} or
+                (event['category'] == 'user_action' and comparable_signature(event) is None)):
             if current:
                 segments.append(current)
                 current = []
@@ -18,7 +30,7 @@ def repeated_sequences(events):
         segments.append(current)
     result = []
     for segment in segments:
-        signatures = [(e['operation'], e['target'], e['value_digest']) for _, e in segment]
+        signatures = [comparable_signature(e) for _, e in segment]
         start = 0
         while start < len(segment):
             # Z-prefix lengths for this suffix: linear work per starting point,

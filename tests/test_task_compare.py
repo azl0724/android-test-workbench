@@ -14,7 +14,7 @@ def event(id,op,target,category='user_action'):
 def trace(events,version='old'):
     return dict(schema='android-task-trace/1',task='save-and-view',package='com.example.fixture',
         start='home',data='fresh-synthetic-record',completion='stored-result-visible',version=version,
-        evidence_kind='offline_fixture',completed=True,events=events)
+        evidence_kind='offline_fixture',completed=True,action_observation_complete=True,events=events)
 
 def pair():
     old=trace([event('a','tap','open'),event('b','input','title'),event('c','tap','next'),

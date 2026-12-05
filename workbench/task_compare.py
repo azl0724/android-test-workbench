@@ -1,7 +1,8 @@
 """Offline comparison of explicit completed task traces, never UI execution."""
 from collections import Counter
+from copy import deepcopy
 
-from .task_sequences import repeated_sequences
+from .task_sequences import repeated_sequences, comparable_signature
 
 
 IDENTITY = ('task', 'package', 'start', 'data', 'completion')
@@ -16,18 +17,21 @@ def validate(trace):
             len(trace['events']) > 1000):
         raise ValueError('invalid task trace')
     seen = set()
+    if ('action_observation_complete' in trace and
+            type(trace['action_observation_complete']) is not bool):
+        raise ValueError('invalid action observation completeness')
     for event in trace['events']:
-        if (not isinstance(event, dict) or set(event) != {'id','category','operation','target','value_digest','status'} or
+        if (not isinstance(event, dict) or set(event) - {'value_digest'} != {'id','category','operation','target','status'} or
                 not all(isinstance(event[k], str) for k in event) or
                 not event['id'] or event['id'] in seen or event['category'] not in CATEGORIES or
                 event['status'] not in {'completed','execution_unknown','not_sent'} or
-                not event['operation'] or not event['target']):
+                not event['operation']):
             raise ValueError('invalid or duplicate trace event')
         seen.add(event['id'])
 
 
 def signature(event):
-    return event['operation'], event['target'], event['value_digest']
+    return comparable_signature(event)
 
 
 def differences(a,b):
@@ -53,12 +57,16 @@ def differences(a,b):
 
 def metrics(trace):
     events = trace['events']
-    user = [e for e in events if e['category'] == 'user_action' and e['status'] == 'completed']
-    repeats = Counter(signature(e) for e in user if e['operation'] in {'input','dismiss_popup','confirm'})
+    positioned = [(i,e) for i,e in enumerate(
+        (e for e in events if e['category'] == 'user_action'), 1) if e['status'] == 'completed']
+    user = [e for _,e in positioned]
+    repeats = Counter(signature(e) for e in user
+                      if e['operation'] in {'input','dismiss_popup','confirm'} and signature(e) is not None)
     return dict(user_actions=len(user), categories=dict(Counter(e['category'] for e in events)),
                 repeated_action_sequences=repeated_sequences(events),
                 repeated_interactions=[dict(operation=k[0],target=k[1],value_digest=k[2],count=n,
-                    positions=[i+1 for i,e in enumerate(user) if signature(e)==k]) for k,n in repeats.items() if n>1])
+                    positions=[i for i,e in positioned if signature(e)==k],
+                    dispatch_ids=[e['id'] for _,e in positioned if signature(e)==k]) for k,n in repeats.items() if n>1])
 
 
 def compare(old, new):
@@ -66,10 +74,15 @@ def compare(old, new):
     reasons = [f'{key}_mismatch' for key in IDENTITY if old[key] != new[key]]
     if old['evidence_kind'] != new['evidence_kind']: reasons.append('evidence_kind_mismatch')
     if not old['completed'] or not new['completed']: reasons.append('task_incomplete')
+    if any(t.get('action_observation_complete') is not True for t in (old,new)):
+        reasons.append('action_observation_incomplete')
+    if any(signature(e) is None for t in (old,new) for e in t['events'] if e['category']=='user_action'):
+        reasons.append('action_identity_incomplete')
     if any(e['status'] != 'completed' for t in (old,new) for e in t['events']):
         reasons.append('unresolved_event')
     result = dict(schema='android-task-comparison/1', comparable=not reasons, reasons=reasons,
         evidence_kind=old['evidence_kind'], baseline=metrics(old), current=metrics(new), changes=[],
+        recorded_traces=deepcopy(dict(baseline=old, current=new)),
         note='Trace claims are not independent device evidence; no replay or exploration is performed here.')
     if reasons:
         result['exit_code'] = 2
