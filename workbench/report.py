@@ -177,7 +177,7 @@ def _issues(folder, data):
     return lines
 
 
-def write_report(folder, data):
+def write_report(folder, data, *, html_report=False, rule_definitions=()):
     """Write to an existing, fresh run directory and preserve earlier report sets."""
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir() or any(item.name != "evidence" for item in folder.iterdir()):
@@ -185,6 +185,9 @@ def write_report(folder, data):
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
+    if html_report:
+        from .business_html import render
+        contents["report.html"] = render(data, run_root=folder, rule_definitions=rule_definitions)
     created = []
     try:
         for name, body in contents.items():

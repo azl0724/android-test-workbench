@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 from .android import AndroidDevice
 from .explore import explore
-from .rules import load_rules, run_rules
+from .rules import load_rules, run_rules, rule_kind
 
 
 def now():
@@ -50,6 +50,7 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--html-report", action="store_true", help="附加本地静态 HTML 报告（不自动脱敏）")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
         cmd.add_argument("--repeats", type=bounds(1, 20), default=1, help="业务规则或问题的复测次数")
@@ -145,6 +146,10 @@ def execute(args, device_factory=AndroidDevice):
     result = dict(schema=1, started_at=now(), package=package, environment={}, mode=args.command,
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
+    result['validation']['execution_started'] = False
+    result['rule_classifications'] = {
+        r['id']: dict(rule_hash=fingerprint(r), kind=rule_kind(r, package), source='validated_rule_definition/1')
+        for r in rules}
     if old is not None:
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
@@ -164,6 +169,8 @@ def execute(args, device_factory=AndroidDevice):
                         generated.append(rule)
                         rules.append(rule)
                         result["rule_hashes"][rule["id"]] = fingerprint(rule)
+                        result['rule_classifications'][rule['id']] = dict(
+                            rule_hash=fingerprint(rule), kind=rule_kind(rule, package), source='validated_rule_definition/1')
                     else:
                         result["validation"]["coverage"].append({
                             "rule_id":"auto.library-persistence", "name":"收藏后重启仍可见",
@@ -173,15 +180,27 @@ def execute(args, device_factory=AndroidDevice):
                 from .explore import replay_fault
                 result["exploration"] = replay_fault(device, package, issue, repeats=args.repeats, evidence=capture)
             if rules and (issue is None or issue["kind"] == "business_assertion"):
-                checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture)
-                for field in ("coverage", "issues"):
-                    result["validation"][field].extend(checked[field])
+                result['validation']['execution_started'] = True
+                prior = {field: list(result['validation'][field]) for field in ('coverage', 'issues')}
+                def retain(checked):
+                    for field in ('coverage', 'issues'):
+                        result['validation'][field] = prior[field] + list(checked[field])
+                checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture, progress=retain)
+                retain(checked)
     except (Exception, KeyboardInterrupt) as error:
-        result["errors"].append(str(error) or type(error).__name__)
+        interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
+                          for a in r.get('attempts', []))
+        if interrupted:
+            result['errors'].append('KeyboardInterrupt')
+        if not interrupted or not isinstance(error, KeyboardInterrupt):
+            result["errors"].append(str(error) or type(error).__name__)
+    if (any(a.get('interrupted') for r in result['validation']['coverage'] for a in r.get('attempts', []))
+            and 'KeyboardInterrupt' not in result['errors']):
+        result['errors'].append('KeyboardInterrupt')
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)
-    write_report(root, result)
+    write_report(root, result, html_report=getattr(args, "html_report", False), rule_definitions=rules)
     suggestions = result["exploration"].get("suggested_rules", [])
     if suggestions:
         (root / "suggested-rules.json").write_text(
