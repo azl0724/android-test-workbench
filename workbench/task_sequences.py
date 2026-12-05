@@ -3,7 +3,7 @@
 
 def comparable_signature(event):
     target = event.get('target')
-    digest = event.get('value_digest')
+    digest = event.get('value_digest', '')
     if not isinstance(target, str) or not target.strip():
         return None
     # Value-less navigation is meaningful; an input with no value evidence is not.
@@ -54,7 +54,7 @@ def repeated_sequences(events):
             result.append(dict(period=period, repetitions=repetitions,
                 user_event_positions=[p for p, _ in segment[start:stop]],
                 dispatch_ids=[e['id'] for _, e in segment[start:stop]],
-                unit=[dict(operation=e['operation'], target=e['target'], value_digest=e['value_digest'])
-                      for _, e in segment[start:start+period]]))
+                unit=[dict(operation=operation, target=target, value_digest=digest)
+                      for operation, target, digest in signatures[start:start+period]]))
             start = stop
     return result

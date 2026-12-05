@@ -9,6 +9,51 @@ from test_task_compare import event, trace, pair
 
 
 class ReviewMatrix(unittest.TestCase):
+    def test_optional_value_cli_matrix(self):
+        for left in (None, '', 'digest'):
+            for right in (None, '', 'digest'):
+                for status in (None, 'not_sent', 'execution_unknown'):
+                    with self.subTest(left=left, right=right, status=status):
+                        rows = [event('p1', 'dismiss_popup', 'notice'),
+                                event('p2', 'dismiss_popup', 'notice')]
+                        for row, digest in zip(rows, (left, right)):
+                            if digest is None:
+                                row.pop('value_digest')
+                            else:
+                                row['value_digest'] = digest
+                        if status:
+                            pending = event('u0', 'tap', 'pending')
+                            pending['status'] = status
+                            rows.insert(0, pending)
+                        t = trace(rows)
+                        data, html = self.run_case(t, copy.deepcopy(t), 2 if status else 0)
+                        same = (left or '') == (right or '')
+                        for side in ('baseline', 'current'):
+                            seq = data[side]['repeated_action_sequences']
+                            repeat = data[side]['repeated_interactions']
+                            self.assertEqual(len(seq), int(same))
+                            self.assertEqual(len(repeat), int(same))
+                            if same:
+                                positions = [2,3] if status else [1,2]
+                                self.assertEqual(seq[0]['user_event_positions'], positions)
+                                self.assertEqual(repeat[0]['positions'], positions)
+                                self.assertEqual(seq[0]['dispatch_ids'], ['p1','p2'])
+                                self.assertEqual(repeat[0]['dispatch_ids'], ['p1','p2'])
+                                self.assertEqual(seq[0]['unit'], [dict(operation='dismiss_popup',
+                                    target='notice', value_digest=left or '')])
+                        self.assertIn('p1', html); self.assertIn('p2', html)
+
+    def test_optional_tap_alignment_cli(self):
+        for left in (None, '', 'digest'):
+            for right in (None, '', 'digest'):
+                with self.subTest(left=left, right=right):
+                    a, b = event('a','tap','button'), event('b','tap','button')
+                    for row, digest in ((a,left),(b,right)):
+                        if digest is None: row.pop('value_digest')
+                        else: row['value_digest'] = digest
+                    data, _ = self.run_case(trace([a]), trace([b]), 0)
+                    self.assertEqual(bool(data['changes']), (left or '') != (right or ''))
+
     def run_case(self, old, new, code):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
