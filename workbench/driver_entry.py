@@ -14,6 +14,7 @@ from .ui_observation import ScopedObserver
 from .ui_elements import descriptors, fingerprint
 from .ui_scroll import ScopedScroller
 from .driver_errors import Halt
+from .helper_admission import PACKAGES
 
 
 def read_json(path, private=False):
@@ -64,7 +65,7 @@ def load_scope(package, profile_path, task_path):
             require(key not in seen,'driver_scroll_duplicate');seen.add(key)
         operations.append('scroll')
     require(profile['allowed_operations'] == operations
-            and profile['helper_packages'] == ['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test'],
+            and profile['helper_packages'] == list(PACKAGES),
             'driver_lifecycle_scope')
     def selector(value):
         return (isinstance(value,list) and len(value)==2 and value[0] in {'resource-id','content-desc','text'}

@@ -6,7 +6,9 @@ import threading
 import hashlib
 import json
 
-PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test')
+# R2 lifecycle scope. Package names define coverage, never installation proof.
+PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test',
+            'io.appium.settings')
 
 
 def validate_helper_identities(expected, observed, authorization_ref):

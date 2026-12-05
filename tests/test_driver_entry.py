@@ -20,7 +20,8 @@ class EntryTests(unittest.TestCase):
             runtime={k:str(self.root) for k in ('runtime','candidate','node','sdk','java')},
             navigation=[['content-desc','Open']],home_anchor=['content-desc','home'],data_scope='read_only',
             allowed_operations=['session','activate','observe','navigate','back','cleanup','restart'],
-            helper_packages=['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test'])
+            helper_packages=['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test',
+                             'io.appium.settings'])
         self.task=dict(schema='android-ui-task/1',strategy='legacy',package=self.package,
             driver_profile_ref='fixture-profile',authorization_ref='fixture-grant',start={'anchor':{'id':'home'}})
         self.p,self.t=self.root/'profile.json',self.root/'task.json'
