@@ -268,3 +268,44 @@ corrected without changing compare's validation. Verification is host-only;
 no device, Appium, real Windows, visual review or independent approval is claimed.
 macOS arm64 Python 3.11.16 and 3.12.13 each pass 149 offline tests; both archive
 runs retain 0/0/1 and unchanged input hashes. Earlier regression tests are retained.
+
+## Missing-binding and pre-session plan repair (parent 40fbccaa)
+
+Reviewed remote parent `40fbccaabf1959262fce1ed87b279b16130b6fe9`, tree
+`4263db93055aa4d9e450c8345dd29f884183981f`; equivalent local source
+`2ec19c9565bb607c29f5a8c81ef61cebefe2b712`. Only HTML projection, its tests
+and this document change; execution/compare and old archives are untouched.
+
+Modern producer evidence is recognized by field presence, not whether a map
+still contains a particular ID: top-level hashes/classifications, execution
+state, generated navigation suggestions or any coverage row's hash all prevent
+legacy fallback. Removing or corrupting one binding does not authorize the
+weaker legacy interpretation. Every executed row still requires all three
+matching hash bindings, a recognized classification source and consistent type
+declarations. Valid evidence for another failed case is evaluated independently.
+Original attempts and issues are preserved without mutating the input.
+Only reports with none of these producer markers and consistent explicit type
+declarations use the historical declaration-only path. No renderer can prove
+the provenance of a report after all evidence and provenance markers are erased.
+
+A missing coverage row is not an executed row. When `execution_started` is
+explicitly false, an ID with a valid configured SHA-256 and matching recognized
+classification receipt can be shown as a plan without inventing a row-level
+execution hash. A navigation plan is displayed separately: navigation plans 1,
+navigation attempts 0, business cases/attempts/denominator 0. A handwritten
+business plan remains not_run. Missing/malformed receipts stay type unknown;
+IDs still present in either configuration map remain visible as pending rows.
+This exception applies only to synthesized, unexecuted plans, never supplied
+coverage rows or execution-started/unknown runs.
+
+Parent reproduction: two new groups fail while the true-legacy positive passes.
+Updated matrix checks complete 1/2 → missing classification 0/1 → missing ID's
+top hash still 0/1, explicit navigation attempt conflicts, stripped modern
+envelopes with row/navigation evidence, input/attempt/issue preservation, and
+actual default write_report publication after JSON roundtrip. The formal CLI
+pre-session failure uses a real generated navigation definition and no device;
+it is compared with a handwritten assertion and damaged receipts.
+macOS arm64 Python 3.11.16 and 3.12.13 each pass 152 offline tests; archive exits
+are 0/0/1 with unchanged hashes. All prior matrices/H01–H05 and the Windows
+capability replacement remain covered. No actual Windows/device/Appium/visual
+test or independent review is claimed.

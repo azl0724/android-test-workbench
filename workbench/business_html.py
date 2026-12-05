@@ -20,10 +20,21 @@ def projected_rules(data, rule_definitions=()):
     rules = deepcopy(data.get("validation", {}).get("coverage", []))
     hashes = data.get("rule_hashes", {})
     classifications = data.get('rule_classifications', {})
+    # Presence survives missing/invalid values: incomplete modern evidence must
+    # not acquire the weaker declaration-only legacy meaning.
+    modern_report = ('rule_hashes' in data or 'rule_classifications' in data
+                     or 'execution_started' in data.get('validation', {})
+                     or 'suggested_rules' in data.get('exploration', {})
+                     or any('rule_hash' in row for row in rules))
+    hashes = hashes if isinstance(hashes, dict) else {}
+    classifications = classifications if isinstance(classifications, dict) else {}
+    plans = set()
     covered = {r.get("rule_id") for r in rules}
-    for rid in hashes:
+    for rid in dict.fromkeys([*hashes, *classifications]):
         if rid not in covered:
             not_started = data.get('validation', {}).get('execution_started') is False
+            if not_started:
+                plans.add(rid)
             rules.append(dict(rule_id=rid, status="not_run" if not_started else "unknown", attempts=[],
                               reason="configured_rule_without_coverage" if not_started else "execution_extent_unknown"))
     for rule in rules:
@@ -34,13 +45,15 @@ def projected_rules(data, rule_definitions=()):
         if (isinstance(receipt, dict) and receipt.get('source') == 'validated_rule_definition/1'
                 and isinstance(bound_hash, str) and re.fullmatch(r'[0-9a-f]{64}', bound_hash)
                 and receipt.get('rule_hash') == bound_hash
-                and rule.get('rule_hash') == bound_hash
+                and (rule.get('rule_hash') == bound_hash or rid in plans)
                 and declared in (None, receipt.get('kind'))
                 and all(a.get('assertion_kind', receipt.get('kind')) == receipt.get('kind')
                         for a in rule.get('attempts', []))
                 and receipt.get('kind') in ('business', 'navigation_reachability')):
             rule['assertion_kind'] = receipt['kind']
-        elif rid in hashes or receipt is not None or rule.get('assertion_kind') not in ('business', 'navigation_reachability'):
+        elif (modern_report or 'rule_hash' in rule or receipt is not None
+              or rule.get('assertion_kind') not in ('business', 'navigation_reachability')
+              or any(a.get('assertion_kind', declared) != declared for a in rule.get('attempts', []))):
             rule['assertion_kind'] = 'unknown'
         if rule['assertion_kind'] == 'unknown' and rule.get('status') in {'passed', 'failed'}:
             rule['reported_status'] = rule['status']
@@ -227,7 +240,8 @@ main{max-width:1200px;margin:auto}header,section{background:white;padding:20px;m
 </style><main><header><h1>Android 业务测试报告</h1>''' + (
         f"<p>包：{cell(data.get('package'))} · 模式：{cell(data.get('mode'))}</p>"
         f"<p>业务通过率（按唯一用例最终判定）：{rate}；用例 {len(cases)}，通过 {passed}，失败 {failed}，受阻 {totals['blocked']}，"
-        f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}；导航尝试 {len(navigation)}。</p>"
+        f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}；导航尝试 {len(navigation)}；"
+        f"导航计划 {sum(r.get('assertion_kind') == 'navigation_reachability' and not r.get('attempts') for r in rules)}；业务尝试 {len(business)}。</p>"
         "<p>通过率 = 通过 /（通过 + 失败）。导航可达、点击成功及 CLI 退出码不替代业务断言。"
         "步骤记录可能包含框架恢复，不据此推断 5→8 用户操作变化。</p>"
         f"<p>环境：{cell(data.get('environment',{}))}</p>"
