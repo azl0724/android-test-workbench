@@ -83,6 +83,7 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--report-retry", metavar="RULESET_SHA256", help="报告生成的复跑入口：核对原规则集合指纹")
         cmd.add_argument("--html-report", action="store_true", help="附加本地静态 HTML 报告（不自动脱敏）")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
@@ -160,6 +161,12 @@ def status(data):
 def execute(args, device_factory=AndroidDevice):
     from .report import write_report
     rules = load_rules(args.rules) if args.rules else []
+    # Snapshot the validated input before retest selects a rule or exploration adds one.
+    handwritten = {r["id"]: fingerprint(r) for r in rules}
+    manifest_digest = fingerprint(handwritten)
+    retry = getattr(args, 'report_retry', None)
+    if retry is not None and retry != manifest_digest:
+        raise ValueError("复跑规则集合与原报告不符")
     generated = []
     old = issue = None
     if args.command == "retest":
@@ -183,6 +190,7 @@ def execute(args, device_factory=AndroidDevice):
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
     result['validation']['execution_started'] = False
     recipe = retry_recipe(args)
+    recipe['argv'].extend(['--report-retry', manifest_digest])
     recipe['package'] = package
     if args.command == 'retest':
         recipe['argv'].extend(['--expected-package', package])
@@ -195,7 +203,7 @@ def execute(args, device_factory=AndroidDevice):
     try:
         entered = False
         for field in ('serial', 'rules', 'report', 'issue', 'check_saved_item'):
-            if str(getattr(args, field, None)) == 'REENTER_' + field.upper():
+            if retry is not None and str(getattr(args, field, None)) == 'REENTER_' + field.upper():
                 raise ValueError('复跑参数尚未重填：--' + field.replace('_', '-'))
         with device_factory(package, serial=args.serial) as device:
             entered = True
@@ -234,6 +242,7 @@ def execute(args, device_factory=AndroidDevice):
     except (Exception, KeyboardInterrupt) as error:
         if not entered:
             result["startup_failure_stage"] = "device_context_entry"
+            result["retry_input_rule_hashes"] = handwritten
             result["retry_recipe"] = recipe
             result["retry_recipe_digest"] = fingerprint(recipe)
         interrupted = any(a.get('interrupted') for r in result['validation']['coverage']

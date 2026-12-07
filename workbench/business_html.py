@@ -141,8 +141,19 @@ def validated_recipe(data):
             or not isinstance(needed, list) or not all(isinstance(x, str) for x in needed)):
         return None
     private = {'--serial', '--rules'}
-    required = {'--repeats'}
-    if data.get('rule_hashes') or data.get('rule_classifications'):
+    manifest = data.get('retry_input_rule_hashes')
+    selected = data.get('rule_hashes')
+    if (not isinstance(manifest, dict) or not isinstance(selected, dict)
+            or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v)
+                   or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', k)
+                   for k, v in manifest.items())
+            or any(manifest.get(k) != v for k, v in selected.items())
+            or (mode == 'run' and manifest != selected)):
+        return None
+    manifest_digest = hashlib.sha256(json.dumps(manifest, sort_keys=True,
+        separators=(',', ':')).encode()).hexdigest()
+    required = {'--repeats', '--report-retry'}
+    if manifest or data.get('rule_classifications'):
         required.add('--rules')
     limits = {'--repeats': (1,20)}
     if mode == 'run':
@@ -174,6 +185,8 @@ def validated_recipe(data):
             if not re.fullmatch(r'[0-9]{1,4}', value) or not lo <= int(value) <= hi:
                 return None
         elif mode == 'run' and flag == '--package' and value == package:
+            continue
+        elif flag == '--report-retry' and value == manifest_digest:
             continue
         elif mode == 'retest' and flag == '--expected-package' and value == package:
             continue
@@ -330,9 +343,6 @@ def render(data, *, run_root=None, rule_definitions=()):
                    "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
         if observed:
             startup += '<p>已有探索摘要：' + cell(observed) + '</p>'
-            if 'reproduced' in observed:
-                detail = '逐次明细缺失' if not exp.get('coverage') else '逐次结果以覆盖明细为准'
-                startup += f"<p>故障复现 {observed['reproduced']} 次（摘要；与启动标记冲突，{detail}）；非业务断言。</p>"
         argv = validated_recipe(data)
         if argv:
             startup += ("<p>复跑（先重新提供占位参数；输出到新运行目录）：<code>" +
@@ -342,6 +352,23 @@ def render(data, *, run_root=None, rule_definitions=()):
                 startup += "<p>示例：把书名占位替换为单个参数；命令行写作 <code>--check-saved-item 'Demo Book'</code>。</p>"
         elif 'retry_recipe' in data:
             startup += '<p>复跑记录与报告或重填约束不符，复跑不可用。</p>'
+    exp = data.get('exploration') or {}
+    summary = exp.get('summary') or {}
+    if data.get('mode') == 'retest' and isinstance(summary, dict):
+        statuses = summary.get('statuses')
+        total = summary.get('attempts')
+        if (isinstance(statuses, dict) and type(statuses.get('reproduced')) is int
+                and statuses['reproduced'] > 0 and type(total) is int and total > 0):
+            actual = Counter(a['status'] for r in exp.get('coverage', []) if isinstance(r, dict)
+                             and isinstance(r.get('attempts'), list) for a in r['attempts']
+                             if isinstance(a, dict) and a.get('status') in
+                             ('reproduced','not_reproduced','not_observed','blocked'))
+            n = sum(actual.values())
+            label = ('缺失' if not n else '冲突' if n > total or
+                     any(v > statuses.get(k, 0) for k, v in actual.items()) else
+                     '完整' if n == total and actual == Counter(statuses) else '部分')
+            startup += (f"<p>故障复现 {statuses['reproduced']} 次（摘要）；"
+                        f"逐次明细{label} {n}/{total}；非业务断言。</p>")
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
     unknown = totals["unknown"]
     exploration = data.get("exploration", {})

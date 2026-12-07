@@ -193,6 +193,65 @@ class Revision(unittest.TestCase):
             self.assertIn(token,html)
         self.assertNotIn('用户动作 0，业务断言 0',html)
 
+    def test_report_retry_exact_loaded_rules(self):
+        first = dict(id='one',name='One',steps=[{'expect':{'text':'A'}}])
+        second = dict(first,id='two')
+        original = self.root/'original-rules'
+        original.write_text(json.dumps({'rules':[first,second]}))
+        out = self.root/'base'
+        self.invoke('run','--package','dev.reader','--rules',original,'--html-report','--output',out,code=2)
+        archive, = out.glob('*/report.json')
+        base = json.loads(archive.read_text())
+        self.assertIn('adb executable not found',base['errors'])
+        argv = base['retry_recipe']['argv'].copy()
+        slot = argv.index('--rules')+1
+        refill = self.root/'refill'
+        argv[slot] = str(refill)
+        log=self.root/'calls'
+        stub=self.root/'adb'
+        stub.write_text('#!/bin/sh\necho listing >> "'+str(log)+'"\nexit 1\n')
+        stub.chmod(0o700)
+        self.env['PATH']=str(self.root)
+        for rules in ([], [second], [first,first], [dict(first,steps=[{'expect':{'text':'B'}}]),second],
+                      [first,second,dict(first,id='three')]):
+            refill.write_text(json.dumps({'rules':rules}))
+            self.invoke(*argv,'--output',self.root/'blocked',code=2)
+            self.assertFalse(log.exists())
+            self.assertFalse((self.root/'blocked').exists())
+        refill.write_text(json.dumps({'rules':[second,first]},indent=2))
+        self.invoke(*argv,'--output',self.root/'match',code=2)
+        self.assertEqual(log.read_text().splitlines(),['listing'])
+        del base['retry_input_rule_hashes']
+        archive=self.root/'report.json'
+        archive.write_text(json.dumps(base))
+        self.invoke('report',archive,code=0)
+        self.assertIn('复跑不可用',archive.with_suffix('.html').read_text())
+
+    def test_manual_literal_refill_values(self):
+        (self.root/'REENTER_RULES').write_text('{"rules":[]}')
+        log=self.root/'calls'; stub=self.root/'adb'
+        stub.write_text('#!/bin/sh\necho listing >> "'+str(log)+'"\nexit 1\n')
+        stub.chmod(0o700)
+        env=dict(self.env,PYTHONPATH=str(ROOT),PATH=str(self.root))
+        for flag,value in (('--rules','REENTER_RULES'),('--check-saved-item','REENTER_CHECK_SAVED_ITEM')):
+            cmd=[sys.executable,'-m','workbench','run','--package','dev.reader',flag,value]
+            subprocess.run(cmd,env=env,cwd=self.root,check=False,capture_output=True,timeout=15)
+        self.assertEqual(log.read_text().splitlines(),['listing','listing'])
+
+    def test_crash_attempt_completeness(self):
+        for size, label in ((None,'缺失'),(0,'缺失'),(1,'部分'),(2,'完整')):
+            d=json.loads((READER/'crash-repeat/report.json').read_text())
+            row=d['exploration']['coverage'][0]
+            if size is None: del row['attempts']
+            else: row['attempts']=row['attempts'][:size]
+            d['startup_failure_stage']='device_context_entry'
+            folder=self.root/str(size); folder.mkdir()
+            archive=folder/'report.json'; archive.write_text(json.dumps(d))
+            self.invoke('report',archive,code=0)
+            html=archive.with_suffix('.html').read_text()
+            for t in ('故障复现 2 次','无可判定用例',f'逐次明细{label} {size or 0}/2'):
+                self.assertIn(t,html)
+
     def test_selected_device_reason_codes(self):
         fake=self.root/'adb'; called=self.root/'called'; self.env['PATH']=str(self.root)
         for state in ('absent','offline','unauthorized'):
