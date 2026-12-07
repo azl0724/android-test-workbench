@@ -61,6 +61,7 @@ class FoundationTests(unittest.TestCase):
         runtime.process.poll.return_value = 0
         lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
         http = Mock(quarantined=False, may_have_sent=True)
+        http.cleanup_exchange=('/session/fixture','a'*32,'http-2',200)
         http.request.side_effect = responses
         journal = Mock(); state = None; error = None
         with patch('workbench.driver_session.verify_preinstalled_helpers'), \

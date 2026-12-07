@@ -6,6 +6,7 @@ admit the server, scope, command and lifecycle. No retry, proxy or redirect.
 import hashlib
 import http.client
 import json
+import secrets
 import socket
 import threading
 import time
@@ -38,6 +39,7 @@ class DeadlineHTTP:
         self.may_have_sent = False
         self.revoked = self.quarantined = False
         self.cleanup_deadline = None
+        self.cleanup_exchange = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
         self.cleanup_timer = None
@@ -95,7 +97,9 @@ class DeadlineHTTP:
             raise ValueError("cleanup category mismatch")
         payload = b"" if body is None else json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
         path = self.prefix + route
-        wire = (f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n"
+        nonce = secrets.token_hex(16) if cleanup else None
+        correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
+        wire = (f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n{correlation}"
                 f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
                 "Connection: close\r\n\r\n").encode() + payload
         if len(wire) > 65536:
@@ -105,6 +109,7 @@ class DeadlineHTTP:
             if self.closed:
                 raise Halt("transport_closed")
             if cleanup:
+                self.cleanup_exchange = None
                 self.begin_cleanup()
             else:
                 self.check_business()
@@ -195,6 +200,8 @@ class DeadlineHTTP:
             if failure:
                 raise Halt(failure)
             self.last_completed_dispatch = key
+            if cleanup and sent and result == {"value": None}:
+                self.cleanup_exchange = (route, nonce, key, response_code)
             return result
 
     def close(self):

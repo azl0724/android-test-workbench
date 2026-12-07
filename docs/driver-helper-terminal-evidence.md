@@ -19,13 +19,25 @@ terminal observer exists here: production returns no receipt, never accepting
 a profile value, status response or log string as proof. The no-create path
 still has no device-side session to clean up.
 
+The outer cleanup transport generates a fresh random correlation value on each
+DELETE. Its exchange is recorded only after the matching request was actually
+sent, completed with a successful HTTP result and null WebDriver value, and
+the terminal decision was persisted. The observer must independently see that
+request on the same session and the peer delete for that generation, before
+the process exit and helper terminal facts. Earlier work-phase evidence is
+not reusable. Each of the two helpers must have exactly one owned stop and
+then one idle observation. The helpers need not finish in the same order.
+
 The optional host integration runs the pinned driver's create/delete **and**
 the actual UiAutomator2Server start/delete, leftover cleanup, instrumentation
 start/stop and termination wait. Only external transport, IPC, process/device
 I/O and port plumbing are doubled. The fixture captures boundary observations
 and the real Python lease records the decision on disk. Normal, swallowed peer
 DELETE plus work failure, partial start, missing terminal observation and foreign
-helper each run in a fresh Node process. Upstream's preliminary force-stop may
+helper each run in a fresh Node process. The host fixture pauses after create
+and resumes on the actual cleanup request; a separate premature-delete control
+intentionally finishes before that request, and a reverse-stop control exercises
+both helper completion orders. Upstream's preliminary force-stop may
 target an already-running helper; the foreign-owner fixture detects that attempt
 and never represents it as an authorized stop. This test does not resolve that
 device-side ownership risk. Keep the separate production admission gate closed.

@@ -25,6 +25,7 @@ class NativeCleanupTests(unittest.TestCase):
                 lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
                 http=Mock(quarantined=False,may_have_sent=True)
                 http.request.side_effect=[{'value':{'sessionId':'synthetic-session'}},cleanup]
+                http.cleanup_exchange=('/session/synthetic-session','a'*32,'http-2',200)
                 with patch('workbench.driver_session.verify_code'),patch('workbench.driver_session.verify_toolchain'), \
                      patch('workbench.driver_session.verify_preinstalled_helpers'), \
                      patch('workbench.driver_session.trusted_receipt',side_effect=owned_end), \
@@ -65,6 +66,7 @@ class NativeCleanupTests(unittest.TestCase):
                 runtime.process.kill.side_effect=lambda:setattr(runtime.process.poll,'return_value',-9)
                 http=Mock(quarantined=False,may_have_sent=True)
                 http.request.side_effect=[{'value':{'sessionId':'synthetic'}},{'value':None}]
+                http.cleanup_exchange=('/session/synthetic','a'*32,'http-2',200)
                 def exit_runtime(*args):
                     if already_stopped:runtime.process.poll.return_value=0
                     clock[0]+=6

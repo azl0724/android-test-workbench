@@ -154,7 +154,8 @@ def owned_session(profile, limits, root, journal):
             clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
             if clean and not no_creation_sent:
                 try:
-                    binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session)
+                    binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session,
+                                   exchange=http.cleanup_exchange)
                     require(terminal_confirmed(trusted_receipt(runtime, lease, session), **binding),
                             'driver_helper_terminal_unverified')
                 except BaseException as exc:

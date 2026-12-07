@@ -4,5 +4,5 @@ def owned_end(runtime, lease, session):
     return dict(binding=['fixture-lease','fixture-endpoint',session], generation='G',
                 events=[['baseline_idle',a],['baseline_idle',b],['preflight_stop_idle',a],
                         ['preflight_stop_idle',b],['start','G',b],['peer_post','G'],
-                        ['peer_delete','G'],['exit','G'],['stop_owned',a,'G'],['stop_owned',b,'G'],
+                        ['cleanup_dispatch',session,'a'*32],['peer_delete','G','a'*32],['exit','G'],['stop_owned',a,'G'],['stop_owned',b,'G'],
                         ['terminal_idle',a,'G'],['terminal_idle',b,'G']])

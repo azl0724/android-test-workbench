@@ -1,6 +1,7 @@
 """Offline helper ownership and end-state checks; optional pinned Node integration."""
 import json
 import os
+import secrets
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,13 +20,20 @@ from workbench.helper_terminal import terminal_confirmed, trusted_receipt
 class HelperTerminalTests(unittest.TestCase):
     def test_only_complete_bound_observation_is_evidence(self):
         r=owned_end(Mock(),Mock(),'/session/synthetic')
-        ctx=dict(owner='fixture-lease',endpoint='fixture-endpoint',session='/session/synthetic')
+        ctx=dict(owner='fixture-lease',endpoint='fixture-endpoint',session='/session/synthetic',
+                 exchange=('/session/synthetic','a'*32,'http-2',200))
         self.assertTrue(terminal_confirmed(r,**ctx))
         self.assertFalse(terminal_confirmed(trusted_receipt(None,None,None),**ctx))
         for k in ctx:
             self.assertFalse(terminal_confirmed(r,**dict(ctx,**{k:'different'})))
         for i in range(len(r['events'])):
             self.assertFalse(terminal_confirmed(dict(r,events=r['events'][:i]+r['events'][i+1:]),**ctx))
+        tail=r['events'][-4:]
+        for perm in ([1,0,3,2],[1,3,0,2]):
+            self.assertTrue(terminal_confirmed(dict(r,events=r['events'][:-4]+[tail[i] for i in perm]),**ctx))
+        for bad in ([tail[0],tail[0],*tail[2:]], [*tail[:3],['terminal_idle',tail[3][1],'foreign']],
+                    [tail[2],tail[0],tail[1],tail[3]]):
+            self.assertFalse(terminal_confirmed(dict(r,events=r['events'][:-4]+bad),**ctx))
 
     def exercise(self,scenario,node_paths=None):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -36,19 +44,37 @@ class HelperTerminalTests(unittest.TestCase):
             runtime=MagicMock(url='fixture-endpoint');runtime.process.poll.return_value=0
             http=Mock(quarantined=False,may_have_sent=True)
             receipt={}
+            proc=None
+            def message():
+                for line in proc.stdout:
+                    if line.startswith('HOST_'):
+                        kind, raw=line.split(' ',1)
+                        return kind,json.loads(raw)
+                self.fail('missing helper transcript')
             def request(method,url,*args,**kw):
+                nonlocal proc
                 if method=='POST':
                     if node_paths:
                         node, candidate=node_paths
-                        proc=subprocess.run([node, str(Path(__file__).with_name('driver_helper_io.mjs')),
+                        proc=subprocess.Popen([node, str(Path(__file__).with_name('driver_helper_io.mjs')),
                             candidate,json.dumps(args[0]['capabilities']['alwaysMatch']),lease.verification_key,
-                            runtime.url,scenario],capture_output=True,text=True,timeout=20,check=True)
-                        raw,=[s for s in proc.stdout.splitlines() if s.startswith('HOST_RECEIPT ')]
-                        receipt.update(json.loads(raw.partition(' ')[2]))
+                            runtime.url,scenario],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,text=True)
+                        stack.enter_context(proc)
+                        stack.callback(lambda:proc.kill() if proc.poll() is None else None)
+                        kind, payload=message()
+                        if kind=='HOST_CREATED':return {'value':{'sessionId':payload}}
+                        receipt.update(payload)
                         if receipt['firstError']: raise ValueError(receipt['firstError'])
                         return {'value':{'sessionId':receipt['outerId']}}
                     return {'value':{'sessionId':'synthetic'}}
                 self.assertEqual(method,'DELETE')
+                nonce=secrets.token_hex(16)
+                if proc is not None and not receipt:
+                    proc.stdin.write(json.dumps(dict(route=url,nonce=nonce))+'\n');proc.stdin.flush()
+                    kind,payload=message();self.assertEqual(kind,'HOST_RECEIPT');receipt.update(payload)
+                    self.assertEqual(proc.wait(timeout=5),0)
+                http.cleanup_exchange=(url,nonce,'http-2',200)
                 return {'value':None}  # Same outer success even when the peer failed.
             http.request.side_effect=request
             for target, replacement in [('ManagedAppium',runtime),('DeviceLease',lease),('DeadlineHTTP',http),
@@ -62,8 +88,9 @@ class HelperTerminalTests(unittest.TestCase):
             except ValueError as exc:
                 error=exc
             state=json.loads(next((root/'leases').glob('*.state')).read_text())
-            self.assertEqual(state['status'],'clean' if scenario=='normal' else 'active')
-            if scenario=='normal':
+            healthy=scenario in ('normal','reverse')
+            self.assertEqual(state['status'],'clean' if healthy else 'active')
+            if healthy:
                 self.assertIsNone(error)
             else:
                 self.assertIsNotNone(error)
@@ -82,5 +109,5 @@ class HelperTerminalTests(unittest.TestCase):
         candidate=os.environ['WB_HOST_DRIVER_CANDIDATE']
         node=shutil.which('node')
         verify_code(os.environ['WB_HOST_DRIVER_RUNTIME'],candidate,node)
-        for name in ('normal','delete-failed','partial-start','missing-end','foreign-helper'):
+        for name in ('normal','reverse','early','delete-failed','partial-start','missing-end','foreign-helper'):
             with self.subTest(name=name):self.exercise(name,(node,candidate))

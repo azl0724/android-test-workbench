@@ -98,11 +98,11 @@ class RuntimeTests(unittest.TestCase):
         from unittest.mock import MagicMock
         process = Mock(pid=123); process.poll.return_value = None
         response = MagicMock()
-        response.__enter__.return_value.read.return_value = b'{"value":{"ready":true,"build":{"version":"3.9.0"}}}'
+        response.__enter__.return_value.read1.side_effect = [b'{"value":{"ready":true,"build":{"version":"3.9.0"}}}',b'']
         opener = Mock(); opener.open.return_value = response
         def emit_startup(*args, **kwargs):
             home = kwargs["env"]["APPIUM_HOME"]
-            lines = [f"The APPIUM_HOME environment variable: {home}",
+            lines = ["Welcome to Appium v3.9.0", f"The APPIUM_HOME environment variable: {home}",
                      "Attempting to load driver uiautomator2...",
                      f"Requiring driver at {self.tree}/build/lib/index.js",
                      "AndroidUiautomator2Driver has been successfully loaded in 0.2s",

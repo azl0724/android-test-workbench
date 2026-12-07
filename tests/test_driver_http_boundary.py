@@ -19,6 +19,9 @@ class BoundaryTests(unittest.TestCase):
     def setUp(self):
         self.received=[]; self.delay=0; test=self
         class Handler(BaseHTTPRequestHandler):
+            def do_DELETE(self):
+                test.correlation=self.headers.get('X-Workbench-Cleanup')
+                self.do_GET()
             def do_GET(self):
                 test.received.append(self.path);time.sleep(test.delay)
                 payload=b'{"value":null}'
@@ -43,6 +46,16 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(self.received,[])
         self.assertEqual(c.used,1)
         self.assertEqual(sink.events[-1][1]['status'],'not_sent_deadline')
+
+    def test_cleanup_exchange_matches_only_this_completed_wire_delete(self):
+        sink=Sink();c=self.client(sink,2)
+        self.assertIsNone(c.cleanup_exchange)
+        for n in (1,2):
+            prev=c.cleanup_exchange
+            c.request('DELETE','/session/test',category='cleanup',cleanup=True)
+            self.assertRegex(self.correlation,'^[0-9a-f]{32}$')
+            self.assertEqual(c.cleanup_exchange,('/session/test',self.correlation,'http-'+str(n),200))
+            if prev:self.assertNotEqual(prev[1],self.correlation)
     def test_late_response_remains_unknown(self):
         self.delay=.12;sink=Sink();c=self.client(sink,.05)
         with self.assertRaises(Halt):c.request('GET','/status')

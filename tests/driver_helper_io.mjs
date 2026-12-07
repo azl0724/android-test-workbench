@@ -2,6 +2,7 @@
 // methods are replaced. No listener, Android process, ADB or socket is used.
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {createInterface} from 'node:readline/promises';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
 const [root,jsonCaps,owner,endpoint,only]=process.argv.slice(2), caps=JSON.parse(jsonCaps);
@@ -13,13 +14,13 @@ const {AndroidUiautomator2Driver}=await load('build/lib/driver.js');
 const {sessionClaimHandler}=await load('build/lib/session-claim-handler.js');
 sessionClaimHandler.getIpc=async()=>null;
 const packages=['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test'];
-for(const scenario of ['normal','delete-failed','partial-start','missing-end','foreign-helper']){
+for(const scenario of ['normal','reverse','early','delete-failed','partial-start','missing-end','foreign-helper']){
   if(scenario!==only)continue;
   const d=new AndroidUiautomator2Driver(), events=[],unexpected=[];
   const gen='process-'+scenario;
   const owners=new Map(packages.map(p=>[p,null]));
   if(scenario==='foreign-helper') owners.set(packages[0],'foreign');
-  let created=false,peerDeleted=false,outerId,firstError=null;
+  let created=false,peerDeleted=false,outerId,firstError=null,cleanupKey;
   const fail=k=>{unexpected.push(k);throw Error('unexpected I/O: '+k);};
   for(const p of packages) if(owners.get(p)===null)events.push(['baseline_idle',p]);
   axios.defaults.adapter=async cfg=>{
@@ -33,7 +34,10 @@ for(const scenario of ['normal','delete-failed','partial-start','missing-end','f
     forceStop:async p=>{
       assert.ok(packages.includes(p));
       if(!created && owners.get(p)===null)events.push(['preflight_stop_idle',p]);
-      else if(created && owners.get(p)===gen){events.push(['stop_owned',p,gen]);owners.set(p,null);}
+      else if(created && owners.get(p)===gen){
+        if(scenario==='reverse' && p===packages[0])await new Promise(r=>setImmediate(r));
+        events.push(['stop_owned',p,gen]);owners.set(p,null);
+      }
       else { events.push(['foreign_stop_attempt',p]);throw Error('not owned'); }
     },
     createSubProcess:argv=>{
@@ -65,13 +69,26 @@ for(const scenario of ['normal','delete-failed','partial-start','missing-end','f
       }
       if(method==='DELETE'&&url==='/'){
         if(scenario==='delete-failed')throw Error('fixture_peer_delete_failed');
-        peerDeleted=true;events.push(['peer_delete',gen]);return null;
+        peerDeleted=true;events.push(['peer_delete',gen,cleanupKey]);return null;
       }
       return fail('http '+method+' '+url);
     };
     return server;
   };
-  try { [outerId]=await d.createSession({alwaysMatch:{...caps}});await d.deleteSession(); }
+  try {
+    [outerId]=await d.createSession({alwaysMatch:{...caps}});
+    if(scenario==='early') cleanupKey='0'.repeat(32);
+    else {
+      const input=createInterface({input:process.stdin,terminal:false});
+      const next=input[Symbol.asyncIterator]().next();
+      console.log('HOST_CREATED '+JSON.stringify(outerId));
+      const cmd=JSON.parse((await next).value);
+      assert.equal(cmd.route,'/session/'+outerId); cleanupKey=cmd.nonce;
+      input.close();
+    }
+    events.push(['cleanup_dispatch','/session/'+outerId,cleanupKey]);
+    await d.deleteSession();
+  }
   catch(e){ firstError=e.message; }
   if(scenario==='partial-start')assert.equal(firstError,'fixture_partial_start');
   else if(scenario==='foreign-helper')assert.equal(firstError,'fixture_foreign_helper');

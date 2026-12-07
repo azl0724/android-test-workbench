@@ -25,16 +25,37 @@ class LoadPending(RuntimeMismatch):
     """A complete startup line may still arrive before the deadline."""
 
 
+def read_status(response, remaining):
+    """urllib's HTTPResponse.read(n) can hide many reads under one old timeout."""
+    data = bytearray()
+    while response.fp is not None:
+        response.fp.raw._sock.settimeout(remaining(1))
+        remaining(1)
+        chunk = response.read1(min(8192,65537-len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+        if len(data)>65536:
+            raise RuntimeMismatch("runtime_status_size")
+    return json.loads(data)["value"]
+
+
 def require_loaded_driver(startup, home, driver):
-    home_ok = attempted = source = loaded = listed = False
+    started = home_ok = attempted = source = loaded = listed = False
     for raw in startup.splitlines():
         line = raw.partition("[Appium] ")[2].strip()
-        if line.startswith("The APPIUM_HOME environment variable:"):
-            if line != "The APPIUM_HOME environment variable: " + str(home):
+        if re.fullmatch(r"Received \S+ - shutting down",line):
+            raise RuntimeMismatch("runtime_startup_segment_ended")
+        if line.startswith("Welcome to Appium"):
+            if started or not re.fullmatch(r"Welcome to Appium v3\.9\.0(?: \(REV [0-9a-fA-F]+\))?", line):
+                raise RuntimeMismatch("runtime_startup_segment_conflict")
+            started = True
+        elif line.startswith("The APPIUM_HOME environment variable:"):
+            if not started or home_ok or line != "The APPIUM_HOME environment variable: " + str(home):
                 raise RuntimeMismatch("runtime_extension_home_conflict")
             home_ok = True
         elif line.startswith("Attempting to load driver "):
-            if attempted or line != "Attempting to load driver uiautomator2...":
+            if not home_ok or attempted or line != "Attempting to load driver uiautomator2...":
                 raise RuntimeMismatch("runtime_driver_attempt_conflict")
             attempted = True
         elif line.startswith("Requiring driver at "):
@@ -49,7 +70,7 @@ def require_loaded_driver(startup, home, driver):
                 raise RuntimeMismatch("runtime_driver_success_conflict")
             loaded = True
         elif line.startswith("- uiautomator2@"):
-            if not loaded or line != "- uiautomator2@8.7.3 (automationName 'UiAutomator2')":
+            if listed or not loaded or line != "- uiautomator2@8.7.3 (automationName 'UiAutomator2')":
                 raise RuntimeMismatch("runtime_driver_inventory_conflict")
             listed = True
     for ok, name in ((home_ok,'home'),(attempted,'attempt'),(source,'source'),(loaded,'success'),(listed,'inventory')):
@@ -153,10 +174,10 @@ class NoRedirect(HTTPRedirectHandler):
         raise RuntimeMismatch("runtime_redirect")
 
 
-def listener_owned(pid, port):
+def listener_owned(pid, port, timeout=2):
     # Identity comes from the kernel, not an HTTP status document. No device I/O.
     result = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP:" + str(port),
-                             "-sTCP:LISTEN", "-Fp"], capture_output=True, text=True, timeout=2)
+                             "-sTCP:LISTEN", "-Fp"], capture_output=True, text=True, timeout=timeout)
     owners = {int(line[1:]) for line in result.stdout.splitlines() if line.startswith("p")}
     return result.returncode == 0 and owners == {pid}
 
@@ -222,18 +243,30 @@ class ManagedAppium:
             deadline = time.monotonic() + self.startup_seconds
             opener = build_opener(ProxyHandler({}), NoRedirect())
             pending = None
+            def remaining(cap):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise pending or RuntimeMismatch("managed_server_startup_timeout")
+                return min(cap, left)
+
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     raise RuntimeMismatch("managed_server_exited")
-                if listener_owned(self.process.pid, self.port):
+                if listener_owned(self.process.pid, self.port, timeout=remaining(2)):
                     try:
-                        with opener.open(Request(self.url + "/status"), timeout=1) as response:
-                            value = json.loads(response.read(65537))["value"]
+                        request = Request(self.url + "/status")
+                        timeout = remaining(1)
+                        with opener.open(request, timeout=timeout) as response:
+                            if time.monotonic() >= deadline:
+                                break
+                            value = read_status(response, remaining)
                     except (OSError, ValueError, KeyError):
                         pass
                     else:
                         if value.get("ready") is True and value.get("build", {}).get("version") == "3.9.0":
+                            remaining(1)
                             with (self.directory / "server-private.log").open("rb") as startup:
+                                remaining(1)
                                 block = startup.read(262145)
                             if len(block) > 262144:
                                 raise RuntimeMismatch("runtime_startup_log_limit")
@@ -243,9 +276,10 @@ class ManagedAppium:
                                 pending = exc
                             else:
                                 if (time.monotonic() < deadline and self.process.poll() is None
-                                        and listener_owned(self.process.pid, self.port) and time.monotonic() < deadline):
+                                        and listener_owned(self.process.pid, self.port, timeout=remaining(2))
+                                        and time.monotonic() < deadline):
                                     return self
-                time.sleep(0.05)
+                time.sleep(remaining(0.05))
             raise pending or RuntimeMismatch("managed_server_startup_timeout")
         except BaseException:
             self.close()

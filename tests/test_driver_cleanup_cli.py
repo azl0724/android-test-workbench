@@ -24,6 +24,7 @@ class CleanupCliTests(unittest.TestCase):
                 runtime=MagicMock();runtime.__enter__.return_value=runtime;runtime.process.poll.return_value=0
                 lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
                 http=Mock(quarantined=False,may_have_sent=True)
+                http.cleanup_exchange=('/session/synthetic','a'*32,'http-2',200)
                 http.request.side_effect=[{'value':{'sessionId':'synthetic'}},reply]
                 class Device:
                     metadata={}
