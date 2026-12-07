@@ -196,6 +196,80 @@ class Revision(unittest.TestCase):
     def test_bound_selector_before_adapter(self):
         self.check_bound_replay(check_selector=True)
 
+    def test_chained_selector_and_disconnect_privacy(self):
+        from unittest.mock import patch
+        from workbench import cli
+        from workbench.business_html import validated_recipe
+        def listing_then_disconnect(*args):
+            calls.append(args)
+            if args == ('devices','-l'):
+                return 'List of devices attached\nsynthetic-B device\n'
+            raise RuntimeError('device ' + args[1] + ' disconnected')
+        self.env.pop('ANDROID_SERIAL',None)
+        self.invoke('run','--package','dev.reader','--html-report','--output',self.root/'initial',code=2)
+        initial=json.loads(next((self.root/'initial').glob('*/report.json')).read_text())
+        argv=validated_recipe(initial)
+        self.assertNotIn('--serial',argv)
+        for via in ('environment','argument'):
+            with self.subTest(via=via):
+                calls=[]
+                out=self.root/via
+                extra=['--serial','synthetic-B'] if via=='argument' else []
+                with patch.dict(os.environ,ANDROID_SERIAL='synthetic-B' if not extra else ''), patch(
+                        'workbench.android.adb',side_effect=listing_then_disconnect):
+                    self.assertEqual(cli.main(argv+extra+['--output',str(out)]),2)
+                self.assertEqual(calls[0],('devices','-l'))
+                self.assertEqual(calls[1][:2],('-s','synthetic-B'))
+                archive=next(out.glob('*/report.json'))
+                for file in (archive,archive.with_suffix('.html')):
+                    self.assertNotIn('synthetic-B',file.read_text())
+                next_argv=validated_recipe(json.loads(archive.read_text()))
+                self.assertIn('--serial',next_argv)
+                i=next_argv.index('--serial')
+                with patch.dict(os.environ,ANDROID_SERIAL='synthetic-C'), patch(
+                        'workbench.android.adb',side_effect=AssertionError('unexpected query')) as query:
+                    for replacement in ([],next_argv[i:i+2],['--serial','  ']):
+                        self.assertEqual(cli.main(next_argv[:i]+replacement+next_argv[i+2:]
+                                                  +['--output',str(out/'retry')]),2)
+                    query.assert_not_called()
+
+    def test_producer_numbers_indistinguishable_fault_observations(self):
+        from unittest.mock import patch
+        from workbench import cli
+        from test_explore import Device, PKG, tree
+        class Dialog(Device):
+            metadata={}
+            def __init__(self, package, serial=None):
+                super().__init__({'home':tree('Hub',('Help',{})),
+                                  'fault':tree('System',('demo.reader keeps stopping',
+                                        {'resource-id':'android:id/alertTitle'}),('Close',
+                                        {'resource-id':'android:id/aerr_close'}),package='android')},
+                                 {('home','Help'):'fault'})
+            def __enter__(self): return self
+            def __exit__(self,*exc): pass
+        execute=cli.execute
+        with patch.object(cli,'execute',side_effect=lambda args:execute(args,Dialog)):
+            source=self.root/'source'; retest=self.root/'retest'
+            self.assertEqual(cli.main(['run','--package',PKG,'--output',str(source)]),1)
+            archive=next(source.glob('*/report.json')); issue=json.loads(archive.read_text())['issues'][0]['id']
+            self.assertEqual(cli.main(['retest','--report',str(archive),'--issue',issue,'--repeats','2',
+                                       '--output',str(retest),'--html-report']),1)
+        result=next(retest.glob('*/report.json')); data=json.loads(result.read_text())
+        html=result.with_suffix('.html').read_text()
+        self.assertIn('逐次明细完整 2/2',html)
+        self.assertIn('无可判定用例',html)
+        row,=data['exploration']['coverage']
+        a,b=row['attempts']
+        self.assertEqual([a['attempt'],b['attempt']],[1,2])
+        self.assertFalse(a['exit_detail'] or b['exit_detail'])
+        self.assertEqual({k:v for k,v in a.items() if k!='attempt'},
+                         {k:v for k,v in b.items() if k!='attempt'})
+        row['attempts']=[a]
+        data['exploration']['coverage'] += [copy.deepcopy(row),dict(row,path=[],attempts=[b])]
+        archive=self.root/'report.json'; archive.write_text(json.dumps(data))
+        self.invoke('report',archive,code=0)
+        self.assertIn('逐次明细部分 1/2',archive.with_suffix('.html').read_text())
+
     def test_original_execution_order(self):
         self.check_bound_replay(check_selector=False)
 

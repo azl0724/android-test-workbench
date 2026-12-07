@@ -488,7 +488,8 @@ def replay_fault(device, package, issue, *, repeats=1, evidence=None):
             or not isinstance(issue.get("id"), str) or not re.fullmatch(r"UI-[0-9a-f]{12}", issue["id"])
             or issue.get("package") != package or not isinstance(issue.get("path"), list)):
         raise ValueError("Expected a recorded system fault for the selected package")
-    attempts = [_replay_attempt(device, package, issue, n, evidence) for n in range(1, repeats + 1)]
+    attempts = [dict(_replay_attempt(device, package, issue, n, evidence), attempt=n)
+                for n in range(1, repeats + 1)]
     counts = Counter(a["status"] for a in attempts)
     status = next(iter(counts)) if len(counts) == 1 else "mixed"
     observed = repeats - counts["blocked"]

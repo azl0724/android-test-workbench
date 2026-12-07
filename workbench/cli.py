@@ -165,9 +165,14 @@ def execute(args, device_factory=AndroidDevice):
     # Snapshot the validated input before retest selects a rule or exploration adds one.
     handwritten = {r["id"]: fingerprint(r) for r in rules}
     retry = getattr(args, 'report_retry', None)
-    explicit = bool(args.serial or os.environ.get('ANDROID_SERIAL'))
+    # Incoming contract admits this invocation; outgoing recipe describes this
+    # invocation, including a selector supplied by the current environment.
+    env_serial = os.environ.get('ANDROID_SERIAL')
+    selected = args.serial or env_serial
+    required_by_parent = False
     if retry is not None:
-        rules, explicit = retry_contract.resolve(retry, rules, handwritten)
+        rules, required_by_parent = retry_contract.resolve(retry, rules, handwritten)
+    explicit = bool(selected) or required_by_parent
     order = [handwritten[r['id']] for r in rules]
     generated = []
     old = issue = None
@@ -204,12 +209,12 @@ def execute(args, device_factory=AndroidDevice):
                               "version": old.get("environment", {}).get("version")}
     try:
         entered = False
-        if retry is not None and explicit and (not args.serial or any(c.isspace() for c in args.serial)):
+        if required_by_parent and (not args.serial or any(c.isspace() for c in args.serial)):
             raise ValueError('复跑须显式重填 --serial')
         for field in ('serial', 'rules', 'report', 'issue', 'check_saved_item'):
             if retry is not None and str(getattr(args, field, None)) == 'REENTER_' + field.upper():
                 raise ValueError('复跑参数尚未重填：--' + field.replace('_', '-'))
-        with device_factory(package, serial=args.serial) as device:
+        with device_factory(package, serial=selected) as device:
             entered = True
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device)
@@ -264,7 +269,7 @@ def execute(args, device_factory=AndroidDevice):
                     message = '设备选择阶段: ' + error.reason
                 else:
                     private = [getattr(args, f[2:].replace('-', '_'), None) for f in recipe['reenter']]
-                    private.append(os.environ.get('ANDROID_SERIAL'))
+                    private.extend((args.serial, env_serial))
                     if any(v and str(v) in message for v in private):
                         message = type(error).__name__ + ': device initialization failed (private details omitted)'
             result["errors"].append(message)
