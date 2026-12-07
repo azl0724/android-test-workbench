@@ -13,6 +13,7 @@ from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
 from .helper_admission import verify_preinstalled_helpers
+from .guest_baseline import LockedGuestBaseline
 from .helper_terminal import trusted_receipt, terminal_confirmed
 
 CLEANUP_SECONDS = 5
@@ -79,7 +80,7 @@ def session_inputs(profile, limits):
 
 
 @contextmanager
-def owned_session(profile, limits, root, journal):
+def owned_session(profile, limits, root, journal, *, guest_transport=None):
     """Shared owned lifecycle, independent of DFS versus legacy report consumers.
 
     Callers first validate their explicit profile. A failed business assertion
@@ -90,13 +91,31 @@ def owned_session(profile, limits, root, journal):
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
     verify_toolchain(paths["sdk"], paths["java"])
-    verify_preinstalled_helpers(profile)
+    if guest_transport is None:
+        # No broker/transport configured: preserve the pre-lease failure path.
+        verify_preinstalled_helpers(profile)
     error = None
     cleanup_errors = []
     def cleanup_failure(phase, exc, reason=None):
         cleanup_errors.append((phase, exc, reason))
     state = {"clean": False}
     with DeviceLease(profile["serial"]) as lease:
+        if guest_transport is not None:
+            # Internal resource coordinator only, never a profile capability.
+            # Claim must supply the transport of this serial under this lock.
+            serial, claim_key, transport_id, open_socket = guest_transport.claim(lease)
+            require(serial == profile['serial'] and claim_key == lease.verification_key,
+                    'guest_transport_binding')
+            baseline = LockedGuestBaseline(lease, serial, transport_id, open_socket)
+            facts = baseline.read(time.monotonic()+min(5, limits['max_seconds']))
+            journal.append('guest_baseline', evidence_kind='observation_only', packages=facts)
+            require('present_owner_unknown' not in facts.values(), 'guest_preexisting_owner_unknown')
+            # Even an empty pidof result is not ownership. Retain all previous
+            # mandatory identity checks; no production provider is admitted.
+            verify_preinstalled_helpers(profile)
+            # This read-only integration supplies no causal launch/exit token.
+            # Keep it read-only even if the separate identity gate later opens.
+            raise ValueError('guest_launch_ownership_unverified')
         http = None
         session = None
         create_attempted = False
