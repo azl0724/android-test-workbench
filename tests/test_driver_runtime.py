@@ -103,6 +103,7 @@ class RuntimeTests(unittest.TestCase):
         def emit_startup(*args, **kwargs):
             home = kwargs["env"]["APPIUM_HOME"]
             lines = [f"The APPIUM_HOME environment variable: {home}",
+                     "Attempting to load driver uiautomator2...",
                      f"Requiring driver at {self.tree}/build/lib/index.js",
                      "AndroidUiautomator2Driver has been successfully loaded in 0.2s",
                      "- uiautomator2@8.7.3 (automationName 'UiAutomator2')"]

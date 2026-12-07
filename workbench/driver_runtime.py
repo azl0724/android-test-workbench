@@ -6,6 +6,7 @@ Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -20,18 +21,40 @@ class RuntimeMismatch(ValueError):
     pass
 
 
+class LoadPending(RuntimeMismatch):
+    """A complete startup line may still arrive before the deadline."""
+
+
 def require_loaded_driver(startup, home, driver):
-    """Read the fresh owned child's startup segment, never an installation log."""
-    lines = {line.partition("[Appium] ")[2].strip() for line in startup.splitlines()}
-    for reason, line in (
-        ("runtime_extension_home_mismatch", "The APPIUM_HOME environment variable: " + str(home)),
-        ("runtime_driver_source_mismatch", "Requiring driver at " + str(driver / "build/lib/index.js")),
-        ("runtime_driver_version_missing", "- uiautomator2@8.7.3 (automationName 'UiAutomator2')"),
-    ):
-        if line not in lines:
-            raise RuntimeMismatch(reason)
-    if not any(line.startswith("AndroidUiautomator2Driver has been successfully loaded in ") for line in lines):
-        raise RuntimeMismatch("runtime_driver_not_loaded")
+    home_ok = attempted = source = loaded = listed = False
+    for raw in startup.splitlines():
+        line = raw.partition("[Appium] ")[2].strip()
+        if line.startswith("The APPIUM_HOME environment variable:"):
+            if line != "The APPIUM_HOME environment variable: " + str(home):
+                raise RuntimeMismatch("runtime_extension_home_conflict")
+            home_ok = True
+        elif line.startswith("Attempting to load driver "):
+            if attempted or line != "Attempting to load driver uiautomator2...":
+                raise RuntimeMismatch("runtime_driver_attempt_conflict")
+            attempted = True
+        elif line.startswith("Requiring driver at "):
+            if source or not attempted or line != "Requiring driver at " + str(driver / "build/lib/index.js"):
+                raise RuntimeMismatch("runtime_driver_source_conflict")
+            source = True
+        elif line.startswith("Could not load driver "):
+            raise RuntimeMismatch("runtime_driver_load_failed")
+        elif " has been successfully loaded in " in line:
+            if not source or loaded or not re.fullmatch(
+                    r"AndroidUiautomator2Driver has been successfully loaded in \d+(?:\.\d+)?s", line):
+                raise RuntimeMismatch("runtime_driver_success_conflict")
+            loaded = True
+        elif line.startswith("- uiautomator2@"):
+            if not loaded or line != "- uiautomator2@8.7.3 (automationName 'UiAutomator2')":
+                raise RuntimeMismatch("runtime_driver_inventory_conflict")
+            listed = True
+    for ok, name in ((home_ok,'home'),(attempted,'attempt'),(source,'source'),(loaded,'success'),(listed,'inventory')):
+        if not ok:
+            raise LoadPending("runtime_driver_missing_" + name)
 
 
 def digest(path):
@@ -180,9 +203,10 @@ class ManagedAppium:
         command = [str(self.node), str(self.runtime / "node_modules/appium/build/lib/main.js")]
         self.log = (self.directory / "server-private.log").open("xb")
         try:
-            subprocess.run([*command, "driver", "install", "--source=local", str(self.candidate)],
-                           env=self.environment, cwd=self.directory, stdout=self.log, stderr=subprocess.STDOUT,
-                           timeout=self.startup_seconds, check=True)
+            with (self.directory / "registration-private.log").open("xb") as registration:
+                subprocess.run([*command, "driver", "install", "--source=local", str(self.candidate)],
+                               env=self.environment, cwd=self.directory, stdout=registration, stderr=subprocess.STDOUT,
+                               timeout=self.startup_seconds, check=True)
             # Registration must not modify the pinned code/dependencies.
             verify_code(self.runtime, self.candidate, self.node)
             verify_toolchain(self.sdk, self.java)
@@ -190,7 +214,6 @@ class ManagedAppium:
                 reservation.bind(("127.0.0.1", 0))
                 self.port = reservation.getsockname()[1]
             self.base_path = "/workbench-" + secrets.token_hex(16)
-            server_log_offset = self.log.tell()
             self.process = subprocess.Popen([*command, "--address", "127.0.0.1", "--port", str(self.port),
                 "--base-path", self.base_path, "--use-drivers", "uiautomator2", "--log-no-colors"],
                 env=self.environment, cwd=self.directory, stdout=self.log, stderr=subprocess.STDOUT)
@@ -198,6 +221,7 @@ class ManagedAppium:
             record_start(self.directory,self.process,self.url,self.identity)
             deadline = time.monotonic() + self.startup_seconds
             opener = build_opener(ProxyHandler({}), NoRedirect())
+            pending = None
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     raise RuntimeMismatch("managed_server_exited")
@@ -210,11 +234,19 @@ class ManagedAppium:
                     else:
                         if value.get("ready") is True and value.get("build", {}).get("version") == "3.9.0":
                             with (self.directory / "server-private.log").open("rb") as startup:
-                                startup.seek(server_log_offset)
-                                require_loaded_driver(startup.read(262144).decode(errors="replace"), home, self.candidate)
-                            return self
+                                block = startup.read(262145)
+                            if len(block) > 262144:
+                                raise RuntimeMismatch("runtime_startup_log_limit")
+                            try:
+                                require_loaded_driver(block.rpartition(b"\n")[0].decode(errors="replace"), home, self.candidate)
+                            except LoadPending as exc:
+                                pending = exc
+                            else:
+                                if (time.monotonic() < deadline and self.process.poll() is None
+                                        and listener_owned(self.process.pid, self.port) and time.monotonic() < deadline):
+                                    return self
                 time.sleep(0.05)
-            raise RuntimeMismatch("managed_server_startup_timeout")
+            raise pending or RuntimeMismatch("managed_server_startup_timeout")
         except BaseException:
             self.close()
             raise
