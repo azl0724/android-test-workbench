@@ -7,6 +7,7 @@ from urllib.parse import quote
 import stat
 import os
 import re
+import shlex
 from copy import deepcopy
 
 
@@ -123,12 +124,18 @@ def evidence_table(data, rules, run_root):
     for rule in rules:
         refs.extend((rule.get("rule_id"), ref) for ref in rule.get("evidence", []))
         for number, attempt in enumerate(rule.get("attempts", []), 1):
+            number = attempt.get('attempt', number)
             refs.extend((f"{rule.get('rule_id')}/attempt-{number}", ref)
                         for ref in attempt.get("evidence", []))
     for issue in data.get("issues", []):
         refs.extend((issue.get("id"), ref) for ref in issue.get("evidence", []))
     rows = []
+    emitted = set()
     for owner, ref in refs:
+        if isinstance(ref, str) and isinstance(owner, str):
+            if (owner, ref) in emitted:
+                continue
+            emitted.add((owner, ref))
         reason = "missing_or_unsafe_evidence"
         href = None
         if run_root is not None and isinstance(ref, str):
@@ -174,6 +181,8 @@ def render(data, *, run_root=None, rule_definitions=()):
         raise ValueError("unsupported business report schema")
     rules = projected_rules(data, rule_definitions)
     attempts, steps, receipts = [], [], []
+    seen = {}
+    conflicts = set()
     unexecuted = 0
     unexecuted_attempts = 0
     for rule in rules:
@@ -186,11 +195,27 @@ def render(data, *, run_root=None, rule_definitions=()):
         if not rule.get("attempts") and rule.get("assertion_kind") != "navigation_reachability":
             unexecuted += 1
         for number, attempt in enumerate(rule.get("attempts", []), 1):
+            number = attempt.get('attempt', number)
+            key = (rule.get('rule_id'), number)
+            if isinstance(key[0], str) and type(number) is int and number > 0:
+                if key in seen:
+                    prior, row = seen[key]
+                    if prior != (attempt, rule.get('assertion_kind')):
+                        conflicts.add(key[0])
+                        row.update(status='unknown', assertion_kind='unknown', actual='同一尝试身份的记录冲突')
+                        # Preserve the conflicting variant's receipts without counting it again.
+                        for group in ("actions", "navigation_actions", "assertions"):
+                            for entry in attempt.get(group, []):
+                                receipts.append(dict(rule=key[0], attempt=number, position=entry.get("step"),
+                                                     kind=group, receipt=entry.get("receipt")))
+                    continue
             attempts.append(dict(rule=rule.get("rule_id"), name=rule.get("name"), attempt=number,
                 assertion_kind=rule.get("assertion_kind", "business"),
                 status=attempt.get("status"), position=attempt.get("step"),
                 actual=attempt.get("actual", attempt.get("reason")), expected=attempt.get("expected"),
                 evidence_note=attempt.get("evidence_note")))
+            if isinstance(key[0], str) and type(number) is int and number > 0:
+                seen[key] = ((attempt, rule.get('assertion_kind')), attempts[-1])
             for group in ("actions", "navigation_actions", "assertions"):
                 for entry in attempt.get(group, []):
                     receipts.append(dict(rule=rule.get("rule_id"), attempt=number,
@@ -201,18 +226,31 @@ def render(data, *, run_root=None, rule_definitions=()):
     unclassified = [a for a in attempts if a['assertion_kind'] == 'unknown']
     navigation = [a for a in attempts if a['assertion_kind'] == 'navigation_reachability']
     cases = case_results(rules)
+    for case in cases:
+        if case['rule'] in conflicts:
+            case.update(status='unknown', reason='conflicting_attempt_identity')
     totals = Counter(a["status"] for a in cases)
     passed, failed = totals["passed"], totals["failed"]
     valid = passed + failed
     raw = Counter(a["status"] for a in attempts if isinstance(a.get("status"), str))
     startup = ""
     if data.get("startup_failure_stage") == "device_context_entry":
-        startup = ("<p>工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。"
+        exp = data.get('exploration', {})
+        contradictory = (attempts or data.get('validation', {}).get('execution_started')
+                         or any(exp.get(k) for k in ('pages', 'coverage', 'issues')) or data.get('issues'))
+        status_text = ("启动阶段标记与实录矛盾；保留已观察证据。" if contradictory else
+                       "工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。")
+        startup = (f"<p>{status_text}"
                    f"失败点：{cell(data.get('errors', []))}。</p>"
                    "<p>修复环境后以原参数重试；运行参数说明：<code>python -m workbench "
                    + ("retest" if data.get("mode") == "retest" else "run")
                    + " --help</code>。仅复核报告：在归档副本中执行 "
                    "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
+        recipe = data.get('retry_recipe', {})
+        if isinstance(recipe, dict) and isinstance(recipe.get('argv'), list) and all(
+                isinstance(arg, str) for arg in recipe['argv']):
+            startup += ("<p>复跑（先重新提供占位参数；输出到新运行目录）：<code>" +
+                        cell(shlex.join(['python', '-m', 'workbench', *recipe['argv']])) + "</code></p>")
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
     unknown = totals["unknown"]
     exploration = data.get("exploration", {})

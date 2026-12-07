@@ -10,6 +10,8 @@ import sys
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from workbench.business_html import evidence_open_supported
 
 
 class Links(HTMLParser):
@@ -47,7 +49,10 @@ def trial(out):
         links = Links()
         links.feed(html)
         if name == "buggy":
-            assert len(set(links.links)) == 2
+            if evidence_open_supported():
+                assert len(set(links.links)) == 2
+            else:
+                assert not links.links and "platform_safe_evidence_open_unavailable" in html
         for link in links.links:
             assert (folder / link).read_bytes() == (source / link).read_bytes()
         cli("report", archive, code=2)
@@ -60,7 +65,9 @@ def trial(out):
     html = (missing / "report.html").read_text()
     links = Links()
     links.feed(html)
-    assert not links.links and "missing_or_unsafe_evidence" in html
+    reason = ("missing_or_unsafe_evidence" if evidence_open_supported()
+              else "platform_safe_evidence_open_unavailable")
+    assert not links.links and reason in html
     cli("run", "--package", "dev.workbench.fixture.reader", "--html-report",
         "--output", out / "startup", code=2)
     report, = (out / "startup").glob("*/report.json")

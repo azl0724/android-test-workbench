@@ -23,6 +23,34 @@ def fingerprint(rule):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def retry_recipe(args):
+    """Argv, not shell code. Persist synthetic reader labels only; prompt for private inputs."""
+    argv = [args.command]
+    needed = []
+    def private(flag):
+        argv.extend([flag, 'REENTER_' + flag[2:].upper().replace('-', '_')])
+        needed.append(flag)
+    if args.command == 'run':
+        argv.extend(['--package', args.package])
+        for flag in ('max_pages', 'max_depth', 'max_actions'):
+            argv.extend(['--' + flag.replace('_', '-'), str(getattr(args, flag))])
+        if args.check_saved_item:
+            if args.package == 'dev.workbench.fixture.reader' and args.check_saved_item in ('Atlas', 'Harbor'):
+                argv.extend(['--check-saved-item', args.check_saved_item])
+            else:
+                private('--check-saved-item')
+    else:
+        private('--report')
+        private('--issue')
+    argv.extend(['--repeats', str(args.repeats)])
+    for flag in ('rules', 'serial'):
+        if getattr(args, flag, None):
+            private('--' + flag)
+    if getattr(args, 'html_report', False):
+        argv.append('--html-report')
+    return {'argv': argv, 'reenter': needed}
+
+
 def bounds(lo, hi):
     def convert(raw):
         value = int(raw)
@@ -149,6 +177,7 @@ def execute(args, device_factory=AndroidDevice):
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
     result['validation']['execution_started'] = False
+    recipe = retry_recipe(args)
     result['rule_classifications'] = {
         r['id']: dict(rule_hash=fingerprint(r), kind=rule_kind(r, package), source='validated_rule_definition/1')
         for r in rules}
@@ -194,12 +223,19 @@ def execute(args, device_factory=AndroidDevice):
     except (Exception, KeyboardInterrupt) as error:
         if not entered:
             result["startup_failure_stage"] = "device_context_entry"
+            result["retry_recipe"] = recipe
         interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
                           for a in r.get('attempts', []))
         if interrupted:
             result['errors'].append('KeyboardInterrupt')
         if not interrupted or not isinstance(error, KeyboardInterrupt):
-            result["errors"].append(str(error) or type(error).__name__)
+            message = str(error) or type(error).__name__
+            if not entered:
+                for flag in recipe['reenter']:
+                    value = getattr(args, flag[2:].replace('-', '_'), None)
+                    if value:
+                        message = message.replace(str(value), '[需重新提供]')
+            result["errors"].append(message)
     if (any(a.get('interrupted') for r in result['validation']['coverage'] for a in r.get('attempts', []))
             and 'KeyboardInterrupt' not in result['errors']):
         result['errors'].append('KeyboardInterrupt')
@@ -224,6 +260,8 @@ def main(argv=None):
             from .business_html import render
             folder = args.archive.parent
             data = json.loads(args.archive.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or data.get('mode') not in ('run', 'retest'):
+                raise ValueError('expected a run or retest report')
             html = render(data, run_root=folder)
             with (folder / "report.html").open("x", encoding="utf-8") as out:
                 out.write(html)
