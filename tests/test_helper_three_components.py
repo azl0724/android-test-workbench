@@ -35,6 +35,29 @@ class ThreeComponentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'helper_missing_or_extra'):
             validate_helper_identities(expected, expected, 'synthetic-grant')
 
+    def test_pinned_androidtest_zero_is_a_build_identity_not_a_default(self):
+        expected=self.identities()
+        test=REQUIRED[1]
+        expected[test].update(version_code=0,
+            signer_sha256='a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc',
+            installed_apk_sha256s=['f18ce4e6fc9ca7606875bca4f9739b2e1d3f0bf3544c432e071ff2d24f43ed31'])
+        validate_helper_identities(expected,copy.deepcopy(expected),'synthetic-grant')
+        for key,value in [('version_code',False),('version_code',None),('version_code',-1),
+                          ('installed_apk_sha256s',[]),('installed_apk_sha256s',['0'*64]),
+                          ('installed_apk_sha256s',expected[test]['installed_apk_sha256s']+['1'*64]),
+                          ('signer_sha256','f'*64),('authorization_ref','other')]:
+            wrong=copy.deepcopy(expected);wrong[test][key]=value
+            for authority in (expected,wrong):
+                with self.subTest(key=key,value=value),self.assertRaises(ValueError):
+                    validate_helper_identities(authority,wrong,'synthetic-grant')
+        for package in (REQUIRED[0],REQUIRED[2]):
+            wrong=copy.deepcopy(expected);wrong[package]=wrong[test]
+            with self.assertRaises(ValueError):
+                validate_helper_identities(wrong,wrong,'synthetic-grant')
+        del expected[test]['installed_apk_sha256s']
+        with self.assertRaises(ValueError):
+            validate_helper_identities(expected,expected,'synthetic-grant')
+
     def test_each_component_identity_and_owner_are_independent(self):
         expected = self.identities()
         for package in REQUIRED:

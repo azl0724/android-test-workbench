@@ -10,6 +10,11 @@ import json
 PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test',
             'io.appium.settings')
 
+# Installed versionCode 0 is meaningful only for this exact, monolithic
+# androidTest build. A debug certificate alone does not identify its bytes.
+_TEST_BASE = 'f18ce4e6fc9ca7606875bca4f9739b2e1d3f0bf3544c432e071ff2d24f43ed31'
+_TEST_SIGNER = 'a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc'
+
 
 def validate_helper_identities(expected, observed, authorization_ref):
     """Compare trusted verifier output, not user-supplied claims of installation.
@@ -22,9 +27,16 @@ def validate_helper_identities(expected, observed, authorization_ref):
     for values in (expected,observed):
         if not isinstance(values,dict) or set(values)!=set(PACKAGES):
             raise ValueError('helper_missing_or_extra')
-        for identity in values.values():
-            if (not isinstance(identity,dict) or set(identity)!={'version_code','signer_sha256','authorization_ref'} or
-                type(identity['version_code']) is not int or identity['version_code']<=0 or
+        for package, identity in values.items():
+            if not isinstance(identity,dict) or type(identity.get('version_code')) is not int:
+                raise ValueError('helper_identity_or_ownership_unknown')
+            fields={'version_code','signer_sha256','authorization_ref'}
+            if identity['version_code']==0:
+                fields.add('installed_apk_sha256s')  # complete installed set, base first
+                if (package!=PACKAGES[1] or identity.get('installed_apk_sha256s')!=[_TEST_BASE]
+                        or identity.get('signer_sha256')!=_TEST_SIGNER):
+                    raise ValueError('helper_unrecognized_zero_version_build')
+            if (set(identity)!=fields or identity['version_code']<0 or
                 not isinstance(identity['signer_sha256'],str) or
                 not re.fullmatch('[0-9a-f]{64}',identity['signer_sha256']) or
                 identity['authorization_ref']!=authorization_ref):
