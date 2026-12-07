@@ -28,3 +28,19 @@ production coordinator socket factory, guest launch-generation identity and
 independent termination tied to that session's DELETE remain outstanding.
 Do not start a helper to test this reader, infer guest exit from a host child,
 or return a trusted terminal receipt from baseline data.
+
+## Explicit Mac CLI read-only preflight
+
+`python -m workbench run --package PACKAGE --device-profile PROFILE --task-config TASK --guest-read-preflight --output OUT`
+or `python -m workbench retest --report REPORT --issue ISSUE --device-profile PROFILE --task-config TASK --guest-read-preflight --output OUT`
+(supply matching rules for an assertion retest). No serial or server address
+override. The private bound profile selects the device; the OS, not the
+profile, identifies the accepted TCP peer. Each connection must belong to
+the same user, same executable vnode as the pinned SDK adb and same process;
+a kernel watch invalidates the scope on exit or exec. Only IPv4 loopback 5037
+is contacted, under the lease, with no discovery, server autostart or restart.
+The serial-specific ADB selection returns the transport ID used for all reads.
+Read success publishes classifications only, returns the read-only lease and
+exits 2 (no UI test). Communication or identity loss after locking quarantines.
+This is distinct from session admission. Linux CI skips the macOS kernel-peer
+test; the synthetic Mac test uses isolated ports and a test executable pin.

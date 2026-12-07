@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 from uuid import uuid4
 import xml.etree.ElementTree as ET
@@ -50,6 +51,8 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--guest-read-preflight", action="store_true",
+                         help="只核对受控 Mac 既有 ADB 基线，出报告后停止，不建会话")
         cmd.add_argument("--driver-route", choices=("A","B"), default="B",
                          help="A: 专用官方驱动（当前策略冲突，启动前停止）；B: 既有保护型入口")
         cmd.add_argument("--device-profile", type=Path, help="私有且明确绑定任务的驱动配置")
@@ -156,6 +159,18 @@ def execute(args, device_factory=AndroidDevice):
         if getattr(args,'driver_route','B') == 'A':
             raise ValueError('driver_route_a_not_admitted: official UiAutomator2 8.7.3 requests global '
                              'policy changes on API >=28; no device queried or session created')
+        if getattr(args,'guest_read_preflight',False):
+            if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
+                raise ValueError('driver_explicit_scope_required')
+            from .driver_entry import load_scope
+            from .mac_guest_preflight import read_preflight
+            try:
+                profile,limits=load_scope(package,args.device_profile,args.task_config)
+                facts=read_preflight(profile,limits)
+            except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                raise ValueError('guest_preflight_io_unverified') from exc
+            result['guest_read_preflight']={'packages':facts,'session_created':False}
+            raise ValueError('guest_read_preflight_only: no session created')
         if getattr(args, 'device_profile', None) or getattr(args, 'task_config', None):
             if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
                 raise ValueError('driver_explicit_scope_required')
