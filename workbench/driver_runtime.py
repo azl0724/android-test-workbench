@@ -4,6 +4,8 @@ No arbitrary server URL or inherited Node/Appium configuration is admitted.
 Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
 """
 import hashlib
+from http.client import HTTPConnection
+from functools import partial
 import json
 import os
 import re
@@ -14,7 +16,7 @@ import stat
 import subprocess
 import time
 from .lifecycle_evidence import record_start
-from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
+from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, HTTPHandler, Request
 
 
 class RuntimeMismatch(ValueError):
@@ -23,6 +25,37 @@ class RuntimeMismatch(ValueError):
 
 class LoadPending(RuntimeMismatch):
     """A complete startup line may still arrive before the deadline."""
+
+
+class StatusConnection(HTTPConnection):
+    """One prebuilt, bodyless readiness GET. No buffered sendall or write retry."""
+    def __init__(self, *args, remaining, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.remaining = remaining
+
+    def send(self, data):
+        if not isinstance(data, bytes) or not data.startswith(b"GET ") or self.sock is not None:
+            raise RuntimeMismatch("unexpected_status_write")
+        self.timeout = self.remaining(1)
+        self.connect()
+        self.sock.setblocking(False)
+        self.remaining(1)  # Last controllable boundary, after connect and preparation.
+        if self.sock.send(data) != len(data):
+            raise RuntimeMismatch("incomplete_status_write")
+        self.sock.settimeout(self.remaining(1))
+
+
+class StatusHandler(HTTPHandler):
+    def __init__(self, remaining):
+        super().__init__()
+        self.remaining = remaining
+
+    def http_open(self, req):
+        return self.do_open(partial(StatusConnection, remaining=self.remaining), req)
+
+
+def status_opener(remaining):
+    return build_opener(ProxyHandler({}), NoRedirect(), StatusHandler(remaining))
 
 
 def read_status(response, remaining):
@@ -241,7 +274,6 @@ class ManagedAppium:
             self.url = f"http://127.0.0.1:{self.port}{self.base_path}"
             record_start(self.directory,self.process,self.url,self.identity)
             deadline = time.monotonic() + self.startup_seconds
-            opener = build_opener(ProxyHandler({}), NoRedirect())
             pending = None
             def remaining(cap):
                 left = deadline - time.monotonic()
@@ -249,6 +281,7 @@ class ManagedAppium:
                     raise pending or RuntimeMismatch("managed_server_startup_timeout")
                 return min(cap, left)
 
+            opener = status_opener(remaining)
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     raise RuntimeMismatch("managed_server_exited")

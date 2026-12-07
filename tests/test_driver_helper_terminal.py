@@ -1,6 +1,8 @@
 """Offline helper ownership and end-state checks; optional pinned Node integration."""
 import json
 import os
+from queue import Queue
+from threading import Thread
 import secrets
 from pathlib import Path
 import shutil
@@ -28,6 +30,12 @@ class HelperTerminalTests(unittest.TestCase):
             self.assertFalse(terminal_confirmed(r,**dict(ctx,**{k:'different'})))
         for i in range(len(r['events'])):
             self.assertFalse(terminal_confirmed(dict(r,events=r['events'][:i]+r['events'][i+1:]),**ctx))
+        pre=r['events'][:4]
+        for perm in ([0,1,3,2],[1,3,0,2],[1,0,2,3]):
+            self.assertTrue(terminal_confirmed(dict(r,events=[pre[i] for i in perm]+r['events'][4:]),**ctx))
+        for bad in ([pre[0],pre[0],*pre[2:]], [pre[2],pre[1],pre[0],pre[3]],
+                    [*pre[:3],pre[2]], [*pre[:3],pre[3][:2]+['other-lease']]):
+            self.assertFalse(terminal_confirmed(dict(r,events=bad+r['events'][4:]),**ctx))
         tail=r['events'][-4:]
         for perm in ([1,0,3,2],[1,3,0,2]):
             self.assertTrue(terminal_confirmed(dict(r,events=r['events'][:-4]+[tail[i] for i in perm]),**ctx))
@@ -45,12 +53,17 @@ class HelperTerminalTests(unittest.TestCase):
             http=Mock(quarantined=False,may_have_sent=True)
             receipt={}
             proc=None
+            messages=Queue()
+            def collect(stream):
+                try:
+                    for line in stream:
+                        if line.startswith('HOST_'):messages.put(line)
+                finally:messages.put(None)
             def message():
-                for line in proc.stdout:
-                    if line.startswith('HOST_'):
-                        kind, raw=line.split(' ',1)
-                        return kind,json.loads(raw)
-                self.fail('missing helper transcript')
+                line=messages.get(timeout=10)
+                self.assertIsNotNone(line,'missing helper transcript')
+                kind,raw=line.split(' ',1)
+                return kind,json.loads(raw)
             def request(method,url,*args,**kw):
                 nonlocal proc
                 if method=='POST':
@@ -62,6 +75,7 @@ class HelperTerminalTests(unittest.TestCase):
                             stderr=subprocess.STDOUT,text=True)
                         stack.enter_context(proc)
                         stack.callback(lambda:proc.kill() if proc.poll() is None else None)
+                        Thread(target=collect,args=(proc.stdout,),daemon=True).start()
                         kind, payload=message()
                         if kind=='HOST_CREATED':return {'value':{'sessionId':payload}}
                         receipt.update(payload)
@@ -89,6 +103,10 @@ class HelperTerminalTests(unittest.TestCase):
                 error=exc
             state=json.loads(next((root/'leases').glob('*.state')).read_text())
             healthy=scenario in ('normal','reverse')
+            if healthy:
+                order=[e[1] for e in receipt['events'] if e[0]=='preflight_stop_idle']
+                names=['io.appium.uiautomator2.server','io.appium.uiautomator2.server.test']
+                self.assertEqual(order,names if scenario=='normal' else names[::-1])
             self.assertEqual(state['status'],'clean' if healthy else 'active')
             if healthy:
                 self.assertIsNone(error)

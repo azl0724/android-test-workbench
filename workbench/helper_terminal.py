@@ -23,15 +23,29 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
     generation = receipt.get('generation')
     if not isinstance(generation,str) or not generation:
         return False
-    expected = ([['baseline_idle',pkg] for pkg in HELPERS] +
-                [['preflight_stop_idle',pkg] for pkg in HELPERS] +
-                [['start',generation,HELPERS[1]],['peer_post',generation],
-                 ['cleanup_dispatch',session,nonce],['peer_delete',generation,nonce],['exit',generation]])
     events=receipt.get('events')
-    if not isinstance(events,list) or events[:len(expected)]!=expected:
+    if not isinstance(events,list):
+        return False
+    # Each helper has its own idle -> STOP proof under this lease. Across
+    # helpers the callbacks may interleave; neither package covers the other.
+    preflight={pkg:'baseline_idle' for pkg in HELPERS}
+    offset=2*len(preflight)
+    for event in events[:offset]:
+        if not isinstance(event,list) or len(event)!=3:
+            return False
+        phase,pkg,claim=event
+        if not isinstance(pkg,str) or pkg not in preflight or phase!=preflight[pkg] or claim!=owner:
+            return False
+        if phase=='baseline_idle':
+            preflight[pkg]='preflight_stop_idle'
+        else:
+            del preflight[pkg]
+    core=[['start',generation,HELPERS[1]],['peer_post',generation],
+          ['cleanup_dispatch',session,nonce],['peer_delete',generation,nonce],['exit',generation]]
+    if preflight or events[offset:offset+len(core)]!=core:
         return False
     phases={pkg:'stop_owned' for pkg in HELPERS}
-    for event in events[len(expected):]:
+    for event in events[offset+len(core):]:
         if not isinstance(event,list) or len(event)!=3:
             return False
         phase,pkg,observed=event

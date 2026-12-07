@@ -9,6 +9,44 @@ from workbench.driver_runtime import RuntimeMismatch, require_loaded_driver
 
 
 class RuntimeEvidenceTests(unittest.TestCase):
+    def test_post_connect_deadline_at_wire(self):
+        from http.client import HTTPConnection
+        import socketserver
+        from threading import Thread
+        from workbench.driver_runtime import status_opener, read_status
+        for late in (False,True):
+            with self.subTest(late=late):
+                observed=[]; elapsed=[0]
+                class Sink(socketserver.StreamRequestHandler):
+                    def handle(self):
+                        first=self.rfile.readline()
+                        observed.append(first)
+                        if first:
+                            while self.rfile.readline() not in (b'\r\n',b''):pass
+                            body=b'{"value":{"ready":true}}'
+                            self.wfile.write(b'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n'+body)
+                with socketserver.TCPServer(('127.0.0.1',0),Sink) as server:
+                    server.timeout=2
+                    worker=Thread(target=server.handle_request,daemon=True);worker.start()
+                    connect=HTTPConnection.connect
+                    def prepared(conn):
+                        connect(conn)
+                        if late: elapsed[0]=2
+                    def remaining(cap):
+                        if elapsed[0]>=1:raise RuntimeMismatch('startup_timeout')
+                        return min(cap,1-elapsed[0])
+                    url='http://127.0.0.1:%d/status'%server.server_address[1]
+                    with patch.object(HTTPConnection,'connect',prepared):
+                        if late:
+                            with self.assertRaisesRegex(RuntimeMismatch,'startup_timeout'):
+                                with status_opener(remaining).open(url,timeout=1): pass
+                        else:
+                            with status_opener(remaining).open(url,timeout=1) as response:
+                                self.assertEqual(read_status(response,remaining),{'ready':True})
+                    worker.join(3)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(observed,[b'' if late else b'GET /status HTTP/1.1\r\n'])
+
     def test_loaded_and_each_missing_fact(self):
         lines = ["Welcome to Appium v3.9.0", "The APPIUM_HOME environment variable: /home",
                  "Attempting to load driver uiautomator2...",

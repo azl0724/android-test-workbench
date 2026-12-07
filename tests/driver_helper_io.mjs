@@ -22,7 +22,7 @@ for(const scenario of ['normal','reverse','early','delete-failed','partial-start
   if(scenario==='foreign-helper') owners.set(packages[0],'foreign');
   let created=false,peerDeleted=false,outerId,firstError=null,cleanupKey;
   const fail=k=>{unexpected.push(k);throw Error('unexpected I/O: '+k);};
-  for(const p of packages) if(owners.get(p)===null)events.push(['baseline_idle',p]);
+  for(const p of packages) if(owners.get(p)===null)events.push(['baseline_idle',p,owner]);
   axios.defaults.adapter=async cfg=>{
     assert.equal(cfg.method,'get');assert.match(cfg.url,/\/sessions$/);
     return {data:{value:[]},status:200,headers:{},config:cfg};
@@ -33,7 +33,10 @@ for(const scenario of ['normal','reverse','early','delete-failed','partial-start
     processExists:async p=>{assert.equal(p,packages[0]);return !peerDeleted && scenario!=='delete-failed';},
     forceStop:async p=>{
       assert.ok(packages.includes(p));
-      if(!created && owners.get(p)===null)events.push(['preflight_stop_idle',p]);
+      if(!created && owners.get(p)===null){
+        if(scenario==='reverse' && p===packages[0])await new Promise(r=>setImmediate(r));
+        events.push(['preflight_stop_idle',p,owner]);
+      }
       else if(created && owners.get(p)===gen){
         if(scenario==='reverse' && p===packages[0])await new Promise(r=>setImmediate(r));
         events.push(['stop_owned',p,gen]);owners.set(p,null);
