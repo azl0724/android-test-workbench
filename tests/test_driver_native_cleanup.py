@@ -1,4 +1,5 @@
 import json
+from helper_terminal_fixture import owned_end
 from unittest.mock import Mock,MagicMock,patch
 import unittest
 from contextlib import ExitStack
@@ -21,10 +22,12 @@ class NativeCleanupTests(unittest.TestCase):
             with self.subTest(name=name):
                 lease=MagicMock();lease.__enter__.return_value=lease
                 runtime=MagicMock();runtime.__enter__.return_value=runtime;runtime.process.poll.return_value=0
+                lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
                 http=Mock(quarantined=False,may_have_sent=True)
                 http.request.side_effect=[{'value':{'sessionId':'synthetic-session'}},cleanup]
                 with patch('workbench.driver_session.verify_code'),patch('workbench.driver_session.verify_toolchain'), \
                      patch('workbench.driver_session.verify_preinstalled_helpers'), \
+                     patch('workbench.driver_session.trusted_receipt',side_effect=owned_end), \
                      patch('workbench.driver_session.DeviceLease',return_value=lease), \
                      patch('workbench.driver_session.ManagedAppium',return_value=runtime), \
                      patch('workbench.driver_session.DeadlineHTTP',return_value=http), \
@@ -57,6 +60,8 @@ class NativeCleanupTests(unittest.TestCase):
                 lease=MagicMock();lease.__enter__.return_value=lease
                 runtime=MagicMock();runtime.__enter__.return_value=runtime
                 runtime.process.poll.return_value=None
+                lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
+                stack.enter_context(patch('workbench.driver_session.trusted_receipt',side_effect=owned_end))
                 runtime.process.kill.side_effect=lambda:setattr(runtime.process.poll,'return_value',-9)
                 http=Mock(quarantined=False,may_have_sent=True)
                 http.request.side_effect=[{'value':{'sessionId':'synthetic'}},{'value':None}]

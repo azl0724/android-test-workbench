@@ -1,0 +1,44 @@
+# Driver cleanup: outer acknowledgement versus a releasable lease
+
+This is host protocol evidence, not a device admission. The byte-pinned
+policy candidate is unchanged (`candidate_sha256` from
+`workbench/driver_runtime_pin.json`). No new observer, installation, or
+permission is enabled in production.
+
+An Appium DELETE returning null proves only the outer acknowledgement. The
+UiAutomator2 server can catch a peer DELETE error, continue stopping helpers,
+and return normally. A stopped host PID does not settle that uncertainty.
+After a sent create, release additionally requires an independently trusted
+receipt for this lease generation, owned runtime endpoint and session:
+both helper packages idle before claim; preflight touched only those idle
+helpers; owned instrumentation start, peer create and delete; instrument exit;
+both owned helper stops and independent idle observations at the end.
+Mismatch, partial start, missing terminal state, or unknown dispatch leaves
+the durable lease quarantined. A work error remains primary. No trusted live
+terminal observer exists here: production returns no receipt, never accepting
+a profile value, status response or log string as proof. The no-create path
+still has no device-side session to clean up.
+
+The optional host integration runs the pinned driver's create/delete **and**
+the actual UiAutomator2Server start/delete, leftover cleanup, instrumentation
+start/stop and termination wait. Only external transport, IPC, process/device
+I/O and port plumbing are doubled. The fixture captures boundary observations
+and the real Python lease records the decision on disk. Normal, swallowed peer
+DELETE plus work failure, partial start, missing terminal observation and foreign
+helper each run in a fresh Node process. Upstream's preliminary force-stop may
+target an already-running helper; the foreign-owner fixture detects that attempt
+and never represents it as an authorized stop. This test does not resolve that
+device-side ownership risk. Keep the separate production admission gate closed.
+
+To reproduce with an existing isolated, pinned runtime and candidate, set
+`WB_HOST_DRIVER_RUNTIME` and `WB_HOST_DRIVER_CANDIDATE` to their roots, use
+the pinned Node on PATH and run:
+
+```sh
+python -m unittest discover -s tests -p test_driver_helper_terminal.py -v
+```
+
+The candidate must resolve its hoisted dependencies from the matching runtime.
+Code, modules, candidate and Node hashes are verified before import. With no
+candidate configured, the real-method test is skipped, not counted as executed;
+the receipt and no-observer tests require no external packages.

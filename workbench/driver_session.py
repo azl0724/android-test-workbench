@@ -13,6 +13,7 @@ from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
 from .helper_admission import verify_preinstalled_helpers
+from .helper_terminal import trusted_receipt, terminal_confirmed
 
 CLEANUP_SECONDS = 5
 
@@ -148,8 +149,17 @@ def owned_session(profile, limits, root, journal):
             # The owned server has exited before this decision. Never reuse an
             # attempt with unconfirmed create/delete or an unknown dispatch.
             stopped = runtime.process is None or runtime.process.poll() is not None
-            no_creation_sent = not create_attempted or http is not None and http.may_have_sent is False
+            no_creation_sent = not create_attempted or (
+                session is None and http is not None and http.may_have_sent is False)
             clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
+            if clean and not no_creation_sent:
+                try:
+                    binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session)
+                    require(terminal_confirmed(trusted_receipt(runtime, lease, session), **binding),
+                            'driver_helper_terminal_unverified')
+                except BaseException as exc:
+                    clean = False
+                    cleanup_failure('helper_terminal', exc, 'driver_helper_terminal_unverified')
             state["clean"] = clean
             try:
                 record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
