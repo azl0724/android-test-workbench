@@ -1,8 +1,10 @@
 """Read-only local ADB preflight; no adb invocation, endpoint or trust flags."""
 import ctypes
+import errno
 from contextlib import closing,ExitStack
 import json
 import os
+import re
 from pathlib import Path
 import select
 import socket
@@ -78,10 +80,22 @@ def _verify_platform(platform, pin):
         raw=inventory.read(65537)
     check(len(raw)<=65536 and b'<!' not in raw and b'\x00' not in raw,'guest_toolchain_metadata')
     try:
-        pkg,=ET.fromstring(raw).findall('localPackage')
-        revision='.'.join(pkg.findtext('revision/'+k,'') for k in ('major','minor','micro'))
+        root=ET.fromstring(raw)
+        def named(node,name):
+            return [child for child in node.iter() if child.tag.split('}')[-1]==name]
+        pkg,=named(root,'localPackage')
+        rev,=named(root,'revision')
+        parts=list(rev)
+        check(pkg in list(root) and rev in list(pkg) and not rev.attrib
+              and not (rev.text or '').strip() and
+              [x.tag for x in parts]==['major','minor','micro'] and
+              all(not x.attrib and not len(x) and not (x.tail or '').strip()
+                  and re.fullmatch(r'0|[1-9][0-9]*',x.text or '') for x in parts),
+              'guest_toolchain_metadata')
+        revision='.'.join(x.text for x in parts)
+        lines=(platform/'source.properties').read_text(encoding='utf-8').splitlines()
         check(pkg.get('path')=='platform-tools' and pkg.get('obsolete')=='false' and
-              ('Pkg.Revision='+revision) in (platform/'source.properties').read_text().splitlines(),
+              [s for s in lines if s.strip().startswith('Pkg.Revision')]==['Pkg.Revision='+revision],
               'guest_toolchain_metadata')
     except (ET.ParseError,ValueError) as exc:
         raise GuestBaselineError('guest_toolchain_metadata') from exc
@@ -89,6 +103,36 @@ def _verify_platform(platform, pin):
         '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "adb"',
         str(platform/'adb')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
     check(result.returncode==0,'guest_toolchain_signature')
+
+
+_LOCAL_PEER=('127.0.0.1',5037)
+
+
+def _open_peer(lease,key,deadline,live):
+    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    try:
+        sock.setblocking(False)
+        lock=lease._verification_lock
+        def valid():
+            live()
+            check(key and key==lease.verification_key and lease.acquired and not lease.finished,
+                  'guest_lease_changed')
+            _remaining(deadline)
+        check(lock.acquire(timeout=_remaining(deadline)),'guest_read_deadline')
+        try:
+            valid()
+            rc=sock.connect_ex(_LOCAL_PEER)
+        finally:
+            lock.release()
+        if rc in (errno.EINPROGRESS,errno.EWOULDBLOCK,errno.EINTR):
+            check(select.select([],[sock],[],_remaining(deadline))[1],'guest_read_deadline')
+            rc=sock.getsockopt(socket.SOL_SOCKET,socket.SO_ERROR)
+        check(rc==0,'guest_peer_unverified')
+        valid()
+        return sock
+    except BaseException:
+        sock.close()
+        raise
 
 
 def read_preflight(profile, limits, *, qt_release=False):
@@ -112,13 +156,18 @@ def read_preflight(profile, limits, *, qt_release=False):
         with _ReadOnlyLease(serial) as lease, closing(select.kqueue()) as watch:
             _remaining(deadline)
             owner=None
+            key=lease.verification_key
+            revoked=False
             def live():
+                nonlocal revoked
+                check(not revoked and key==lease.verification_key and lease.acquired and not lease.finished,
+                      'guest_lease_changed')
                 image_stable()
-                check(lease.acquired and not lease.finished and not watch.control(None,1,0),'guest_service_changed')
+                revoked=bool(watch.control(None,1,0))
+                check(not revoked,'guest_service_changed')
             def connect(_timeout):
                 nonlocal owner
-                live()
-                sock=socket.create_connection(('127.0.0.1',5037),timeout=_remaining(deadline))
+                sock=_open_peer(lease,key,deadline,live)
                 try:
                     pid=_peer(sock,binary,deadline)
                     if owner is None:
@@ -132,7 +181,7 @@ def read_preflight(profile, limits, *, qt_release=False):
                 except BaseException:
                     sock.close()
                     raise
-            guard=wire_guard(lease,lease.verification_key,live)
+            guard=wire_guard(lease,key,live)
             with connect(None) as sock:
                 _service(sock,'host:tport:serial:'+serial,deadline,guard)
                 transport=struct.unpack('=Q',_recv(sock,8,deadline))[0]

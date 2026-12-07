@@ -17,6 +17,16 @@ class PayloadTests(unittest.TestCase):
         meta.write_bytes(good)
         with patch('workbench.mac_guest_preflight.subprocess.run',return_value=Mock(returncode=0)) as signature:
             _verify_platform(root,pin);signature.assert_called_once()
+            for ambiguous in (good.replace(b'</revision>',b'<preview>1</preview></revision>'),
+                              good.replace(b'<minor>',b'<major>99</major><minor>'),
+                              good.replace(b'</localPackage>',b'<revision/></localPackage>'),
+                              good.replace(b'</r>',b'<other><localPackage/></other></r>')):
+                with self.subTest(xml=ambiguous):
+                    meta.write_bytes(ambiguous)
+                    with self.assertRaisesRegex(ValueError,'guest_toolchain_metadata'):
+                        _verify_platform(root,pin)
+            signature.assert_called_once()
+            meta.write_bytes(good)
             adb.write_bytes(b'other')
             with self.assertRaisesRegex(ValueError,'guest_toolchain_pin'):_verify_platform(root,pin)
             adb.write_bytes(b'fixture-release');extra=root/'extra';extra.write_bytes(b'x')

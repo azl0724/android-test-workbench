@@ -30,6 +30,15 @@ comment is not that interface. Do not serialize the resource into Git, use a
 prior selection as a substitute, or enable the CLI until an actual handoff
 from the established issuer can be independently verified.
 
+For the rev1 handoff the dispatcher has corroborated the owner's selected
+resource; this is human-readable evidence, not a decision the local process
+can authenticate. Before any lock or connection the dispatcher must bind a
+fresh attempt to the exact selected resource, revision, issue, package and
+read-only operation, independently of the caller's profile. A Play listing
+selects an application distribution, not a device, signing-key baseline,
+installed version or grant to start a session. Test the currently delivered
+version separately from historical regression artifacts.
+
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
 real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB

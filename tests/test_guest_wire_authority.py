@@ -6,7 +6,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 
 from workbench.device_lease import DeviceLease
 from workbench.guest_baseline import (GuestBaselineError, _service, bounded_claim,
@@ -18,6 +18,26 @@ class WireTests(unittest.TestCase):
     def setUp(self):
         root=Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.lease=self.enterContext(DeviceLease('fixture',root))
+
+    def test_stale_generation_or_deadline_opens_no_peer_connection(self):
+        from workbench.mac_guest_preflight import _open_peer
+        import select
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0))
+            listener.listen()
+            with patch('workbench.mac_guest_preflight._LOCAL_PEER',listener.getsockname()):
+                key=self.lease.verification_key
+                for key_arg,deadline,reason in [('old',time.monotonic()+2,'lease_changed'),
+                                                (key,time.monotonic()-1,'read_deadline')]:
+                    with self.assertRaisesRegex(GuestBaselineError,reason):
+                        _open_peer(self.lease,key_arg,deadline,lambda:None)
+                    self.assertFalse(select.select([listener],[],[],0)[0])
+                with _open_peer(self.lease,key,time.monotonic()+2,lambda:None):
+                    accepted,_=listener.accept()
+                    accepted.close()
+                with self.assertRaisesRegex(GuestBaselineError,'lease_changed'):
+                    _open_peer(self.lease,key,time.monotonic()+2,self.lease.release)
+                self.assertFalse(select.select([listener],[],[],0)[0])
 
     def test_revoked_and_expired_final_send_zero_peer_bytes(self):
         for command in ('host:tport:serial:fixture','shell,v2,raw:pidof '+PACKAGES[0]):

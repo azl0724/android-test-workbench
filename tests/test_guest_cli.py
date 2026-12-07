@@ -42,7 +42,7 @@ class GuestCliTests(unittest.TestCase):
             self.addCleanup(lambda:(p.terminate(),p.wait()) if p.poll() is None else None)
             return p,int(p.stdout.readline())
         first,port=start();_,other=start();_,mismatch_port=start(True)
-        real=socket.create_connection
+        from workbench.mac_guest_preflight import _open_peer
         old=self.root/'old.json'
         old.write_text(json.dumps(dict(schema=1,package=self.package,issues=[dict(id='i',kind='app_error')])))
         serial=self.root/'selector';serial.write_text('synthetic-device\n');serial.chmod(0o600)
@@ -58,13 +58,13 @@ class GuestCliTests(unittest.TestCase):
                     ('run',False,True,False),('retest',False,True,False),('run',False,True,True),
                     ('run',True,False,False)]:
                 calls=[]
-                def connect(addr,timeout):
-                    self.assertEqual(addr,('127.0.0.1',5037))
+                def connect(*args):
                     choose=mismatch_port if mismatch else other if replace and calls else port
                     calls.append(choose)
-                    return real(('127.0.0.1',choose),timeout)
+                    with patch('workbench.mac_guest_preflight._LOCAL_PEER',('127.0.0.1',choose)):
+                        return _open_peer(*args)
                 extra=['--guest-read-preflight']+(['--report',str(old),'--issue','i'] if mode=='retest' else [])
-                with patch('workbench.mac_guest_preflight.socket.create_connection',side_effect=connect):
+                with patch('workbench.mac_guest_preflight._open_peer',side_effect=connect):
                     args=(parser().parse_args([mode,*(['--package',PACKAGE] if mode=='run' else
                         ['--report',str(archived),'--issue','i']), '--output',str(self.root/'out'),
                         '--guest-read-preflight','--guest-read-config',str(cfg)]) if narrow else self.args(mode,extra))
