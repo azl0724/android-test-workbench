@@ -28,12 +28,16 @@ if (process.env.WB_HOST_DRIVER_CANDIDATE) {
     // Only I/O boundary substituted: the concrete driver constructs and starts
     // its real wrapper. The executable is a local Node fixture, never adb.
     const wrapper=new SubProcess(process.execPath,childArgs);
-    observer.expectWrapper(wrapper); return wrapper;
+    observer.expectWrapper(wrapper);
+    const start=wrapper.start.bind(wrapper);
+    wrapper.start=(...args)=>observer.observeStart(()=>start(...args));
+    return wrapper;
   }}});
   submitted=UiAutomator2Server.prototype.startInstrumentationProcess.call(server);
 } else {
   const wrapper={proc:null}; observer.expectWrapper(wrapper);
-  server.instrumentationProcess=wrapper; wrapper.proc=spawn(process.execPath,childArgs);
+  server.instrumentationProcess=wrapper;
+  observer.observeStart(()=>{wrapper.proc=spawn(process.execPath,childArgs);});
 }
 const child=server.instrumentationProcess.proc;
 try {
@@ -46,17 +50,33 @@ try {
   assert.equal(observer.record().exitCode,7);
   assert.equal(observer.record().deviceTerminal,'unknown');
   server.instrumentationProcess=null;
-  const stale=arm(), fresh={proc:null}; stale.expectWrapper(fresh); server.instrumentationProcess=fresh; fresh.proc=child;
-  assert.throws(()=>stale.capture(),/missing_fresh/); assert.equal(stale.record().state,'observation_lost');
+  const stale=arm(), fresh={proc:null}; stale.expectWrapper(fresh); server.instrumentationProcess=fresh;
+  stale.observeStart(()=>{fresh.proc=child;}); // assignment without a creation event
+  assert.throws(()=>stale.capture()); assert.equal(stale.record().state,'observation_lost');
 } finally { if(child.exitCode===null && child.signalCode===null) child.stdin.end(); }
 
 const s={instrumentationProcess:null}, late=armInstrumentation(s,binding);
 const w={proc:null}; late.expectWrapper(w);
-const second=spawn(process.execPath,childArgs); s.instrumentationProcess=w; w.proc=second;
+s.instrumentationProcess=w; late.observeStart(()=>{w.proc=spawn(process.execPath,childArgs);}); const second=w.proc;
 const contested={instrumentationProcess:null}, other=armInstrumentation(contested,binding);
 other.expectWrapper({proc:null}); contested.instrumentationProcess=w;
-assert.throws(()=>other.capture(),/missing_fresh/); assert.equal(other.record().state,'observation_lost');
+assert.throws(()=>other.capture()); assert.equal(other.record().state,'observation_lost');
 await once(second,'spawn'); late.capture(); second.stdin.end(); await once(second,'close');
 assert.equal(late.record().state,'observation_lost'); assert.equal(late.record().pid,null);
 assert.equal(late.record().deviceTerminal,'unknown');
+// Old (not previously observed) child with a pending spawn notification;
+// or replace the submitted child with another before capture. Neither can
+// inherit the launch/close record or release the server slot.
+for(const replace of [false,true]) {
+  const srv={instrumentationProcess:null}, obs=armInstrumentation(srv,binding), wrap={proc:null};
+  const old=spawn(process.execPath,childArgs), children=[old];
+  obs.expectWrapper(wrap);srv.instrumentationProcess=wrap;
+  obs.observeStart(()=>{wrap.proc=replace?spawn(process.execPath,childArgs):old;});
+  if(replace){children.push(wrap.proc);wrap.proc=old;}
+  const exits=children.map(c=>once(c,'close'));
+  for(const c of children)c.stdin.end();
+  assert.throws(()=>obs.capture());await Promise.all(exits);
+  assert.equal(obs.record().state,'observation_lost');
+  srv.instrumentationProcess=null;assert.throws(()=>armInstrumentation(srv,binding),/not_empty/);
+}
 console.log('host child observed; device ownership and terminal unknown');

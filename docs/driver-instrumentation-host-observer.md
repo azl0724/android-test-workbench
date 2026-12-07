@@ -4,7 +4,11 @@
 device API, process discovery, signal, lease-release or session-create method.
 Under an already acquired device lease, arm one empty server slot with the
 device key, lease key and session correlation. Record the exact unstarted
-wrapper at the return of `adb.createSubProcess`. Capture the resulting native
+wrapper at the return of `adb.createSubProcess`. Wrap only its actual start
+submission in `observeStart`: Node's paired synchronous child-process spawn
+diagnostics must identify exactly one identical new native object. A wrapper
+assignment does not establish provenance. If the pinned Node runtime does not
+emit that pair, retain unknown. Capture the resulting native
 child handle synchronously after submitting `startInstrumentationProcess()`,
 before awaiting it. The generated observation generation is independent of PID.
 An already occupied slot, overlapping claim, substituted wrapper, reused handle
