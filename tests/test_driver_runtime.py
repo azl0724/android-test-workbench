@@ -100,11 +100,20 @@ class RuntimeTests(unittest.TestCase):
         response = MagicMock()
         response.__enter__.return_value.read.return_value = b'{"value":{"ready":true,"build":{"version":"3.9.0"}}}'
         opener = Mock(); opener.open.return_value = response
+        def emit_startup(*args, **kwargs):
+            home = kwargs["env"]["APPIUM_HOME"]
+            lines = [f"The APPIUM_HOME environment variable: {home}",
+                     f"Requiring driver at {self.tree}/build/lib/index.js",
+                     "AndroidUiautomator2Driver has been successfully loaded in 0.2s",
+                     "- uiautomator2@8.7.3 (automationName 'UiAutomator2')"]
+            kwargs["stdout"].write("".join(f"[Appium] {s}\n" for s in lines).encode())
+            kwargs["stdout"].flush()
+            return process
         with patch("workbench.driver_runtime.verify_code", return_value={}), \
                 patch("workbench.driver_runtime.verify_toolchain", return_value={}), \
                 patch.dict("os.environ", {"NODE_OPTIONS": "--require unwanted.js", "NODE_PATH": "foreign", "APPIUM_HOME": "foreign"}), \
                 patch("workbench.driver_runtime.subprocess.run") as registration, \
-                patch("workbench.driver_runtime.subprocess.Popen", return_value=process) as spawn, \
+                patch("workbench.driver_runtime.subprocess.Popen", side_effect=emit_startup) as spawn, \
                 patch("workbench.driver_runtime.listener_owned", return_value=True), \
                 patch("workbench.driver_runtime.build_opener", return_value=opener):
             with ManagedAppium(self.tree, self.tree, self.tree / "file", self.root / "out", self.tree, self.tree) as runtime:

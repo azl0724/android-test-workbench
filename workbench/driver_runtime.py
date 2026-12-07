@@ -20,6 +20,20 @@ class RuntimeMismatch(ValueError):
     pass
 
 
+def require_loaded_driver(startup, home, driver):
+    """Read the fresh owned child's startup segment, never an installation log."""
+    lines = {line.partition("[Appium] ")[2].strip() for line in startup.splitlines()}
+    for reason, line in (
+        ("runtime_extension_home_mismatch", "The APPIUM_HOME environment variable: " + str(home)),
+        ("runtime_driver_source_mismatch", "Requiring driver at " + str(driver / "build/lib/index.js")),
+        ("runtime_driver_version_missing", "- uiautomator2@8.7.3 (automationName 'UiAutomator2')"),
+    ):
+        if line not in lines:
+            raise RuntimeMismatch(reason)
+    if not any(line.startswith("AndroidUiautomator2Driver has been successfully loaded in ") for line in lines):
+        raise RuntimeMismatch("runtime_driver_not_loaded")
+
+
 def digest(path):
     h = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -176,6 +190,7 @@ class ManagedAppium:
                 reservation.bind(("127.0.0.1", 0))
                 self.port = reservation.getsockname()[1]
             self.base_path = "/workbench-" + secrets.token_hex(16)
+            server_log_offset = self.log.tell()
             self.process = subprocess.Popen([*command, "--address", "127.0.0.1", "--port", str(self.port),
                 "--base-path", self.base_path, "--use-drivers", "uiautomator2", "--log-no-colors"],
                 env=self.environment, cwd=self.directory, stdout=self.log, stderr=subprocess.STDOUT)
@@ -190,10 +205,14 @@ class ManagedAppium:
                     try:
                         with opener.open(Request(self.url + "/status"), timeout=1) as response:
                             value = json.loads(response.read(65537))["value"]
-                        if value.get("ready") is True and value.get("build", {}).get("version") == "3.9.0":
-                            return self
                     except (OSError, ValueError, KeyError):
                         pass
+                    else:
+                        if value.get("ready") is True and value.get("build", {}).get("version") == "3.9.0":
+                            with (self.directory / "server-private.log").open("rb") as startup:
+                                startup.seek(server_log_offset)
+                                require_loaded_driver(startup.read(262144).decode(errors="replace"), home, self.candidate)
+                            return self
                 time.sleep(0.05)
             raise RuntimeMismatch("managed_server_startup_timeout")
         except BaseException:
