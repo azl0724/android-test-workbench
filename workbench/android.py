@@ -102,12 +102,7 @@ class AndroidDevice:
             raise RuntimeError("This device already has an active session")
         requested = self._serial or os.environ.get("ANDROID_SERIAL")
         listing = adb("devices", "-l")
-        try:
-            serial = pick_device(listing, requested)
-        except RuntimeError:
-            if requested:
-                raise RuntimeError("指定设备未就绪（设备选择阶段）") from None
-            raise
+        serial = pick_device(listing, requested)
         output = adb("-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
                      "-a", _MAIN, "-c", _LAUNCHER, "-p", self.package)
         resolved = re.search(r"(?m)^([\w.]+)/([\w.$]+)\s*$", output)

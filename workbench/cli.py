@@ -11,6 +11,7 @@ from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 from .android import AndroidDevice
+from smoke_settings import DeviceSelectionError
 from .explore import explore
 from .rules import load_rules, run_rules, rule_kind
 
@@ -75,6 +76,7 @@ def parser():
     run.add_argument("--max-actions", type=bounds(0, 2000), default=40)
     replay = commands.add_parser("retest", help="复测上一次报告中的一个问题")
     replay.add_argument("--report", type=Path, required=True)
+    replay.add_argument("--expected-package", help="报告复跑时绑定原目标；普通手动复测可省略")
     replay.add_argument("--issue", required=True)
     compare = commands.add_parser("compare", help="离线对照旧报告与一次单问题复测")
     compare.add_argument("--baseline", type=Path, required=True)
@@ -163,6 +165,8 @@ def execute(args, device_factory=AndroidDevice):
     if args.command == "retest":
         old, issue, rules = replay_input(args, rules)
         package = old.get("package")
+        if getattr(args, 'expected_package', None) not in (None, package):
+            raise ValueError('复跑归档包与预期目标不符')
     else:
         package = args.package
         if args.check_saved_item is not None:
@@ -180,6 +184,8 @@ def execute(args, device_factory=AndroidDevice):
     result['validation']['execution_started'] = False
     recipe = retry_recipe(args)
     recipe['package'] = package
+    if args.command == 'retest':
+        recipe['argv'].extend(['--expected-package', package])
     result['rule_classifications'] = {
         r['id']: dict(rule_hash=fingerprint(r), kind=rule_kind(r, package), source='validated_rule_definition/1')
         for r in rules}
@@ -188,8 +194,9 @@ def execute(args, device_factory=AndroidDevice):
                               "version": old.get("environment", {}).get("version")}
     try:
         entered = False
-        if getattr(args, 'serial', None) == 'REENTER_SERIAL':
-            raise ValueError('请重新指定原设备；未尝试自动选择设备')
+        for field in ('serial', 'rules', 'report', 'issue', 'check_saved_item'):
+            if str(getattr(args, field, None)) == 'REENTER_' + field.upper():
+                raise ValueError('复跑参数尚未重填：--' + field.replace('_', '-'))
         with device_factory(package, serial=args.serial) as device:
             entered = True
             result["environment"] = dict(device.metadata)
@@ -228,6 +235,7 @@ def execute(args, device_factory=AndroidDevice):
         if not entered:
             result["startup_failure_stage"] = "device_context_entry"
             result["retry_recipe"] = recipe
+            result["retry_recipe_digest"] = fingerprint(recipe)
         interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
                           for a in r.get('attempts', []))
         if interrupted:
@@ -237,6 +245,8 @@ def execute(args, device_factory=AndroidDevice):
             if not entered:
                 if isinstance(error, FileNotFoundError) and error.filename == 'adb':
                     message = 'adb executable not found'
+                elif isinstance(error, DeviceSelectionError):
+                    message = '设备选择阶段: ' + error.reason
                 else:
                     private = [getattr(args, f[2:].replace('-', '_'), None) for f in recipe['reenter']]
                     private.append(os.environ.get('ANDROID_SERIAL'))

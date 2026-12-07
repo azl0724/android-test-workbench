@@ -128,6 +128,85 @@ class Revision(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
         self.assertEqual(len(list((out/'startup').glob('*/report.html'))),1)
 
+    def test_bound_retest_before_adapter(self):
+        source = READER/'buggy/report.json'
+        rules = READER/'buggy/generated-checks.json'
+        data = json.loads(source.read_text())
+        issue = next(i['id'] for i in data['issues'] if i['kind']=='business_assertion')
+        out = self.root/'original'
+        self.invoke('retest','--report',source,'--rules',rules,'--issue',issue,'--html-report','--output',out,code=2)
+        result = json.loads(next(out.glob('*/report.json')).read_text())
+        argv = result['retry_recipe']['argv']
+        self.assertEqual(argv[argv.index('--expected-package')+1],data['package'])
+        fake = self.root/'adb'
+        called = self.root/'called'
+        fake.write_text('#!/bin/sh\necho listing >> "'+str(called)+'"\nexit 1\n')
+        fake.chmod(0o700)
+        self.env['PATH']=str(self.root)
+        for flag,val in (('--report',source),('--rules',rules),('--issue',issue)):
+            argv[argv.index(flag)+1]=str(val)
+        self.invoke(*argv,'--output',self.root/'match',code=2)
+        self.assertEqual(called.read_text().splitlines(),['listing'])
+        wrong=self.root/'wrong.json'
+        data['package']='dev.other'
+        wrong.write_text(json.dumps(data))
+        argv[argv.index('--report')+1]=str(wrong)
+        self.invoke(*argv,'--output',self.root/'mismatch',code=2)
+        self.assertEqual(called.read_text().splitlines(),['listing'])
+        self.assertFalse((self.root/'mismatch').exists())
+
+    def test_rule_slot_and_unfilled_title(self):
+        rules=READER/'buggy/generated-checks.json'
+        rule=json.loads(rules.read_text()); rule['rules'][0]['id']='hand.reader'
+        path=self.root/'rules.json'; path.write_text(json.dumps(rule))
+        out=self.root/'out'
+        self.invoke('run','--package','dev.reader','--rules',path,'--check-saved-item','Demo Book',
+                    '--html-report','--output',out,code=2)
+        report=next(out.glob('*/report.json')); data=json.loads(report.read_text())
+        self.assertIn("--check-saved-item 'Demo Book'",report.with_suffix('.html').read_text())
+        argv=data['retry_recipe']['argv'].copy()
+        argv[argv.index('--rules')+1]=str(path)
+        fake=self.root/'adb'; called=self.root/'called'
+        fake.write_text('#!/bin/sh\necho called > "'+str(called)+'"\nexit 1\n'); fake.chmod(0o700)
+        self.env['PATH']=str(self.root)
+        self.invoke(*argv,'--output',self.root/'unfilled',code=2)
+        self.assertFalse(called.exists())
+        argv[argv.index('--check-saved-item')+1]='Demo Book'
+        self.invoke(*argv,'--output',self.root/'filled',code=2)
+        self.assertTrue(called.exists())
+        recipe=data['retry_recipe']; i=recipe['argv'].index('--rules')
+        del recipe['argv'][i:i+2]; recipe['reenter'].remove('--rules')
+        from workbench.cli import fingerprint
+        data['retry_recipe_digest']=fingerprint(recipe)  # hash alone is not authorization
+        archive=self.root/'report.json'; archive.write_text(json.dumps(data))
+        self.invoke('report',archive,code=0)
+        self.assertIn('复跑不可用',archive.with_suffix('.html').read_text())
+
+    def test_crash_summary_only(self):
+        data=json.loads((READER/'crash-repeat/report.json').read_text())
+        data.update(exploration={'summary':data['exploration']['summary']},issues=[],
+                    startup_failure_stage='device_context_entry')
+        archive=self.root/'report.json'; archive.write_text(json.dumps(data))
+        self.invoke('report',archive,code=0)
+        html=archive.with_suffix('.html').read_text()
+        for token in ('故障复现 2 次','标记与实录矛盾','无可判定用例','逐次'):
+            self.assertIn(token,html)
+        self.assertNotIn('用户动作 0，业务断言 0',html)
+
+    def test_selected_device_reason_codes(self):
+        fake=self.root/'adb'; called=self.root/'called'; self.env['PATH']=str(self.root)
+        for state in ('absent','offline','unauthorized'):
+            if called.exists(): called.unlink()
+            listing='B device' + ('' if state=='absent' else '\nprivate-A '+state)
+            fake.write_text('#!/bin/sh\necho "$*" >> "'+str(called)+'"\necho "'+listing+'"\n')
+            fake.chmod(0o700)
+            out=self.root/state
+            self.invoke('run','--package','dev.reader','--serial','private-A','--html-report','--output',out,code=2)
+            report=next(out.glob('*/report.json'))
+            self.assertEqual(json.loads(report.read_text())['errors'],['设备选择阶段: '+state])
+            self.assertNotIn('private-A',report.with_suffix('.html').read_text())
+            self.assertEqual(called.read_text().splitlines(),['devices -l'])
+
     def test_attempts_and_stage(self):
         base = json.loads((READER/'buggy/report.json').read_text())
         for variant in ('duplicate','second','conflict','shared','stage'):

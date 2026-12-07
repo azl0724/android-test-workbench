@@ -2,6 +2,7 @@
 from collections import Counter
 from html import escape
 import json
+import hashlib
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 import stat
@@ -128,6 +129,9 @@ def validated_recipe(data):
     recipe = data.get('retry_recipe')
     if not isinstance(recipe, dict):
         return None
+    encoded = json.dumps(recipe, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    if data.get('retry_recipe_digest') != hashlib.sha256(encoded).hexdigest():
+        return None
     argv, needed = recipe.get('argv'), recipe.get('reenter')
     mode, package = data.get('mode'), data.get('package')
     if (not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv)
@@ -138,12 +142,14 @@ def validated_recipe(data):
         return None
     private = {'--serial', '--rules'}
     required = {'--repeats'}
+    if data.get('rule_hashes') or data.get('rule_classifications'):
+        required.add('--rules')
     limits = {'--repeats': (1,20)}
     if mode == 'run':
         required.update(('--package','--max-pages','--max-depth','--max-actions'))
         limits.update({'--max-pages':(1,500),'--max-depth':(0,20),'--max-actions':(0,2000)})
     else:
-        required.update(('--report','--issue'))
+        required.update(('--report','--issue','--expected-package'))
         private.update(('--report','--issue'))
     seen, refill = set(), []
     i = 1
@@ -168,6 +174,8 @@ def validated_recipe(data):
             if not re.fullmatch(r'[0-9]{1,4}', value) or not lo <= int(value) <= hi:
                 return None
         elif mode == 'run' and flag == '--package' and value == package:
+            continue
+        elif mode == 'retest' and flag == '--expected-package' and value == package:
             continue
         elif (mode == 'run' and flag == '--check-saved-item' and
               package == 'dev.workbench.fixture.reader' and value in ('Atlas','Harbor')):
@@ -302,6 +310,14 @@ def render(data, *, run_root=None, rule_definitions=()):
         summary = exp.get('summary') or {}
         observed = {k: summary[k] for k in ('pages','actions','navigation_operations')
                     if isinstance(summary, dict) and type(summary.get(k)) is int and summary[k] > 0}
+        if data.get('mode') == 'retest' and isinstance(summary, dict):
+            if type(summary.get('attempts')) is int and summary['attempts'] > 0:
+                observed['attempts'] = summary['attempts']
+            statuses = summary.get('statuses')
+            if isinstance(statuses, dict):
+                observed.update({k:v for k,v in statuses.items() if k in
+                                ('reproduced','not_reproduced','not_observed','blocked')
+                                and type(v) is int and v > 0})
         contradictory = (attempts or observed or data.get('validation', {}).get('execution_started')
                          or any(exp.get(k) for k in ('pages', 'coverage', 'issues')) or data.get('issues'))
         status_text = ("启动阶段标记与实录矛盾；保留已观察证据。" if contradictory else
@@ -314,11 +330,16 @@ def render(data, *, run_root=None, rule_definitions=()):
                    "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
         if observed:
             startup += '<p>已有探索摘要：' + cell(observed) + '</p>'
+            if 'reproduced' in observed:
+                detail = '逐次明细缺失' if not exp.get('coverage') else '逐次结果以覆盖明细为准'
+                startup += f"<p>故障复现 {observed['reproduced']} 次（摘要；与启动标记冲突，{detail}）；非业务断言。</p>"
         argv = validated_recipe(data)
         if argv:
             startup += ("<p>复跑（先重新提供占位参数；输出到新运行目录）：<code>" +
                         cell(shlex.join(['python', '-m', 'workbench', *argv])) + "</code>。"
                         "重填字段（每个值作为一个 argv 参数）：" + cell(data['retry_recipe']['reenter']) + "</p>")
+            if '--check-saved-item' in data['retry_recipe']['reenter']:
+                startup += "<p>示例：把书名占位替换为单个参数；命令行写作 <code>--check-saved-item 'Demo Book'</code>。</p>"
         elif 'retry_recipe' in data:
             startup += '<p>复跑记录与报告或重填约束不符，复跑不可用。</p>'
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
