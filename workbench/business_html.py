@@ -2,12 +2,15 @@
 from collections import Counter
 from html import escape
 import json
+import hashlib
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 import stat
 import os
 import re
+import shlex
 from copy import deepcopy
+from . import retry_contract
 
 
 def evidence_open_supported():
@@ -117,18 +120,148 @@ def case_results(rules):
     return results
 
 
+def attempt_id(record):
+    value = record.get('attempt')
+    return value if type(value) is int and value > 0 else '编号待定'
+
+
+def fault_attempt_counts(data, exp, total):
+    """Legacy replay_fault emits one row for the selected issue, not additive rows."""
+    baseline = data.get('baseline') or {}
+    issue_id = baseline.get('issue') if isinstance(baseline, dict) else None
+    issues = [i for i in exp.get('issues', []) if isinstance(i, dict) and i.get('id') == issue_id]
+    if (not issue_id or len(issues) != 1 or issues[0].get('package') != data.get('package')
+            or issues[0].get('kind') not in ('ANR', 'app_error')
+            or not isinstance(issues[0].get('path'), list)):
+        return Counter()
+    issue = issues[0]
+    rows = [r for r in exp.get('coverage', []) if isinstance(r, dict)
+            and r.get('path') == issue['path'] and r.get('issue_id', issue_id) == issue_id
+            and r.get('label') == issue.get('title')]
+    # Copies corroborate a slot; never add slots across divergent copies.
+    common = None
+    for row in rows:
+        attempts = row.get('attempts')
+        slots = {}
+        for pos, a in enumerate(attempts if isinstance(attempts, list) else [], 1):
+            if not isinstance(a, dict) or a.get('status') not in (
+                    'reproduced','not_reproduced','not_observed','blocked'):
+                continue
+            if a.get('issue_id', issue_id) != issue_id or a.get('path', issue['path']) != issue['path']:
+                continue
+            number = a.get('attempt', pos)
+            if type(number) is int and 1 <= number <= total:
+                # Numbered attempts have an explicit identity. Old archives instead
+                # carry the process-exit observation; cosmetic differences are not IDs.
+                detail = a.get('exit_detail')
+                identity = (('attempt', number) if 'attempt' in a else
+                            ('exit', detail) if isinstance(detail, str) and detail.strip()
+                            else ('unidentified',))
+                value = (a['status'], identity)
+                slots[number] = value if slots.get(number, value) == value else None
+        facts = {(n, v) for n, v in slots.items() if v is not None}
+        common = facts if common is None else common & facts
+    # Identical unnumbered records also lack independent attempt identity.
+    return Counter(status for status, _ in {v for _, v in (common or ())})
+
+
+def validated_recipe(data):
+    """Never echo untrusted argv until every slot has a permitted meaning."""
+    recipe = data.get('retry_recipe')
+    if not isinstance(recipe, dict):
+        return None
+    encoded = json.dumps(recipe, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    if data.get('retry_recipe_digest') != hashlib.sha256(encoded).hexdigest():
+        return None
+    argv, needed = recipe.get('argv'), recipe.get('reenter')
+    mode, package = data.get('mode'), data.get('package')
+    if (not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv)
+            or argv[0] != mode or mode not in ('run', 'retest')
+            or recipe.get('package', package if mode == 'run' else None) != package
+            or not isinstance(package, str) or not re.fullmatch(r'[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)*', package)
+            or not isinstance(needed, list) or not all(isinstance(x, str) for x in needed)):
+        return None
+    private = {'--serial', '--rules'}
+    manifest = data.get('retry_input_rule_hashes')
+    selected = data.get('rule_hashes')
+    if (not isinstance(manifest, dict) or not isinstance(selected, dict)
+            or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v)
+                   or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', k)
+                   for k, v in manifest.items())
+            or any(manifest.get(k) != v for k, v in selected.items())
+            or (mode == 'run' and manifest != selected)):
+        return None
+    order, explicit = data.get('retry_input_order'), data.get('retry_requires_serial')
+    try:
+        token = retry_contract.encode(order, explicit)
+    except ValueError:
+        return None
+    if Counter(order) != Counter(manifest.values()) or explicit != ('--serial' in needed):
+        return None
+    required = {'--repeats', '--report-retry'}
+    if manifest or data.get('rule_classifications'):
+        required.add('--rules')
+    limits = {'--repeats': (1,20)}
+    if mode == 'run':
+        required.update(('--package','--max-pages','--max-depth','--max-actions'))
+        limits.update({'--max-pages':(1,500),'--max-depth':(0,20),'--max-actions':(0,2000)})
+    else:
+        required.update(('--report','--issue','--expected-package'))
+        private.update(('--report','--issue'))
+    seen, refill = set(), []
+    i = 1
+    while i < len(argv):
+        flag = argv[i]
+        i += 1
+        if flag in seen:
+            return None
+        seen.add(flag)
+        if flag == '--html-report':
+            continue
+        if i >= len(argv):
+            return None
+        value = argv[i]
+        i += 1
+        if flag in private or (mode == 'run' and flag == '--check-saved-item' and flag in needed):
+            if value != 'REENTER_' + flag[2:].upper().replace('-', '_'):
+                return None
+            refill.append(flag)
+        elif flag in limits:
+            lo, hi = limits[flag]
+            if not re.fullmatch(r'[0-9]{1,4}', value) or not lo <= int(value) <= hi:
+                return None
+        elif mode == 'run' and flag == '--package' and value == package:
+            continue
+        elif flag == '--report-retry' and value == token:
+            continue
+        elif mode == 'retest' and flag == '--expected-package' and value == package:
+            continue
+        elif (mode == 'run' and flag == '--check-saved-item' and
+              package == 'dev.workbench.fixture.reader' and value in ('Atlas','Harbor')):
+            continue
+        else:
+            return None
+    return argv if required <= seen and refill == needed else None
+
+
 def evidence_table(data, rules, run_root):
     """Link only existing regular PNGs under the supplied run's evidence directory."""
     refs = [("run", ref) for ref in data.get("evidence", [])]
     for rule in rules:
         refs.extend((rule.get("rule_id"), ref) for ref in rule.get("evidence", []))
         for number, attempt in enumerate(rule.get("attempts", []), 1):
+            number = attempt_id(attempt)
             refs.extend((f"{rule.get('rule_id')}/attempt-{number}", ref)
                         for ref in attempt.get("evidence", []))
     for issue in data.get("issues", []):
         refs.extend((issue.get("id"), ref) for ref in issue.get("evidence", []))
     rows = []
+    emitted = set()
     for owner, ref in refs:
+        if isinstance(ref, str) and isinstance(owner, str):
+            if (owner, ref) in emitted:
+                continue
+            emitted.add((owner, ref))
         reason = "missing_or_unsafe_evidence"
         href = None
         if run_root is not None and isinstance(ref, str):
@@ -174,6 +307,8 @@ def render(data, *, run_root=None, rule_definitions=()):
         raise ValueError("unsupported business report schema")
     rules = projected_rules(data, rule_definitions)
     attempts, steps, receipts = [], [], []
+    seen = {}
+    conflicts = set()
     unexecuted = 0
     unexecuted_attempts = 0
     for rule in rules:
@@ -186,11 +321,31 @@ def render(data, *, run_root=None, rule_definitions=()):
         if not rule.get("attempts") and rule.get("assertion_kind") != "navigation_reachability":
             unexecuted += 1
         for number, attempt in enumerate(rule.get("attempts", []), 1):
+            number = attempt_id(attempt)
+            key = (rule.get('rule_id'), number)
+            if isinstance(key[0], str) and type(number) is int and number > 0:
+                if key in seen:
+                    prior, row = seen[key]
+                    if prior != (attempt, rule.get('assertion_kind')):
+                        conflicts.add(key[0])
+                        row.update(status='unknown', assertion_kind='unknown', actual='同一尝试身份的记录冲突')
+                        # Preserve the conflicting variant's receipts without counting it again.
+                        for group in ("actions", "navigation_actions", "assertions"):
+                            for entry in attempt.get(group, []):
+                                receipts.append(dict(rule=key[0], attempt=number, position=entry.get("step"),
+                                                     kind=group, receipt=entry.get("receipt")))
+                    continue
             attempts.append(dict(rule=rule.get("rule_id"), name=rule.get("name"), attempt=number,
                 assertion_kind=rule.get("assertion_kind", "business"),
                 status=attempt.get("status"), position=attempt.get("step"),
                 actual=attempt.get("actual", attempt.get("reason")), expected=attempt.get("expected"),
                 evidence_note=attempt.get("evidence_note")))
+            if number == '编号待定':
+                attempts[-1].update(status='unknown', assertion_kind='unknown',
+                                    actual={'身份':'编号待定','实录':attempt.get('status'),
+                                            '实际':attempts[-1]['actual']})
+            if isinstance(key[0], str) and type(number) is int and number > 0:
+                seen[key] = ((attempt, rule.get('assertion_kind')), attempts[-1])
             for group in ("actions", "navigation_actions", "assertions"):
                 for entry in attempt.get(group, []):
                     receipts.append(dict(rule=rule.get("rule_id"), attempt=number,
@@ -201,9 +356,62 @@ def render(data, *, run_root=None, rule_definitions=()):
     unclassified = [a for a in attempts if a['assertion_kind'] == 'unknown']
     navigation = [a for a in attempts if a['assertion_kind'] == 'navigation_reachability']
     cases = case_results(rules)
+    for case in cases:
+        if case['rule'] in conflicts:
+            case.update(status='unknown', reason='conflicting_attempt_identity')
     totals = Counter(a["status"] for a in cases)
     passed, failed = totals["passed"], totals["failed"]
     valid = passed + failed
+    raw = Counter(a["status"] for a in attempts if isinstance(a.get("status"), str))
+    startup = ""
+    if data.get("startup_failure_stage") == "device_context_entry":
+        exp = data.get('exploration', {})
+        summary = exp.get('summary') or {}
+        observed = {k: summary[k] for k in ('pages','actions','navigation_operations')
+                    if isinstance(summary, dict) and type(summary.get(k)) is int and summary[k] > 0}
+        if data.get('mode') == 'retest' and isinstance(summary, dict):
+            if type(summary.get('attempts')) is int and summary['attempts'] > 0:
+                observed['attempts'] = summary['attempts']
+            statuses = summary.get('statuses')
+            if isinstance(statuses, dict):
+                observed.update({k:v for k,v in statuses.items() if k in
+                                ('reproduced','not_reproduced','not_observed','blocked')
+                                and type(v) is int and v > 0})
+        contradictory = (attempts or observed or data.get('validation', {}).get('execution_started')
+                         or any(exp.get(k) for k in ('pages', 'coverage', 'issues')) or data.get('issues'))
+        status_text = ("启动阶段标记与实录矛盾；保留已观察证据。" if contradictory else
+                       "工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。")
+        startup = (f"<p>{status_text}"
+                   f"失败点：{cell(data.get('errors', []))}。</p>"
+                   "<p>修复环境后以原参数重试；运行参数说明：<code>python -m workbench "
+                   + ("retest" if data.get("mode") == "retest" else "run")
+                   + " --help</code>。仅复核报告：在归档副本中执行 "
+                   "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
+        if observed:
+            startup += '<p>已有探索摘要：' + cell(observed) + '</p>'
+        argv = validated_recipe(data)
+        if argv:
+            startup += ("<p>复跑（先重新提供占位参数；输出到新运行目录）：<code>" +
+                        cell(shlex.join(['python', '-m', 'workbench', *argv])) + "</code>。"
+                        "重填字段（每个值作为一个 argv 参数）：" + cell(data['retry_recipe']['reenter']) + "</p>")
+            if '--check-saved-item' in data['retry_recipe']['reenter']:
+                startup += "<p>示例：把书名占位替换为单个参数；命令行写作 <code>--check-saved-item 'Demo Book'</code>。</p>"
+        elif 'retry_recipe' in data:
+            startup += '<p>复跑记录与报告或重填约束不符，复跑不可用。</p>'
+    exp = data.get('exploration') or {}
+    summary = exp.get('summary') or {}
+    if data.get('mode') == 'retest' and isinstance(summary, dict):
+        statuses = summary.get('statuses')
+        total = summary.get('attempts')
+        if (isinstance(statuses, dict) and type(statuses.get('reproduced')) is int
+                and statuses['reproduced'] > 0 and type(total) is int and total > 0):
+            actual = fault_attempt_counts(data, exp, total)
+            n = sum(actual.values())
+            label = ('缺失' if not n else '冲突' if n > total or
+                     any(v > statuses.get(k, 0) for k, v in actual.items()) else
+                     '完整' if n == total and actual == Counter(statuses) else '部分')
+            startup += (f"<p>故障复现 {statuses['reproduced']} 次（摘要）；"
+                        f"逐次明细{label} {n}/{total}；非业务断言。</p>")
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
     unknown = totals["unknown"]
     exploration = data.get("exploration", {})
@@ -239,6 +447,8 @@ main{max-width:1200px;margin:auto}header,section{background:white;padding:20px;m
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd;vertical-align:top;overflow-wrap:anywhere}
 </style><main><header><h1>Android 业务测试报告</h1>''' + (
         f"<p>包：{cell(data.get('package'))} · 模式：{cell(data.get('mode'))}</p>"
+        f"<p>原始尝试：通过 {raw['passed']} 次，失败 {raw['failed']} 次（按实录，不等于业务用例数）。</p>"
+        f"{startup}"
         f"<p>业务通过率（按唯一用例最终判定）：{rate}；用例 {len(cases)}，通过 {passed}，失败 {failed}，受阻 {totals['blocked']}，"
         f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}；导航尝试 {len(navigation)}；"
         f"导航计划 {sum(r.get('assertion_kind') == 'navigation_reachability' and not r.get('attempts') for r in rules)}；业务尝试 {len(business)}。</p>"

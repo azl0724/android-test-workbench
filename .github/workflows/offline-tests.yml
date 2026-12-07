@@ -47,3 +47,41 @@ jobs:
           name: comparisons-python-${{ matrix.python }}
           path: artifacts/comparisons
           if-no-files-found: error
+      - name: Stage public reader trial (only the two reports and their public PNGs)
+        if: github.event_name == 'pull_request' && matrix.python == '3.12'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          root=docs/acceptance/reader
+          p1=buggy/evidence/001-auto-library-persistence-step10-run1.png
+          p2=buggy/evidence/002-auto-library-persistence-step10-run2.png
+          # Reviewed fixture bytes from 0eadc6b9; never substitute a live report.
+          (cd "$root" && sha256sum -c - <<EOF
+          5f4df8f002e1b31e0ddb6f5bd5b26d0f27adf219f40d6afc2cf2e68046dc4124  buggy/report.json
+          c1884f06eed273eda0d4bf623bd778790caf1e4f9b2c426e9c2a94c761b7dc62  fixed-shelf/report.json
+          dcf8d1483d2aa6224c6d5124379ff23140f4840b9231a60dad754d8bb6e3c7da  $p1
+          dcf8d1483d2aa6224c6d5124379ff23140f4840b9231a60dad754d8bb6e3c7da  $p2
+          EOF
+          )
+          trial="$RUNNER_TEMP/reader-trial"
+          python scripts/reader_report_trial.py "$trial"
+          dest=artifacts/public-reader-trial
+          mkdir "$dest"
+          for file in buggy/report.html fixed-shelf/report.html "$p1" "$p2"; do
+            mkdir -p "$dest/$(dirname "$file")"
+            cp "$trial/$file" "$dest/$file"
+          done
+          {
+            echo '解压后分别打开 buggy/report.html 和 fixed-shelf/report.html；保留相对目录以读取截图。'
+            echo '历史公开夹具原始尝试：缺陷版两败、修复版两过。业务分类依据不足：无可判定用例。'
+            echo '仅离线报告试用，不是本轮真机、视觉或产品验收。'
+            printf 'pr_head=%s\nci_checkout=%s\n' "$PR_HEAD" "$(git rev-parse HEAD)"
+          } > "$dest/README.txt"
+      - name: Upload public reader HTML trial
+        if: github.event_name == 'pull_request' && matrix.python == '3.12'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-reader-html-trial
+          path: artifacts/public-reader-trial
+          if-no-files-found: error

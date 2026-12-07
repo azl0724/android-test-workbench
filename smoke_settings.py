@@ -21,6 +21,12 @@ def adb(*args):
     return result.stdout.strip()
 
 
+class DeviceSelectionError(RuntimeError):
+    def __init__(self, state):
+        self.reason = state if state in ('offline', 'unauthorized') else ('absent' if state is None else 'not_ready')
+        super().__init__('设备选择阶段: ' + self.reason)
+
+
 def pick_device(listing, requested):
     devices = {}
     for line in listing.splitlines():
@@ -29,7 +35,7 @@ def pick_device(listing, requested):
             devices[fields[0]] = fields[1]
     if requested:
         if devices.get(requested) != "device":
-            raise RuntimeError(f"{requested}: {devices.get(requested, 'not connected')}")
+            raise DeviceSelectionError(devices.get(requested))
         return requested
     ready = [serial for serial, state in devices.items() if state == "device"]
     if len(ready) != 1:
