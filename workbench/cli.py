@@ -35,6 +35,8 @@ def bounds(lo, hi):
 def parser():
     p = argparse.ArgumentParser(description="Android 黑盒功能探索、业务验证和问题复测")
     commands = p.add_subparsers(dest="command", required=True)
+    report = commands.add_parser("report", help="离线读取归档，在同目录新建 report.html（不覆盖）")
+    report.add_argument("archive", type=Path)
     run = commands.add_parser("run", help="探索已安装应用，可附加业务规则")
     run.add_argument("--package", required=True)
     run.add_argument("--check-saved-item", metavar="TITLE",
@@ -154,7 +156,9 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        entered = False
         with device_factory(package, serial=args.serial) as device:
+            entered = True
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device)
             result["evidence_notes"] = capture.notes
@@ -188,6 +192,8 @@ def execute(args, device_factory=AndroidDevice):
                 checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture, progress=retain)
                 retain(checked)
     except (Exception, KeyboardInterrupt) as error:
+        if not entered:
+            result["startup_failure_stage"] = "device_context_entry"
         interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
                           for a in r.get('attempts', []))
         if interrupted:
@@ -214,6 +220,15 @@ def execute(args, device_factory=AndroidDevice):
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
+        if args.command == "report":
+            from .business_html import render
+            folder = args.archive.parent
+            data = json.loads(args.archive.read_text(encoding="utf-8-sig"))
+            html = render(data, run_root=folder)
+            with (folder / "report.html").open("x", encoding="utf-8") as out:
+                out.write(html)
+            print(folder / "report.html")
+            return 0
         if args.command == "compare":
             from .compare import execute_compare
             code, folder = execute_compare(args)

@@ -204,6 +204,15 @@ def render(data, *, run_root=None, rule_definitions=()):
     totals = Counter(a["status"] for a in cases)
     passed, failed = totals["passed"], totals["failed"]
     valid = passed + failed
+    raw = Counter(a["status"] for a in attempts if isinstance(a.get("status"), str))
+    startup = ""
+    if data.get("startup_failure_stage") == "device_context_entry":
+        startup = ("<p>工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。"
+                   f"失败点：{cell(data.get('errors', []))}。</p>"
+                   "<p>修复环境后以原参数重试；运行参数说明：<code>python -m workbench "
+                   + ("retest" if data.get("mode") == "retest" else "run")
+                   + " --help</code>。仅复核报告：在归档副本中执行 "
+                   "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
     unknown = totals["unknown"]
     exploration = data.get("exploration", {})
@@ -239,6 +248,8 @@ main{max-width:1200px;margin:auto}header,section{background:white;padding:20px;m
 .scroll{overflow:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:8px;border-bottom:1px solid #ddd;vertical-align:top;overflow-wrap:anywhere}
 </style><main><header><h1>Android 业务测试报告</h1>''' + (
         f"<p>包：{cell(data.get('package'))} · 模式：{cell(data.get('mode'))}</p>"
+        f"<p>原始尝试：通过 {raw['passed']} 次，失败 {raw['failed']} 次（按实录，不等于业务用例数）。</p>"
+        f"{startup}"
         f"<p>业务通过率（按唯一用例最终判定）：{rate}；用例 {len(cases)}，通过 {passed}，失败 {failed}，受阻 {totals['blocked']}，"
         f"未执行用例 {totals['not_run']}，未知用例 {unknown}；无尝试规则 {unexecuted}，未执行尝试 {unexecuted_attempts}；导航尝试 {len(navigation)}；"
         f"导航计划 {sum(r.get('assertion_kind') == 'navigation_reachability' and not r.get('attempts') for r in rules)}；业务尝试 {len(business)}。</p>"
