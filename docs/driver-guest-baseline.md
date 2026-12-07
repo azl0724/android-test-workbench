@@ -39,6 +39,18 @@ selects an application distribution, not a device, signing-key baseline,
 installed version or grant to start a session. Test the currently delivered
 version separately from historical regression artifacts.
 
+`resource_receipt.py` is a recipient-side host primitive, **not** an
+enabled reader. It verifies a signature over the fixed package-presence
+operation and a fresh local lease challenge, checks expiry again after
+verification, and reserves the nonce durably using the lease's exclusive
+creation primitive. Its tests use disposable synthetic issuers. The CLI
+does not accept signed blobs or verification keys from users. Production
+still needs the authenticated dispatcher handoff before acquiring a lock,
+an independently provisioned issuer identity, and a lock-bound reply from
+that issuer after it compares its own resource record. Any future read must
+use the same unexpired lease and be confined to that single target package;
+the earlier multi-helper baseline is not the authorized operation.
+
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
 real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB
