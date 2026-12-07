@@ -24,7 +24,8 @@ class BaselineTests(unittest.TestCase):
                     with peer, peer.makefile('rb') as r:
                         peer.settimeout(2)
                         def service(): return r.read(int(r.read(4),16)).decode('ascii')
-                        self.assertEqual(service(),'host:transport-id:17'); peer.sendall(b'OKAY')
+                        self.assertEqual(service(),'host:tport:serial:fixture')
+                        peer.sendall(b'OKAY'+struct.pack('=Q',17))
                         command=service(); commands.append(command)
                         index=len(commands)-1
                         self.assertEqual(command,'shell,v2,raw:'+(
@@ -42,8 +43,7 @@ class BaselineTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
             root=Path(tmp); locks=root/'leases'; journal=Mock()
-            def claim(lease):
-                self.assertTrue(lease.acquired)
+            def claim(lease,deadline):
                 with self.assertRaises(LeaseBlocked):
                     with DeviceLease('fixture',locks):self.fail('not exclusive')
                 return 'fixture',('other' if name=='wrong-binding' else lease.verification_key),17,make_socket

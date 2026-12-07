@@ -120,6 +120,10 @@ def digest(path):
 
 
 def tree_digest(root, external_links=None):
+    return _tree_digest(root,external_links)
+
+
+def _tree_digest(root, external_links=None, *, sdk_inventory=False):
     """Hash every path/type/mode/content; symlinks may target only pinned trees.
 
     Directory links are not traversed. Their normalized target is bound instead;
@@ -131,6 +135,10 @@ def tree_digest(root, external_links=None):
     for path in sorted(root.rglob("*")):
         name = path.relative_to(root).as_posix()
         mode = path.lstat().st_mode
+        if sdk_inventory and name=='package.xml':
+            if not stat.S_ISREG(mode) or mode & 0o111 or not 0<path.stat().st_size<=65536:
+                raise RuntimeMismatch('guest_toolchain_metadata')
+            continue
         if stat.S_ISLNK(mode):
             target = path.resolve(strict=True)
             if target.is_relative_to(root):

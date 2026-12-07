@@ -10,10 +10,11 @@ import struct
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 from .device_lease import DeviceLease
-from .driver_runtime import tree_digest
-from .guest_baseline import GuestBaselineError, LockedGuestBaseline, _remaining, _recv, _service
+from .driver_runtime import tree_digest, _tree_digest
+from .guest_baseline import GuestBaselineError, LockedGuestBaseline, _remaining, _recv, _service, wire_guard
 
 
 def check(condition, reason):
@@ -67,6 +68,29 @@ def _platform_pin():
     return json.loads(Path(__file__).with_name('driver_toolchain_pin.json').read_bytes())['sdk']['platform-tools']
 
 
+def _verify_platform(platform, pin):
+    if tree_digest(platform)==pin:
+        return
+    # Only non-executable SDK inventory may be outside the frozen payload.
+    # The installed directory digest is never used as a new trust root.
+    check(_tree_digest(platform,sdk_inventory=True)==pin,'guest_toolchain_pin')
+    with (platform/'package.xml').open('rb') as inventory:
+        raw=inventory.read(65537)
+    check(len(raw)<=65536 and b'<!' not in raw and b'\x00' not in raw,'guest_toolchain_metadata')
+    try:
+        pkg,=ET.fromstring(raw).findall('localPackage')
+        revision='.'.join(pkg.findtext('revision/'+k,'') for k in ('major','minor','micro'))
+        check(pkg.get('path')=='platform-tools' and pkg.get('obsolete')=='false' and
+              ('Pkg.Revision='+revision) in (platform/'source.properties').read_text().splitlines(),
+              'guest_toolchain_metadata')
+    except (ET.ParseError,ValueError) as exc:
+        raise GuestBaselineError('guest_toolchain_metadata') from exc
+    result=subprocess.run(['/usr/bin/codesign','--verify','--strict','--all-architectures',
+        '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "adb"',
+        str(platform/'adb')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+    check(result.returncode==0,'guest_toolchain_signature')
+
+
 def read_preflight(profile, limits):
     check(sys.platform=='darwin','guest_mac_peer_verifier_unavailable')
     serial=profile['serial']
@@ -76,9 +100,11 @@ def read_preflight(profile, limits):
     pin=_platform_pin()
     with (platform/'adb').open('rb') as exe:
         binary=os.fstat(exe.fileno())
-        check(tree_digest(platform)==pin and os.path.samestat(binary,(platform/'adb').stat()),'guest_toolchain_pin')
+        _verify_platform(platform,pin)
+        check(os.path.samestat(binary,(platform/'adb').stat()),'guest_toolchain_pin')
+        deadline=time.monotonic()+min(30,limits['max_seconds'])
         with _ReadOnlyLease(serial) as lease, closing(select.kqueue()) as watch:
-            deadline=time.monotonic()+min(30,limits['max_seconds'])
+            _remaining(deadline)
             owner=None
             def live():
                 check(lease.acquired and not lease.finished and not watch.control(None,1,0),'guest_service_changed')
@@ -99,18 +125,20 @@ def read_preflight(profile, limits):
                 except BaseException:
                     sock.close()
                     raise
+            guard=wire_guard(lease,lease.verification_key,live)
             with connect(None) as sock:
-                _service(sock,'host:tport:serial:'+serial,deadline)
+                _service(sock,'host:tport:serial:'+serial,deadline,guard)
                 transport=struct.unpack('=Q',_recv(sock,8,deadline))[0]
             check(transport>0,'guest_transport_binding')
             with connect(None) as sock:
-                _service(sock,f'host-transport-id:{transport}:get-serialno',deadline)
+                _service(sock,f'host-transport-id:{transport}:get-serialno',deadline,guard)
                 header=_recv(sock,4,deadline)
                 check(all(c in b'0123456789abcdefABCDEF' for c in header) and
                       int(header,16)==len(serial),'guest_transport_binding')
                 check(_recv(sock,len(serial),deadline)==serial.encode('ascii'),'guest_transport_binding')
-            facts=LockedGuestBaseline(lease,serial,transport,connect).read(deadline)
+            facts=LockedGuestBaseline(lease,serial,transport,connect,live).read(deadline)
             live()
+            _remaining(deadline)
             # This phase dispatched only reads; never call session finish with
             # fabricated DELETE/server confirmations. Unknown errors quarantine.
             lease.finish_read_only_preflight()

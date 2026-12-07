@@ -13,7 +13,7 @@ from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
 from .helper_admission import verify_preinstalled_helpers
-from .guest_baseline import LockedGuestBaseline
+from .guest_baseline import LockedGuestBaseline, bounded_claim
 from .helper_terminal import trusted_receipt, terminal_confirmed
 
 CLEANUP_SECONDS = 5
@@ -99,15 +99,17 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     def cleanup_failure(phase, exc, reason=None):
         cleanup_errors.append((phase, exc, reason))
     state = {"clean": False}
+    if guest_transport is not None:
+        baseline_deadline=time.monotonic()+min(5,limits['max_seconds'])
     with DeviceLease(profile["serial"]) as lease:
         if guest_transport is not None:
             # Internal resource coordinator only, never a profile capability.
             # Claim must supply the transport of this serial under this lock.
-            serial, claim_key, transport_id, open_socket = guest_transport.claim(lease)
+            serial, claim_key, transport_id, open_socket = bounded_claim(guest_transport,lease,baseline_deadline)
             require(serial == profile['serial'] and claim_key == lease.verification_key,
                     'guest_transport_binding')
             baseline = LockedGuestBaseline(lease, serial, transport_id, open_socket)
-            facts = baseline.read(time.monotonic()+min(5, limits['max_seconds']))
+            facts = baseline.read(baseline_deadline)
             journal.append('guest_baseline', evidence_kind='observation_only', packages=facts)
             require('present_owner_unknown' not in facts.values(), 'guest_preexisting_owner_unknown')
             # Even an empty pidof result is not ownership. Retain all previous

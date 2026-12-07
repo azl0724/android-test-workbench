@@ -1,7 +1,7 @@
 # Lease-bound guest baseline (read only; not session admission)
 
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
-real DeviceLease, then calls `broker.claim(lease)`. The trusted coordinator
+real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB
 transport ID and a deadline-aware factory for fresh connected sockets to the
 **same authenticated, already running server instance**. A server restart must
@@ -12,6 +12,12 @@ The reader uses the [AOSP transport-ID selection protocol](https://android.googl
 and raw shell-v2 stdout/stderr/exit frames. The only queries are the registered
 runner for the fixed Server target and individual pidof queries for the three
 fixed packages. No whole-device inventory, PID persistence, mutation or retry.
+Each fresh socket selects the authorized serial and returns its transport ID
+on that very socket before the query. ID drift stops before sending shell
+bytes. Service frames are submitted once nonblocking, under the lease
+release/finish lock, with a final generation and monotonic deadline check.
+The deadline starts before local lease entry; an expired late broker result
+cannot dispatch. This is not a hard timeout for arbitrary filesystem I/O.
 No PID reported is a point observation, not proof of idleness; any pre-existing
 PID is unattributed. Permission, transport or malformed-response failures leave
 the lease quarantined. Neither an empty listing of processes nor package
@@ -68,3 +74,29 @@ ID before any guest query. This is a transport binding, not device attestation
 or evidence of exclusive ownership. Unknown/mismatched binding stops and
 quarantines the lease. A successful preflight still ends with exit 2 and zero
 UI actions. Session execution does not accept this read-only configuration.
+
+### macOS 37.0.1 provenance (host investigation, no device or service I/O)
+
+The platform payload pin entered local history at `c4e9f182578b6b85bd1b40f4828aee14910b0a82`.
+The preserved reference has 12 regular files: NOTICE.txt, adb, etc1tool,
+fastboot, hprof-conv, lib64/libc++.dylib, make_f2fs, make_f2fs_casefold,
+mke2fs, mke2fs.conf, source.properties and sqlite3. All twelve installed
+payloads match. The extra installed regular file is SDK inventory package.xml
+(revision 37.0.1); it is not a runtime binary. The preserved adb is a separate
+inode, so it cannot substitute for the running image's vnode identity.
+Only for the read-only preflight, the installed payload must reproduce the
+original full release tree pin after separating that single bounded,
+non-executable inventory record. Validate its package/revision and the
+installed adb's strict all-architecture Google code signature in that case.
+Session/toolchain pins and kernel peer checks stay unchanged.
+
+[Original cask manifest](https://github.com/Homebrew/homebrew-cask/blob/bb4b2aebdeb719308d9f2c0c2f5f0c4480879f4e/Casks/a/android-platform-tools.rb)
+records Darwin archive SHA-256 `7d009f4fb1a70ecaa52937ef4d68f5180c9578e9502fb985f000b50e01b4c9e2`;
+[revised manifest](https://github.com/Homebrew/homebrew-cask/blob/2c260110e51e945fb97bf7ec263db3c1d9a6d6ae/Casks/a/android-platform-tools.rb)
+records `ee39ad5967e95c2a07f04dbcbde96b1a0c916ba376096db5d2f498b7727a5d1d`.
+The independently retrieved Google versioned ZIP matches the latter. Nine
+binary file digests differ from the preserved payload; the two adb signatures
+have different signing timestamps but identical arm64 and x86_64 CodeDirectory
+hashes. This is not an approval for either arbitrary same-version builds or
+the revised archive: only the original pinned payload is accepted. The older
+ZIP itself was not obtained; historical archive digest is manifest evidence.

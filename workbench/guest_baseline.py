@@ -8,6 +8,8 @@ import hashlib
 import re
 import struct
 import time
+import threading
+from typing import NamedTuple
 
 from .helper_admission import PACKAGES
 
@@ -34,20 +36,63 @@ def _recv(sock, n, deadline):
     return bytes(result)
 
 
-def _service(sock, name, deadline):
+class ClaimTicket(NamedTuple):
+    key: str
+    verification_key: str
+
+
+def bounded_claim(broker, lease, deadline):
+    """Broker may only resolve a non-owning socket factory. A late response
+    has no reference to the live lease and cannot dispatch a guest request."""
+    ticket=ClaimTicket(lease.key,lease.verification_key)
+    ready=threading.Event()
+    result=[]
+    def resolve():
+        try:
+            _remaining(deadline)
+            result.append(broker.claim(ticket,deadline))
+        except Exception:
+            pass
+        finally:
+            ready.set()
+    _remaining(deadline)
+    threading.Thread(target=resolve,daemon=True).start()
+    ready.wait(_remaining(deadline))
+    _remaining(deadline)
+    if not result:raise GuestBaselineError('guest_claim_unavailable')
+    return result[0]
+
+
+def wire_guard(lease,key,extra=None):
+    def send(sock,frame,deadline):
+        sock.setblocking(False)
+        lock=lease._verification_lock  # same serialization as release/finish
+        if not lock.acquire(timeout=_remaining(deadline)):
+            raise GuestBaselineError('guest_read_deadline')
+        try:
+            if extra:extra()
+            if not key or not lease.acquired or lease.finished or key!=lease.verification_key:
+                raise GuestBaselineError('guest_lease_changed')
+            _remaining(deadline)
+            if sock.send(frame)!=len(frame):
+                raise GuestBaselineError('guest_short_write')
+        finally:lock.release()
+    return send
+
+
+def _service(sock, name, deadline, guard):
     raw = name.encode('ascii')
-    sock.settimeout(_remaining(deadline))
-    sock.sendall(f'{len(raw):04x}'.encode('ascii') + raw)
+    guard(sock,f'{len(raw):04x}'.encode('ascii')+raw,deadline)
     if _recv(sock, 4, deadline) != b'OKAY':
         raise GuestBaselineError('guest_service_unavailable')
 
 
-def _query(open_socket, transport, command, deadline, active):
+def _query(open_socket, serial, transport, command, deadline, guard):
     with open_socket(_remaining(deadline)) as sock:
-        active()
-        _service(sock, 'host:transport-id:'+str(transport), deadline)
-        active()
-        _service(sock, 'shell,v2,raw:'+command, deadline)
+        _service(sock,'host:tport:serial:'+serial,deadline,guard)
+        if struct.unpack('=Q',_recv(sock,8,deadline))[0]!=transport:
+            raise GuestBaselineError('guest_transport_binding')
+        _service(sock, 'shell,v2,raw:'+command, deadline,guard)
         out = bytearray()
         for _ in range(64):
             kind, size = struct.unpack('<BI', _recv(sock, 5, deadline))
@@ -67,11 +112,13 @@ def _query(open_socket, transport, command, deadline, active):
 
 class LockedGuestBaseline:
     """Read only snapshots, never an admission/idle/terminal receipt."""
-    def __init__(self, lease, serial, transport_id, open_socket):
+    def __init__(self, lease, serial, transport_id, open_socket, live=None):
         if (type(transport_id) is not int or transport_id <= 0 or not callable(open_socket)
                 or lease.key != hashlib.sha256(serial.encode()).hexdigest()):
             raise GuestBaselineError('guest_transport_binding')
         self.lease, self.key = lease, lease.verification_key
+        self.serial=serial
+        self.guard=wire_guard(lease,self.key,live)
         self.transport, self.open_socket = transport_id, open_socket
         self.used = False
         self._active()
@@ -86,7 +133,7 @@ class LockedGuestBaseline:
         self.used = True
         def read(command):
             self._active()
-            answer = _query(self.open_socket, self.transport, command, deadline, self._active)
+            answer = _query(self.open_socket,self.serial,self.transport,command,deadline,self.guard)
             self._active()
             _remaining(deadline)
             return answer

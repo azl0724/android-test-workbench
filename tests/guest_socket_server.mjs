@@ -11,7 +11,7 @@ const server=net.createServer(s=>{
       const q=buffer.subarray(4,4+n).toString();buffer=buffer.subarray(4+n);
       if(q==='host:tport:serial:synthetic-device'){
         const id=Buffer.alloc(8);id.writeBigUInt64LE(17n);
-        s.end(Buffer.concat([Buffer.from('OKAY'),id]));continue;
+        s.write(Buffer.concat([Buffer.from('OKAY'),id]));continue;
       }
       if(q==='host:transport-id:17'){s.write('OKAY');continue;}
       if(q==='host-transport-id:17:get-serialno'){
