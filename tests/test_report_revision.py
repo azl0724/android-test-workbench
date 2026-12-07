@@ -47,6 +47,87 @@ class Revision(unittest.TestCase):
         self.invoke('report',out/'comparison.json',code=2)
         self.assertFalse((out/'report.html').exists())
 
+    def test_private_selector_and_retry_slots(self):
+        fake = self.root/'adb'
+        called = self.root/'called'
+        fake.write_text('#!/bin/sh\necho "$1" >> "' + str(called) +
+                        '"\nprintf "List of devices attached\\nB device\\n"\n',encoding='utf-8')
+        fake.chmod(0o700)
+        self.env.update(PATH=str(self.root), ANDROID_SERIAL='private-A')
+        issue = json.loads((READER/'buggy/report.json').read_text())['issues'][0]['id']
+        for n, args in enumerate((
+            ['run','--package','dev.demo','--check-saved-item','private title'],
+            ['retest','--report',READER/'buggy/report.json','--issue',issue,'--serial','private-explicit'])):
+            out = self.root/str(n)
+            if n:
+                self.env['ANDROID_SERIAL'] = 'B'  # explicit unavailable target must still win
+            self.invoke(*args,'--html-report','--output',out,code=2)
+            report, = out.glob('*/report.json')
+            data = json.loads(report.read_text())
+            html = report.with_suffix('.html').read_text()
+            for private in ('private-A','private-explicit','private title'):
+                self.assertNotIn(private,html)
+            self.assertIn('设备选择阶段',html)
+            argv = data['retry_recipe']['argv']
+            self.assertEqual(argv[argv.index('--serial')+1],'REENTER_SERIAL')
+            if n == 0:
+                i = argv.index('--check-saved-item')+1
+                self.assertEqual(argv[i],'REENTER_CHECK_SAVED_ITEM')
+                from workbench.cli import parser
+                self.assertEqual(parser().parse_args(argv[:i]+['two words']+argv[i+1:]).check_saved_item,'two words')
+                self.env.pop('ANDROID_SERIAL')
+                before = called.read_bytes()
+                self.invoke(*argv,'--output',out/'again',code=2)
+                self.assertEqual(called.read_bytes(),before)
+                self.env['ANDROID_SERIAL']='private-A'
+        self.env['PATH'] = str(self.root/'empty')
+        out = self.root/'tool'
+        self.invoke('run','--package','dev.demo','--check-saved-item','adb','--html-report','--output',out,code=2)
+        self.assertIn('adb executable not found',next(out.glob('*/report.html')).read_text())
+
+    def test_invalid_recipe_and_summary(self):
+        out = self.root/'first'
+        self.invoke('run','--package','dev.demo','--serial','private','--output',out,code=2)
+        base = json.loads(next(out.glob('*/report.json')).read_text())
+        for i,(flag,value) in enumerate([('--package','dev.wrong'),('--serial','private-forged')]):
+            d = copy.deepcopy(base)
+            argv = d['retry_recipe']['argv']
+            argv[argv.index(flag)+1] = value
+            d['exploration']['summary'] = dict(pages=3,actions=5,navigation_operations=10)
+            folder = self.root/str(i)
+            folder.mkdir()
+            archive = folder/'report.json'
+            archive.write_text(json.dumps(d))
+            self.invoke('report',archive,code=0)
+            html=(folder/'report.html').read_text()
+            for token in ('复跑不可用','标记与实录矛盾','navigation_operations','10'):
+                self.assertIn(token,html)
+            self.assertNotIn(value,html)
+            self.assertNotIn('用户动作 0，业务断言 0',html)
+
+    def test_unidentified_attempt_both_orders(self):
+        for i in (0,1):
+            d=json.loads((READER/'buggy/report.json').read_text())
+            a,b=d['validation']['coverage'][0]['attempts']
+            del a['attempt']
+            d['validation']['coverage'][0]['attempts'] = [a,b] if i else [b,a]
+            folder=self.root/str(i)
+            folder.mkdir()
+            archive=folder/'report.json'
+            archive.write_text(json.dumps(d))
+            self.invoke('report',archive,code=0)
+            html=(folder/'report.html').read_text()
+            for token in ('原始尝试：通过 0 次，失败 1 次','编号待定','/attempt-2',b['evidence'][0]):
+                self.assertIn(token,html)
+
+    def test_ascii_locale_trial(self):
+        out=self.root/'trial'
+        p=subprocess.run([sys.executable,'scripts/reader_report_trial.py',out],cwd=ROOT,
+                         env=dict(self.env,LC_ALL='C',PYTHONUTF8='0',PYTHONCOERCECLOCALE='0'),
+                         capture_output=True,timeout=30)
+        self.assertEqual(p.returncode,0,p.stderr)
+        self.assertEqual(len(list((out/'startup').glob('*/report.html'))),1)
+
     def test_attempts_and_stage(self):
         base = json.loads((READER/'buggy/report.json').read_text())
         for variant in ('duplicate','second','conflict','shared','stage'):

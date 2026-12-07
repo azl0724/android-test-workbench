@@ -100,7 +100,14 @@ class AndroidDevice:
     def __enter__(self):
         if self._path is not None:
             raise RuntimeError("This device already has an active session")
-        serial = pick_device(adb("devices", "-l"), self._serial or os.environ.get("ANDROID_SERIAL"))
+        requested = self._serial or os.environ.get("ANDROID_SERIAL")
+        listing = adb("devices", "-l")
+        try:
+            serial = pick_device(listing, requested)
+        except RuntimeError:
+            if requested:
+                raise RuntimeError("指定设备未就绪（设备选择阶段）") from None
+            raise
         output = adb("-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
                      "-a", _MAIN, "-c", _LAUNCHER, "-p", self.package)
         resolved = re.search(r"(?m)^([\w.]+)/([\w.$]+)\s*$", output)

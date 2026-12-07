@@ -118,13 +118,72 @@ def case_results(rules):
     return results
 
 
+def attempt_id(record):
+    value = record.get('attempt')
+    return value if type(value) is int and value > 0 else '编号待定'
+
+
+def validated_recipe(data):
+    """Never echo untrusted argv until every slot has a permitted meaning."""
+    recipe = data.get('retry_recipe')
+    if not isinstance(recipe, dict):
+        return None
+    argv, needed = recipe.get('argv'), recipe.get('reenter')
+    mode, package = data.get('mode'), data.get('package')
+    if (not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv)
+            or argv[0] != mode or mode not in ('run', 'retest')
+            or recipe.get('package', package if mode == 'run' else None) != package
+            or not isinstance(package, str) or not re.fullmatch(r'[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)*', package)
+            or not isinstance(needed, list) or not all(isinstance(x, str) for x in needed)):
+        return None
+    private = {'--serial', '--rules'}
+    required = {'--repeats'}
+    limits = {'--repeats': (1,20)}
+    if mode == 'run':
+        required.update(('--package','--max-pages','--max-depth','--max-actions'))
+        limits.update({'--max-pages':(1,500),'--max-depth':(0,20),'--max-actions':(0,2000)})
+    else:
+        required.update(('--report','--issue'))
+        private.update(('--report','--issue'))
+    seen, refill = set(), []
+    i = 1
+    while i < len(argv):
+        flag = argv[i]
+        i += 1
+        if flag in seen:
+            return None
+        seen.add(flag)
+        if flag == '--html-report':
+            continue
+        if i >= len(argv):
+            return None
+        value = argv[i]
+        i += 1
+        if flag in private or (mode == 'run' and flag == '--check-saved-item' and flag in needed):
+            if value != 'REENTER_' + flag[2:].upper().replace('-', '_'):
+                return None
+            refill.append(flag)
+        elif flag in limits:
+            lo, hi = limits[flag]
+            if not re.fullmatch(r'[0-9]{1,4}', value) or not lo <= int(value) <= hi:
+                return None
+        elif mode == 'run' and flag == '--package' and value == package:
+            continue
+        elif (mode == 'run' and flag == '--check-saved-item' and
+              package == 'dev.workbench.fixture.reader' and value in ('Atlas','Harbor')):
+            continue
+        else:
+            return None
+    return argv if required <= seen and refill == needed else None
+
+
 def evidence_table(data, rules, run_root):
     """Link only existing regular PNGs under the supplied run's evidence directory."""
     refs = [("run", ref) for ref in data.get("evidence", [])]
     for rule in rules:
         refs.extend((rule.get("rule_id"), ref) for ref in rule.get("evidence", []))
         for number, attempt in enumerate(rule.get("attempts", []), 1):
-            number = attempt.get('attempt', number)
+            number = attempt_id(attempt)
             refs.extend((f"{rule.get('rule_id')}/attempt-{number}", ref)
                         for ref in attempt.get("evidence", []))
     for issue in data.get("issues", []):
@@ -195,7 +254,7 @@ def render(data, *, run_root=None, rule_definitions=()):
         if not rule.get("attempts") and rule.get("assertion_kind") != "navigation_reachability":
             unexecuted += 1
         for number, attempt in enumerate(rule.get("attempts", []), 1):
-            number = attempt.get('attempt', number)
+            number = attempt_id(attempt)
             key = (rule.get('rule_id'), number)
             if isinstance(key[0], str) and type(number) is int and number > 0:
                 if key in seen:
@@ -214,6 +273,10 @@ def render(data, *, run_root=None, rule_definitions=()):
                 status=attempt.get("status"), position=attempt.get("step"),
                 actual=attempt.get("actual", attempt.get("reason")), expected=attempt.get("expected"),
                 evidence_note=attempt.get("evidence_note")))
+            if number == '编号待定':
+                attempts[-1].update(status='unknown', assertion_kind='unknown',
+                                    actual={'身份':'编号待定','实录':attempt.get('status'),
+                                            '实际':attempts[-1]['actual']})
             if isinstance(key[0], str) and type(number) is int and number > 0:
                 seen[key] = ((attempt, rule.get('assertion_kind')), attempts[-1])
             for group in ("actions", "navigation_actions", "assertions"):
@@ -236,7 +299,10 @@ def render(data, *, run_root=None, rule_definitions=()):
     startup = ""
     if data.get("startup_failure_stage") == "device_context_entry":
         exp = data.get('exploration', {})
-        contradictory = (attempts or data.get('validation', {}).get('execution_started')
+        summary = exp.get('summary') or {}
+        observed = {k: summary[k] for k in ('pages','actions','navigation_operations')
+                    if isinstance(summary, dict) and type(summary.get(k)) is int and summary[k] > 0}
+        contradictory = (attempts or observed or data.get('validation', {}).get('execution_started')
                          or any(exp.get(k) for k in ('pages', 'coverage', 'issues')) or data.get('issues'))
         status_text = ("启动阶段标记与实录矛盾；保留已观察证据。" if contradictory else
                        "工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。")
@@ -246,11 +312,15 @@ def render(data, *, run_root=None, rule_definitions=()):
                    + ("retest" if data.get("mode") == "retest" else "run")
                    + " --help</code>。仅复核报告：在归档副本中执行 "
                    "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")
-        recipe = data.get('retry_recipe', {})
-        if isinstance(recipe, dict) and isinstance(recipe.get('argv'), list) and all(
-                isinstance(arg, str) for arg in recipe['argv']):
+        if observed:
+            startup += '<p>已有探索摘要：' + cell(observed) + '</p>'
+        argv = validated_recipe(data)
+        if argv:
             startup += ("<p>复跑（先重新提供占位参数；输出到新运行目录）：<code>" +
-                        cell(shlex.join(['python', '-m', 'workbench', *recipe['argv']])) + "</code></p>")
+                        cell(shlex.join(['python', '-m', 'workbench', *argv])) + "</code>。"
+                        "重填字段（每个值作为一个 argv 参数）：" + cell(data['retry_recipe']['reenter']) + "</p>")
+        elif 'retry_recipe' in data:
+            startup += '<p>复跑记录与报告或重填约束不符，复跑不可用。</p>'
     rate = f"{passed}/{valid} ({100*passed/valid:.1f}%)" if valid else "无可判定用例"
     unknown = totals["unknown"]
     exploration = data.get("exploration", {})

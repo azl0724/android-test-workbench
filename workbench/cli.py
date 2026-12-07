@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -44,7 +45,7 @@ def retry_recipe(args):
         private('--issue')
     argv.extend(['--repeats', str(args.repeats)])
     for flag in ('rules', 'serial'):
-        if getattr(args, flag, None):
+        if getattr(args, flag, None) or (flag == 'serial' and os.environ.get('ANDROID_SERIAL')):
             private('--' + flag)
     if getattr(args, 'html_report', False):
         argv.append('--html-report')
@@ -178,6 +179,7 @@ def execute(args, device_factory=AndroidDevice):
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
     result['validation']['execution_started'] = False
     recipe = retry_recipe(args)
+    recipe['package'] = package
     result['rule_classifications'] = {
         r['id']: dict(rule_hash=fingerprint(r), kind=rule_kind(r, package), source='validated_rule_definition/1')
         for r in rules}
@@ -186,6 +188,8 @@ def execute(args, device_factory=AndroidDevice):
                               "version": old.get("environment", {}).get("version")}
     try:
         entered = False
+        if getattr(args, 'serial', None) == 'REENTER_SERIAL':
+            raise ValueError('请重新指定原设备；未尝试自动选择设备')
         with device_factory(package, serial=args.serial) as device:
             entered = True
             result["environment"] = dict(device.metadata)
@@ -231,10 +235,13 @@ def execute(args, device_factory=AndroidDevice):
         if not interrupted or not isinstance(error, KeyboardInterrupt):
             message = str(error) or type(error).__name__
             if not entered:
-                for flag in recipe['reenter']:
-                    value = getattr(args, flag[2:].replace('-', '_'), None)
-                    if value:
-                        message = message.replace(str(value), '[需重新提供]')
+                if isinstance(error, FileNotFoundError) and error.filename == 'adb':
+                    message = 'adb executable not found'
+                else:
+                    private = [getattr(args, f[2:].replace('-', '_'), None) for f in recipe['reenter']]
+                    private.append(os.environ.get('ANDROID_SERIAL'))
+                    if any(v and str(v) in message for v in private):
+                        message = type(error).__name__ + ': device initialization failed (private details omitted)'
             result["errors"].append(message)
     if (any(a.get('interrupted') for r in result['validation']['coverage'] for a in r.get('attempts', []))
             and 'KeyboardInterrupt' not in result['errors']):
