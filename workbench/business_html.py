@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 from copy import deepcopy
+from . import retry_contract
 
 
 def evidence_open_supported():
@@ -124,6 +125,46 @@ def attempt_id(record):
     return value if type(value) is int and value > 0 else '编号待定'
 
 
+def fault_attempt_counts(data, exp, total):
+    """Legacy replay_fault emits one row for the selected issue, not additive rows."""
+    baseline = data.get('baseline') or {}
+    issue_id = baseline.get('issue') if isinstance(baseline, dict) else None
+    issues = [i for i in exp.get('issues', []) if isinstance(i, dict) and i.get('id') == issue_id]
+    if (not issue_id or len(issues) != 1 or issues[0].get('package') != data.get('package')
+            or issues[0].get('kind') not in ('ANR', 'app_error')
+            or not isinstance(issues[0].get('path'), list)):
+        return Counter()
+    issue = issues[0]
+    rows = [r for r in exp.get('coverage', []) if isinstance(r, dict)
+            and r.get('path') == issue['path'] and r.get('issue_id', issue_id) == issue_id
+            and r.get('label') == issue.get('title')]
+    # Copies corroborate a slot; never add slots across divergent copies.
+    common = None
+    for row in rows:
+        attempts = row.get('attempts')
+        slots = {}
+        for pos, a in enumerate(attempts if isinstance(attempts, list) else [], 1):
+            if not isinstance(a, dict) or a.get('status') not in (
+                    'reproduced','not_reproduced','not_observed','blocked'):
+                continue
+            if a.get('issue_id', issue_id) != issue_id or a.get('path', issue['path']) != issue['path']:
+                continue
+            number = a.get('attempt', pos)
+            if type(number) is int and 1 <= number <= total:
+                # Numbered attempts have an explicit identity. Old archives instead
+                # carry the process-exit observation; cosmetic differences are not IDs.
+                detail = a.get('exit_detail')
+                identity = (('attempt', number) if 'attempt' in a else
+                            ('exit', detail) if isinstance(detail, str) and detail.strip()
+                            else ('unidentified',))
+                value = (a['status'], identity)
+                slots[number] = value if slots.get(number, value) == value else None
+        facts = {(n, v) for n, v in slots.items() if v is not None}
+        common = facts if common is None else common & facts
+    # Identical unnumbered records also lack independent attempt identity.
+    return Counter(status for status, _ in {v for _, v in (common or ())})
+
+
 def validated_recipe(data):
     """Never echo untrusted argv until every slot has a permitted meaning."""
     recipe = data.get('retry_recipe')
@@ -150,8 +191,13 @@ def validated_recipe(data):
             or any(manifest.get(k) != v for k, v in selected.items())
             or (mode == 'run' and manifest != selected)):
         return None
-    manifest_digest = hashlib.sha256(json.dumps(manifest, sort_keys=True,
-        separators=(',', ':')).encode()).hexdigest()
+    order, explicit = data.get('retry_input_order'), data.get('retry_requires_serial')
+    try:
+        token = retry_contract.encode(order, explicit)
+    except ValueError:
+        return None
+    if Counter(order) != Counter(manifest.values()) or explicit != ('--serial' in needed):
+        return None
     required = {'--repeats', '--report-retry'}
     if manifest or data.get('rule_classifications'):
         required.add('--rules')
@@ -186,7 +232,7 @@ def validated_recipe(data):
                 return None
         elif mode == 'run' and flag == '--package' and value == package:
             continue
-        elif flag == '--report-retry' and value == manifest_digest:
+        elif flag == '--report-retry' and value == token:
             continue
         elif mode == 'retest' and flag == '--expected-package' and value == package:
             continue
@@ -359,10 +405,7 @@ def render(data, *, run_root=None, rule_definitions=()):
         total = summary.get('attempts')
         if (isinstance(statuses, dict) and type(statuses.get('reproduced')) is int
                 and statuses['reproduced'] > 0 and type(total) is int and total > 0):
-            actual = Counter(a['status'] for r in exp.get('coverage', []) if isinstance(r, dict)
-                             and isinstance(r.get('attempts'), list) for a in r['attempts']
-                             if isinstance(a, dict) and a.get('status') in
-                             ('reproduced','not_reproduced','not_observed','blocked'))
+            actual = fault_attempt_counts(data, exp, total)
             n = sum(actual.values())
             label = ('缺失' if not n else '冲突' if n > total or
                      any(v > statuses.get(k, 0) for k, v in actual.items()) else

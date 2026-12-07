@@ -193,6 +193,77 @@ class Revision(unittest.TestCase):
             self.assertIn(token,html)
         self.assertNotIn('用户动作 0，业务断言 0',html)
 
+    def test_bound_selector_before_adapter(self):
+        self.check_bound_replay(check_selector=True)
+
+    def test_original_execution_order(self):
+        self.check_bound_replay(check_selector=False)
+
+    def check_bound_replay(self, check_selector):
+        from unittest.mock import patch
+        from workbench import cli
+        first=dict(id='see', name='Observe', timeout=0, steps=[{'expect':{'text':'Visited'}}])
+        second=dict(id='mark', name='Mark', timeout=0,
+                    steps=[{'tap':{'text':'Mark'}},{'expect':{'text':'Visited'}}])
+        rules=self.root/'rules'; rules.write_text(json.dumps({'rules':[first,second]}))
+        self.env['ANDROID_SERIAL']='synthetic-A'
+        self.invoke('run','--package','dev.reader','--rules',rules,'--output',self.root/'source',code=2)
+        original=json.loads(next((self.root/'source').glob('*/report.json')).read_text())
+        self.assertNotIn('synthetic-A',json.dumps(original))
+        argv=original['retry_recipe']['argv'].copy()
+        argv[argv.index('--rules')+1]=str(rules)
+        slot=argv.index('--serial')
+        execute=cli.execute
+        calls=[]
+        class Device:
+            metadata={}
+            def __init__(self, package, serial=None):
+                calls.append(serial); self.visited=False
+            def __enter__(self): return self
+            def __exit__(self,*exc): pass
+            def restart(self): pass
+            def tap(self,_): self.visited=True
+            def source(self):
+                return '<node package="dev.reader" text="%s"/>' % ('Visited' if self.visited else 'Home')
+        with patch.dict(os.environ,ANDROID_SERIAL='synthetic-B'), patch.object(
+                cli,'execute',side_effect=lambda args:execute(args,Device)), patch.object(
+                cli,'explore',return_value=dict(issues=[],coverage=[],pages=[])):
+            if check_selector:
+                for replacement in ([],['--serial',''],['--serial','  '],argv[slot:slot+2]):
+                    self.assertEqual(cli.main(argv[:slot]+replacement+argv[slot+2:]+
+                                              ['--output',str(self.root/'invalid')]),2)
+                    self.assertEqual(calls,[])
+            argv[slot+1]='synthetic-C'
+            for n, sequence in enumerate(([first,second],[second,first])):
+                rules.write_text(json.dumps({'rules':sequence}))
+                out=self.root/str(n)
+                self.assertEqual(cli.main(argv+['--output',str(out)]),1)
+                report=json.loads(next(out.glob('*/report.json')).read_text())
+                self.assertEqual([(r['rule_id'],r['status']) for r in report['validation']['coverage']],
+                                 [('see','failed'),('mark','passed')])
+            self.assertEqual(calls,['synthetic-C']*2)
+        from workbench.business_html import validated_recipe
+        for key in ('retry_input_order','retry_requires_serial'):
+            stripped=original.copy(); del stripped[key]
+            self.assertIsNone(validated_recipe(stripped))
+
+    def test_fault_rows_do_not_add_attempts(self):
+        for kind in ('duplicate','foreign','wrong-issue','ambiguous'):
+            d=json.loads((READER/'crash-repeat/report.json').read_text())
+            row=d['exploration']['coverage'][0]
+            second=copy.deepcopy(row)
+            row['attempts']=row['attempts'][:1]
+            if kind=='duplicate': second=copy.deepcopy(row)
+            if kind=='foreign': second['path']=[{'tap':{'text':'Other'}}]
+            if kind=='wrong-issue': second['issue_id']='unrelated'
+            d['exploration']['coverage'].append(second)
+            folder=self.root/kind; folder.mkdir(); archive=folder/'report.json'
+            archive.write_text(json.dumps(d)); self.invoke('report',archive,code=0)
+            html=archive.with_suffix('.html').read_text()
+            self.assertIn('逐次明细部分 1/2',html)
+            self.assertIn('故障复现 2 次',html)
+            self.assertIn('无可判定用例',html)
+
     def test_report_retry_exact_loaded_rules(self):
         first = dict(id='one',name='One',steps=[{'expect':{'text':'A'}}])
         second = dict(first,id='two')
