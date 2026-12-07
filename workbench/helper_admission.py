@@ -129,8 +129,14 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
             return super().consume()
 
     def _current_authority(self):
-        if self._authority()!=dict(authorization_ref=self._authorization,components=self._expected):
+        current=self._authority()
+        if (not isinstance(current,dict) or set(current)!={'authorization_ref','components'}
+                or current['authorization_ref']!=self._authorization):
             raise ValueError('helper_authority_changed')
+        try:
+            validate_helper_identities(self._expected,current['components'],self._authorization)
+        except ValueError as exc:
+            raise ValueError('helper_authority_changed') from exc
 
     def _fresh_time(self):
         now=self._clock()

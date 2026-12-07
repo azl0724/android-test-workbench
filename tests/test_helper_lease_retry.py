@@ -31,6 +31,28 @@ class HelperLeaseRetryTests(unittest.TestCase):
         files=list(self.root.glob('*.verification.*'));self.assertEqual(len(files),1)
         self.assertIn(b'"status": "reserved"',files[0].read_bytes())
 
+    def test_zero_build_authority_must_be_typed_at_each_read(self):
+        self.expected[PACKAGES[1]].update(version_code=0,
+            signer_sha256='a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc',
+            installed_apk_sha256s=['f18ce4e6fc9ca7606875bca4f9739b2e1d3f0bf3544c432e071ff2d24f43ed31'])
+        good=dict(authorization_ref='grant',components=self.expected)
+        for index,value in enumerate((False,0.0)):
+            for phase in (0,1):
+                with self.subTest(value=value,phase=phase):
+                    replies=[copy.deepcopy(good),copy.deepcopy(good)]
+                    replies[phase]['components'][PACKAGES[1]]['version_code']=value
+                    key=f'bad-{index}-{phase}'
+                    self.provider.reset_mock()
+                    with self.assertRaisesRegex(ValueError,'authority_changed'):
+                        self.attempt(attempt_key=key,authority=Mock(side_effect=replies)).consume()
+                    with self.assertRaises(LeaseBlocked):self.attempt(attempt_key=key).consume()
+                    self.assertEqual(self.provider.call_count,phase)
+        self.provider.reset_mock()
+        reads=Mock(side_effect=[copy.deepcopy(good),copy.deepcopy(good)])
+        self.assertTrue(self.attempt(authority=reads).consume())
+        self.assertEqual(reads.call_count,2)
+        self.provider.assert_called_once()
+
     def deadline_scenario(self, first_return, final_return, deadline, expires, error, calls,
                           provider_return=None):
         """Authority I/O advances time, independently of provider observation TTL."""

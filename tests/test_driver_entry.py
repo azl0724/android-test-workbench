@@ -56,6 +56,22 @@ class EntryTests(unittest.TestCase):
                     self.assertEqual(code,2);session.assert_not_called()
                 if self.p.is_symlink():self.p.unlink()
 
+    def test_route_a_stops_before_b_or_any_factory(self):
+        factory=Mock()
+        with patch('workbench.driver_entry.ScopedLegacyDevice') as protected:
+            code,folder=execute(self.args(extra=['--driver-route','A']),device_factory=factory)
+            self.assertEqual(code,2)
+            errors=json.loads((folder/'report.json').read_text())['errors']
+            self.assertEqual(len(errors),1)
+            self.assertIn('driver_route_a_not_admitted',errors[0])
+            protected.assert_not_called()
+            factory.assert_not_called()
+            self.assertEqual(self.args().driver_route,'B')
+            protected.side_effect=ValueError('synthetic_b_entry')
+            code,_=execute(self.args(extra=['--driver-route','B']))
+            self.assertEqual(code,2)
+            protected.assert_called_once()
+
     def test_run_and_retest_use_profile_adapter_and_preserve_schema_one(self):
         rule=dict(id='home',name='Home visible',steps=[{'expect':{'desc':'home'}}])
         rules=self.root/'rules.json';rules.write_text(json.dumps({'rules':[rule]}))

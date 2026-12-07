@@ -50,6 +50,8 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--driver-route", choices=("A","B"), default="B",
+                         help="A: 专用官方驱动（当前策略冲突，启动前停止）；B: 既有保护型入口")
         cmd.add_argument("--device-profile", type=Path, help="私有且明确绑定任务的驱动配置")
         cmd.add_argument("--task-config", type=Path, help="绑定目标、授权引用与运输预算")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
@@ -151,6 +153,9 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        if getattr(args,'driver_route','B') == 'A':
+            raise ValueError('driver_route_a_not_admitted: official UiAutomator2 8.7.3 requests global '
+                             'policy changes on API >=28; no device queried or session created')
         if getattr(args, 'device_profile', None) or getattr(args, 'task_config', None):
             if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
                 raise ValueError('driver_explicit_scope_required')
