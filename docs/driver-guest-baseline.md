@@ -44,3 +44,27 @@ Read success publishes classifications only, returns the read-only lease and
 exits 2 (no UI test). Communication or identity loss after locking quarantines.
 This is distinct from session admission. Linux CI skips the macOS kernel-peer
 test; the synthetic Mac test uses isolated ports and a test executable pin.
+
+## Original operator: generate the narrow configuration instead of a UI profile
+
+First use the original operator's adjudicated one-line serial selection (private
+regular file owned by that operator, no links, mode 0600), pinned SDK location
+and an existing operator-only output directory. Do not pass a credential,
+device ledger or raw device report. This offline initializer does not enumerate
+devices, select a default, create an authorization or contact a server:
+
+    python -m workbench init-guest-read --serial-file "$PRIVATE_SELECTION" --sdk "$SDK" --output "$PRIVATE_DIR/read.json"
+    python -m workbench run --package com.pengyou.cloneapp --guest-read-preflight --guest-read-config "$PRIVATE_DIR/read.json" --output "$OUT"
+    python -m workbench retest --report "$REPORT" --issue "$ISSUE" --guest-read-preflight --guest-read-config "$PRIVATE_DIR/read.json" --output "$OUT"
+
+For a business-assertion retest supply its original matching rules as usual.
+The generated file (0600, no overwrite) binds only this package, task, read
+operation and CTO decision. The SDK digest is independently pinned in code.
+No home anchor, agreement, component-ownership claim or session permission is
+generated. The operator, not the file format, is responsible for issuing the
+selection from the authorized resource record. In preflight the pinned server
+must select the serial and independently return that same serial by transport
+ID before any guest query. This is a transport binding, not device attestation
+or evidence of exclusive ownership. Unknown/mismatched binding stops and
+quarantines the lease. A successful preflight still ends with exit 2 and zero
+UI actions. Session execution does not accept this read-only configuration.

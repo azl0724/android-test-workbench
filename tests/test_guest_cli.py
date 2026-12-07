@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 import test_driver_entry
 from workbench.cli import execute
+from workbench.cli import parser
+from workbench.reader_config import PACKAGE
 from workbench.driver_runtime import tree_digest
 from workbench.device_lease import DeviceLease
 
@@ -26,35 +28,49 @@ class GuestCliTests(unittest.TestCase):
         node=Path(shutil.which('node')).resolve()
         shutil.copy2(node,exe)
         (self.root/'lib').symlink_to(node.parent.parent/'lib',target_is_directory=True)
-        def start():
-            p=subprocess.Popen([exe,Path(__file__).with_name('guest_socket_server.mjs')],stdout=subprocess.PIPE)
+        def start(mismatch=False):
+            p=subprocess.Popen([exe,Path(__file__).with_name('guest_socket_server.mjs')],stdout=subprocess.PIPE,
+                               env=dict(os.environ,FIXTURE_MISMATCH=str(int(mismatch))))
             self.addCleanup(p.stdout.close)
             self.addCleanup(lambda:(p.terminate(),p.wait()) if p.poll() is None else None)
             return p,int(p.stdout.readline())
-        first,port=start();_,other=start()
+        first,port=start();_,other=start();_,mismatch_port=start(True)
         real=socket.create_connection
         old=self.root/'old.json'
         old.write_text(json.dumps(dict(schema=1,package=self.package,issues=[dict(id='i',kind='app_error')])))
+        serial=self.root/'selector';serial.write_text('synthetic-device\n');serial.chmod(0o600)
+        cfg=self.root/'readonly.json'
+        subprocess.run([sys.executable,'-m','workbench','init-guest-read','--serial-file',str(serial),
+                        '--sdk',str(self.root),'--output',str(cfg)],check=True,capture_output=True)
+        archived=self.root/'clone.json'
+        archived.write_text(json.dumps(dict(schema=1,package=PACKAGE,issues=[dict(id='i',kind='app_error')])))
         with patch.dict(os.environ,HOME=str(self.root)),patch('workbench.mac_guest_preflight._platform_pin',return_value=tree_digest(platform)):
-            for mode,replace in [('run',False),('retest',False),('run',True)]:
+            for mode,replace,narrow,mismatch in [('run',False,False,False),('retest',False,False,False),
+                    ('run',False,True,False),('retest',False,True,False),('run',False,True,True),
+                    ('run',True,False,False)]:
                 calls=[]
                 def connect(addr,timeout):
                     self.assertEqual(addr,('127.0.0.1',5037))
-                    choose=other if replace and calls else port
+                    choose=mismatch_port if mismatch else other if replace and calls else port
                     calls.append(choose)
                     return real(('127.0.0.1',choose),timeout)
                 extra=['--guest-read-preflight']+(['--report',str(old),'--issue','i'] if mode=='retest' else [])
                 with patch('workbench.mac_guest_preflight.socket.create_connection',side_effect=connect):
-                    code,folder=execute(self.args(mode,extra))
+                    args=(parser().parse_args([mode,*(['--package',PACKAGE] if mode=='run' else
+                        ['--report',str(archived),'--issue','i']), '--output',str(self.root/'out'),
+                        '--guest-read-preflight','--guest-read-config',str(cfg)]) if narrow else self.args(mode,extra))
+                    with patch.dict(os.environ,HOME=str(self.root/'mismatch') if mismatch else str(self.root)):
+                        code,folder=execute(args)
                 r=json.loads((folder/'report.json').read_text())
                 self.assertEqual(code,2)
                 self.assertNotIn('synthetic-device',json.dumps(r))
-                if replace:
-                    self.assertIn('guest_service_changed',r['errors'])
+                if replace or mismatch:
+                    self.assertIn('guest_transport_binding' if mismatch else 'guest_service_changed',r['errors'])
                     self.assertNotIn('guest_read_preflight',r)
                 else:
                     self.assertIn('guest_read_preflight',r,r['errors'])
                     self.assertEqual(r['guest_read_preflight']['packages']['io.appium.settings'],'present_owner_unknown')
-                    self.assertEqual(len(calls),5)
-                state=json.loads(next((Path.home()/'.local/state/android-test-workbench/device-leases').glob('*.state')).read_text())
-                self.assertEqual(state['status'],'active' if replace else 'clean')
+                    self.assertEqual(len(calls),6)
+                home=self.root/'mismatch' if mismatch else self.root
+                state=json.loads(next((home/'.local/state/android-test-workbench/device-leases').glob('*.state')).read_text())
+                self.assertEqual(state['status'],'active' if replace or mismatch else 'clean')

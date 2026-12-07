@@ -14,6 +14,10 @@ const server=net.createServer(s=>{
         s.end(Buffer.concat([Buffer.from('OKAY'),id]));continue;
       }
       if(q==='host:transport-id:17'){s.write('OKAY');continue;}
+      if(q==='host-transport-id:17:get-serialno'){
+        const serial=process.env.FIXTURE_MISMATCH==='1'?'different-device':'synthetic-device';
+        s.end('OKAY'+serial.length.toString(16).padStart(4,'0')+serial);continue;
+      }
       const p='io.appium.uiautomator2.server';
       let text='',code=1;
       if(q==='shell,v2,raw:pm list instrumentation '+p){

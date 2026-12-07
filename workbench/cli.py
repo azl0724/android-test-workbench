@@ -36,6 +36,10 @@ def bounds(lo, hi):
 def parser():
     p = argparse.ArgumentParser(description="Android 黑盒功能探索、业务验证和问题复测")
     commands = p.add_subparsers(dest="command", required=True)
+    init = commands.add_parser('init-guest-read',help='初始化原机 Clone App 专用只读配置（不连接设备）')
+    init.add_argument('--serial-file',type=Path,required=True,help='原操作者已核定的私有单行设备选择文件')
+    init.add_argument('--sdk',type=Path,required=True)
+    init.add_argument('--output',type=Path,required=True,help='私有目录中的新配置文件')
     run = commands.add_parser("run", help="探索已安装应用，可附加业务规则")
     run.add_argument("--package", required=True)
     run.add_argument("--check-saved-item", metavar="TITLE",
@@ -51,6 +55,7 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument('--guest-read-config',type=Path,help='仅限只读预检的私有配置')
         cmd.add_argument("--guest-read-preflight", action="store_true",
                          help="只核对受控 Mac 既有 ADB 基线，出报告后停止，不建会话")
         cmd.add_argument("--driver-route", choices=("A","B"), default="B",
@@ -156,16 +161,25 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        narrow=getattr(args,'guest_read_config',None)
+        if narrow and not getattr(args,'guest_read_preflight',False):
+            raise ValueError('guest_read_config_preflight_only')
         if getattr(args,'driver_route','B') == 'A':
             raise ValueError('driver_route_a_not_admitted: official UiAutomator2 8.7.3 requests global '
                              'policy changes on API >=28; no device queried or session created')
         if getattr(args,'guest_read_preflight',False):
-            if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
+            if (args.serial or getattr(args,'check_saved_item',None) or
+                    (bool(args.device_profile or args.task_config) if narrow else
+                     not (args.device_profile and args.task_config))):
                 raise ValueError('driver_explicit_scope_required')
             from .driver_entry import load_scope
             from .mac_guest_preflight import read_preflight
             try:
-                profile,limits=load_scope(package,args.device_profile,args.task_config)
+                if narrow:
+                    from .reader_config import load
+                    profile,limits=load(narrow,package)
+                else:
+                    profile,limits=load_scope(package,args.device_profile,args.task_config)
                 facts=read_preflight(profile,limits)
             except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
                 raise ValueError('guest_preflight_io_unverified') from exc
@@ -234,6 +248,16 @@ def execute(args, device_factory=AndroidDevice):
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
+        if args.command=='init-guest-read':
+            from .reader_config import initialize
+            try:
+                initialize(args.serial_file,args.sdk,args.output)
+            except (ValueError,OSError) as exc:
+                print('guest_read_config_exists' if isinstance(exc,FileExistsError)
+                      else 'guest_read_config_init_failed',file=sys.stderr)
+                return 2
+            print('guest_read_config_created: no connection or session')
+            return 0
         if args.command == "compare":
             from .compare import execute_compare
             code, folder = execute_compare(args)

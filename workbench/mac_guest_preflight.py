@@ -102,6 +102,13 @@ def read_preflight(profile, limits):
             with connect(None) as sock:
                 _service(sock,'host:tport:serial:'+serial,deadline)
                 transport=struct.unpack('=Q',_recv(sock,8,deadline))[0]
+            check(transport>0,'guest_transport_binding')
+            with connect(None) as sock:
+                _service(sock,f'host-transport-id:{transport}:get-serialno',deadline)
+                header=_recv(sock,4,deadline)
+                check(all(c in b'0123456789abcdefABCDEF' for c in header) and
+                      int(header,16)==len(serial),'guest_transport_binding')
+                check(_recv(sock,len(serial),deadline)==serial.encode('ascii'),'guest_transport_binding')
             facts=LockedGuestBaseline(lease,serial,transport,connect).read(deadline)
             live()
             # This phase dispatched only reads; never call session finish with
