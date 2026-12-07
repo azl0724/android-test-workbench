@@ -36,6 +36,22 @@ class InitTests(unittest.TestCase):
             self.src.write_text(invalid);self.assertEqual(self.init(),2)
         self.assertFalse(self.dest.exists())
 
+    def test_public_ref_does_not_authorize_either_locally_issued_selector(self):
+        archive=self.root/'baseline'
+        archive.write_text(json.dumps(dict(schema=1,package=PACKAGE,issues=[dict(id='i',kind='app_error')])))
+        for serial in ('fixture-A','fixture-B'):
+            self.src.write_text(serial);self.assertEqual(self.init(),0)
+            for mode in ('run','retest'):
+                args=parser().parse_args([mode,*(['--package',PACKAGE] if mode=='run' else
+                    ['--report',str(archive),'--issue','i']),'--guest-read-preflight',
+                    '--guest-read-config',str(self.dest),'--output',str(self.root/'out')])
+                with patch('workbench.mac_guest_preflight.read_preflight') as read:
+                    code,folder=execute(args)
+                self.assertEqual(code,2);read.assert_not_called()
+                self.assertEqual(json.loads((folder/'report.json').read_text())['errors'],
+                                 ['guest_original_resource_authority_unavailable'])
+            self.dest.unlink()
+
     def test_no_mixing_escalation_or_wrong_target(self):
         self.assertEqual(self.init(),0)
         raw=json.loads(self.dest.read_bytes())

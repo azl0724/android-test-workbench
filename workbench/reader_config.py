@@ -14,6 +14,16 @@ SCOPE = {'schema':'workbench-guest-read/1','package':PACKAGE,
          'operation':'registered-runner-and-helper-presence'}
 
 
+def verify_original_resource(package, profile):
+    """Pre-I/O admission for both CLI config formats, not a file-mode check.
+
+    No independently provisioned mapping from this task/grant to the
+    original device exists in this build. Do not trust a second local file,
+    the selector in either profile, or the server's echo as its own issuer.
+    """
+    raise ValueError('guest_original_resource_authority_unavailable')
+
+
 def require(ok):
     if not ok:
         raise ValueError('guest_read_config_invalid')

@@ -1,5 +1,12 @@
 # Lease-bound guest baseline (read only; not session admission)
 
+**Current CLI status:** both configuration formats stop before the local
+lease and connection with `guest_original_resource_authority_unavailable`.
+The operator-issued selection records intent, not an independently verified
+issuer-to-original-device binding. The commands below describe the layers;
+do not retry on the phone to resolve this host-side hold. See
+[distribution and authorization findings](driver-darwin-distribution-audit.md).
+
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
 real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB

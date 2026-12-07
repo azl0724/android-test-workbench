@@ -180,6 +180,8 @@ def execute(args, device_factory=AndroidDevice):
                     profile,limits=load(narrow,package)
                 else:
                     profile,limits=load_scope(package,args.device_profile,args.task_config)
+                from .reader_config import verify_original_resource
+                verify_original_resource(package,profile)
                 facts=read_preflight(profile,limits)
             except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
                 raise ValueError('guest_preflight_io_unverified') from exc

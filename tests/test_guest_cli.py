@@ -21,6 +21,13 @@ class GuestCliTests(unittest.TestCase):
     args=test_driver_entry.EntryTests.args
     write=test_driver_entry.EntryTests.write
 
+    def test_full_profile_has_no_preflight_authority_fallback(self):
+        with patch('workbench.mac_guest_preflight.read_preflight') as read:
+            code,folder=execute(self.args('run',['--guest-read-preflight']))
+        self.assertEqual(code,2);read.assert_not_called()
+        self.assertEqual(json.loads((folder/'report.json').read_text())['errors'],
+                         ['guest_original_resource_authority_unavailable'])
+
     @unittest.skipUnless(sys.platform=='darwin','requires macOS kernel peer/exit evidence')
     def test_run_retest_kernel_peer_and_replacement(self):
         platform=self.root/'platform-tools';platform.mkdir()
@@ -44,7 +51,9 @@ class GuestCliTests(unittest.TestCase):
                         '--sdk',str(self.root),'--output',str(cfg)],check=True,capture_output=True)
         archived=self.root/'clone.json'
         archived.write_text(json.dumps(dict(schema=1,package=PACKAGE,issues=[dict(id='i',kind='app_error')])))
-        with patch.dict(os.environ,HOME=str(self.root)),patch('workbench.mac_guest_preflight._platform_pin',return_value=tree_digest(platform)):
+        # Transport regression only. Production authority denial is tested
+        # separately with the real CLI and no authority substitution.
+        with patch('workbench.reader_config.verify_original_resource'),patch.dict(os.environ,HOME=str(self.root)),patch('workbench.mac_guest_preflight._platform_pin',return_value=tree_digest(platform)):
             for mode,replace,narrow,mismatch in [('run',False,False,False),('retest',False,False,False),
                     ('run',False,True,False),('retest',False,True,False),('run',False,True,True),
                     ('run',True,False,False)]:
