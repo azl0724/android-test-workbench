@@ -1,0 +1,536 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>阅读器 · Android 黑盒自动化测试报告</title><style>
+:root{color-scheme:light;--ink:#1f2937;--mute:#526273;--line:#d2dbe5;--blue:#205cb1;--pale:#f4f7fb;--red:#ab273e}*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:16px}body{margin:0;background:#fff;color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}header{border-bottom:4px solid #286bc6;background:linear-gradient(180deg,#f1f7ff 0%,#fff 95%)}.inner,main,footer>div{margin:auto;max-width:1180px;padding:24px clamp(16px,4vw,38px)}header .inner{padding-top:30px;padding-bottom:22px}header h1{font-size:clamp(24px,4vw,32px);letter-spacing:-.025em;line-height:1.35;margin:0 0 8px}header p{margin:4px 0;color:var(--mute)}.kpi{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:20px}.card{border:1px solid var(--line);border-radius:9px;padding:10px 14px;background:white}.card strong{display:block;font-size:25px;font-variant-numeric:tabular-nums;line-height:1.4}.card small,.card span,.note,figcaption{color:var(--mute)}.card.fail strong{color:var(--red)}.card.pass strong{color:#176b45}.card.words strong{font-size:17px;line-height:35px}.chapter{margin:0 0 33px}.chapter>h2{font-size:20px;line-height:1.5;margin:0 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line)}h3{font-size:17px;margin:0 0 10px}h4{font-size:15px;margin:14px 0 5px}p{margin:7px 0}a{color:var(--blue);text-underline-offset:.19em}nav{display:flex;gap:8px 18px;flex-wrap:wrap;margin-top:9px}code,.mono{font: .94em/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}code{background:#f0f3f7;border-radius:4px;padding:1px 3px}.table-scroll{overflow-x:auto;max-width:100%;margin:10px 0}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px}th,td{border:1px solid var(--line);padding:7px 9px;vertical-align:top}th{background:var(--pale);font-weight:650;white-space:nowrap}.kv th{width:125px}.defect{border-left:4px solid #b93547;border-radius:0 9px 9px 0;background:#fff8f8;margin:15px 0 24px;padding:13px 16px 15px}.defect td{background:white}.defect .eyebrow{font-family:ui-monospace,Menlo,monospace;color:#74565e;font-size:12px;margin:0 0 2px;overflow-wrap:anywhere}.step{background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:9px 0}.step h4{margin:0 0 4px}.state{display:inline-block;font-size:12px;font-weight:650;padding:1px 8px;border-radius:10px;white-space:nowrap}.fail{color:#982237}.state.fail{background:#ffeced}.state.pass{color:#176744;background:#e7f5ed}.state.blocked{color:#755300;background:#fff1ce}.state.neutral{color:#404c5d;background:#eef1f5}ol{padding-left:1.6em;margin:8px 0}li{margin:2px 0}figure{margin:8px 0;}img{display:block;width:min(100%,660px);max-width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff}figcaption{font-size:12px;overflow-wrap:anywhere;margin-top:3px}details{background:var(--pale);border:1px solid var(--line);border-radius:6px;padding:6px 10px;margin:8px 0}summary{cursor:pointer;color:var(--blue);overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-height:290px;overflow:auto;font:12px/1.6 ui-monospace,Menlo,monospace}.note{font-size:13px}footer{border-top:1px solid var(--line);color:var(--mute);font-size:12px}a:focus-visible,summary:focus-visible{outline:2px solid #205cb1;outline-offset:2px}@media(max-width:620px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:8px 10px}.defect{padding:10px}.table-scroll table{min-width:490px}.kv{min-width:0!important}.kv th{width:90px}.step{padding:8px}main{padding-top:18px}h3{overflow-wrap:anywhere}}@media print{header{background:white}.inner,main,footer>div{max-width:none;padding:10px 0}body{font-size:11pt}nav{display:none}.table-scroll{overflow:visible}table,.kv{min-width:0!important}.chapter{margin-bottom:15px}h2,h3,h4,summary{break-after:avoid}img,figure,tr,.card{break-inside:avoid}.step,.defect{break-inside:auto}pre{max-height:none;overflow:visible}.kpi{display:flex;flex-wrap:wrap}.card{min-width:100px}a{color:inherit}.table-scroll{margin:5px 0}}
+</style></head><body><header><div class="inner"><h1>阅读器 · Android 黑盒自动化测试报告</h1><p>本轮样本 <b>1.0-buggy</b>　·　书架复测 <b>1.1-fixed</b>　·　Android 15 模拟器历史记录</p><p><code>dev.workbench.fixture.reader</code>　设备记录 SDY-AN00　·　原始执行 2026-11-30 21:35:15–21:35:54（北京时间）</p><div class="kpi"><div class="card "><strong>3</strong><span>发现页面状态</span></div><div class="card "><strong>1</strong><span>用例总数</span></div><div class="card pass"><strong>0</strong><span>通过</span></div><div class="card fail"><strong>0</strong><span>失败</span></div><div class="card "><strong>0</strong><span>阻塞</span></div><div class="card words"><strong>未记录</strong><span>无效</span></div><div class="card words"><strong>无可判定用例</strong><span>业务通过率</span></div><div class="card "><strong>2</strong><span>缺陷数</span></div></div><p class="note"><b>缺陷版分类</b>　按唯一业务用例统计。未知用例 1，未执行用例 0。本版本归档不提供无效用例分类。探索时另有 1 个受阻导航入口。</p><p class="note"><b>书架检查的原始尝试</b>　1.0-buggy 失败 2 次，1.1-fixed 通过 2 次。各次尝试另列，按唯一用例计算的通过率分母为 0。</p></div></header><main><section class="chapter" id="s1"><h2>1. 怎么读这份报告</h2><p>本轮在阅读器发现两个问题。点击首页帮助时进程崩溃；收藏《Atlas》后重启，书架两次未显示这本书。修复版归档只复测了书架问题。</p><p class="note">本报告使用已发布预览包中的历史数据演示单文件模板。尝试次数来自原始记录；旧归档缺少现行用例分类凭据，业务通过率的分母为 0。探索入口与业务用例分别计数。</p><nav aria-label="报告目录"><a href="#s2">缺陷总表</a><a href="#s3">缺陷详情与逐步证据</a><a href="#s4">用例明细</a><a href="#s5">覆盖与易用性</a><a href="#s6">结论变更与复测</a><a href="#s7">撤回记录</a><a href="#s8">复现方法与原始记录</a></nav></section><section class="chapter" id="s2"><h2>2. 缺陷总表</h2><div class="table-scroll"><table><thead><tr><th scope="col">问题编号</th><th scope="col">严重度</th><th scope="col">问题</th><th scope="col">页面</th><th scope="col">本轮证据与复测状态</th></tr></thead><tbody><tr><td><a href="#crash">UI-be4ca439803f</a></td><td>待评估</td><td>点击 Help 后进程崩溃</td><td>Reader</td><td><span class="state fail">观察到 1 次</span>　此复测样本未覆盖</td></tr><tr><td><a href="#shelf">rule:auto.library-persistence:10</a></td><td>待评估</td><td>重启后书架未显示《Atlas》</td><td>My books</td><td><span class="state fail">检查失败 2 次</span>　<span class="state pass">对照版本通过 2 次</span></td></tr></tbody></table></div></section><section class="chapter" id="s3"><h2>3. 缺陷详情与逐步证据</h2><article id="crash" class="defect"><p class="eyebrow">UI-be4ca439803f</p><h3>点击 Help 后目标进程崩溃</h3><div class="table-scroll"><table class="kv"><tbody><tr><th scope="row">页面 / 模块</th><td>Reader · Help</td></tr><tr><th scope="row">判据 / 预期</th><td>操作后目标应用可继续使用</td></tr><tr><th scope="row">实际结果</th><td>Android 记录到目标包的新退出事件，原因为 CRASH。</td></tr><tr><th scope="row">状态 / 置信度</th><td>1 次有效观察中发生 1 次。证据来源为系统退出历史；归档未记录置信度评级。</td></tr><tr><th scope="row">关联用例</th><td>自动探索路径 <a href="#entry-help">Reader → Help</a>；归档未关联独立业务规则。</td></tr></tbody></table></div><h4>复现步骤</h4><ol><li>保留数据并重启应用，进入 Reader 首页。</li><li>点击文本为 Help 的入口，检查目标应用能否继续运行。</li></ol><div class="step"><h4>点击 Help 后 · 系统退出记录</h4><p>界面含系统或其他窗口，仅保留异常摘要。本归档没有该步截图、完整 logcat 或请求明细。</p><details><summary>展开系统退出事件摘要</summary><pre>Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800</pre></details></div></article><article id="shelf" class="defect"><p class="eyebrow">rule:auto.library-persistence:10</p><h3>收藏《Atlas》后重启，书架未显示该书</h3><div class="table-scroll"><table class="kv"><tbody><tr><th scope="row">页面 / 模块</th><td>Book → My books · 收藏保存与重启恢复</td></tr><tr><th scope="row">判据 / 预期</th><td>应显示 text=&#x27;Atlas&#x27;</td></tr><tr><th scope="row">实际结果</th><td>等待结束时未发现指定的可见节点。本次会话先验证书架有书，重启后同一断言失败。</td></tr><tr><th scope="row">状态 / 置信度</th><td>1.0-buggy 两次均失败；1.1-fixed 两次同项复测均通过。归档未记录置信度评级。</td></tr><tr><th scope="row">关联用例</th><td><a href="#case-shelf">auto.library-persistence</a></td></tr></tbody></table></div><h4>复现步骤</h4><ol><li>保留数据并重启应用</li><li>点击 text=&#x27;Details&#x27;</li><li>确认前置条件 text=&#x27;Atlas&#x27;</li><li>点击 text=&#x27;Save to library&#x27;</li><li>点击 text=&#x27;Library&#x27;</li><li>确认前置条件 text=&#x27;My books&#x27;</li><li>应显示 text=&#x27;Atlas&#x27;</li><li>保留数据并重启应用</li><li>点击 text=&#x27;Library&#x27;</li><li>确认前置条件 text=&#x27;My books&#x27;</li><li>应显示 text=&#x27;Atlas&#x27;</li></ol><h4>逐步证据</h4><p class="note">两次尝试均在最后一步保存截图和界面树。两张截图内容相同，文件名分别对应各自的尝试。其余步骤只保留了动作记录。</p><div class="step"><h4>第 1 次 · 重启后检查书架</h4><p>应显示 text=&#x27;Atlas&#x27;；等待结束时未发现指定的可见节点。</p><figure><img alt="收藏检查第1次失败后的书架界面，书架显示 Empty shelf" width="1600" height="910" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAAOOCAYAAABY1t7EAAAAAXNSR0IArs4c6QAAAARzQklUCAgICHwIZIgAACAASURBVHic7N15uNZ1nT/+59ngAIdFDzsixBqLImBqYy78ECvMtKxxZsopy2mq+drYN53qavE3o9/5luNM5Sw5MzYTqeWWhrmQCIjmriiigiCIJsIBlfWwne33B79zD0dAWQ6ew+3jcV1cfZb3dt/xj/eT9/tVcskllzQFAAAAAACgiJS29QIAAAAAAABamwAEAAAAAAAoOgIQAAAAAACg6AhAAAAAAACAoiMAAQAAAAAAio4ABAAAAAAAKDrlbb0AAAAAAAA4mEpLS9OjR4/06NEjSbJu3bqsXbs2TU1NB33ukpKSdOnSJV26dEmnTp2yZcuW1NbWpra29l2ZP0nKy8tTX1+/1+2HDh2aJDnttNMK10mydOnS3HvvvYXr9k4AAgAAAABAUSopKcmQIUNy4oknZtiwYenQoUOSZNu2bXnxxRfz4IMP5qWXXmr1IKK0tDQjRozI+PHjM2bMmMK8O9u+fXuee+65zJs3L0uWLEljY2OrrqHZlClTsmzZsr0OLP7yL/+yReixs6FDhxbezZw5MzNnzmy1dR4MBxSAdO/ePaNHj07Xrl2zbdu2LF26NK+++upe9evevXteeeWVvZ6ruro6o0aNSpcuXbJ58+a88MILWb169S7tBg0aVEjxdmfx4sXZsmXLXs8LAAAAAMChp7S0NB/84Adz8sknp7KyMjU1NVm1alWSpF+/fhk+fHj69++fuXPn5tFHH221EGTkyJH5xCc+kcMPP/xt23Xo0CHjx4/P+PHj88Ybb+T222/PwoULW2UNzaZMmZIpU6bk3//93/e6z9ChQ7N06dIsW7YsSTJkyJAWgcgTTzyRY489NlOmTCneAGTq1Kk58cQTU1FRUXjW1NSURYsW5Ve/+lW2bt3acqLy8kyYMCFHH310hgwZknnz5u11AHLOOefk2GOPTVlZWeHZGWeckfnz5+emm25KQ0ND4fnpp5+e4cOH73Gsq666aq9CGgAAAAAADl2jRo3KhAkTUldXl3vvvTcLFixIXV1dkh3hw9FHH52TTz45EydOzLp167Jo0aIDmu/www/PJz7xiYwcOXKf+1ZXV+f888/PwoULc/vtt+eNN944oLUk/xN+7I+hQ4cWApDm8OO1115L//79k+w4/mpPu0Tak/0KQE477bSceuqpSZKXX345K1euTN++fTN48OCMGjUqZ511Vm688cYkyYABA3LyySdn5MiR6dy58z7PdfbZZ+f4449PkrzyyitZuXJlevbsmaFDh2b8+PHZvHlzpk+fXmjfpUuXJMmGDRt2CWGSFP6CAwAAAABQnLp06ZLRo0enuro6s2bNytNPP536+vrC78e1tbV56qmnUllZmUmTJmXUqFF56aWXsm3btv2ar6qqKp///OfTt2/fA1r3qFGj0qNHj/znf/5nNm3atN/jHEj4sfMYzbZs2VI4WenYY489oHHfTfscgJSXl+fEE09Mkjz33HOZNm1a4V3z2WBjxowpPBs+fHjGjx+fpqamrFixIj179kzHjh33er6JEycmSRYsWJBrr7228PyCCy7IiBEjMm7cuBYBSFVVVZLkvvvuy+9///t9/XgAAAAAABzi+vTpk+rq6ixfvjzLly9Px44dM2XKlMLvzU8++WTuv//+vPTSSxkyZEiqq6vTu3fv/OEPf9iv+T772c8ecPjRrF+/fvnsZz+bq6++er/6t0b48Vb33ntvRo8e3apjvhtK97XDEUccUUjJnn766RbvXnzxxSRJZWVlYbfH2rVrc9999+VHP/pRfvKTn7xt/Y3q6upMnTo1Y8eOTZJ07tw5Tz31VB555JE8+OCDLdouX748yY4kr7z8f3KcnecFAAAAAOC9p2vXrunUqVPWrl2bDRs2pF+/fhk0aFCqqqpSVVWVQYMGpV+/flm/fn3Wrl2bLl26pFu3bvs93+23395qpw/V1dXl9ttv36++ByP8WLp0aR544IFWHfPdss87QFatWpWrrroqSbJmzZoW73bePrR58+Ykyfz58zN//vy9GvvMM8/M6NGjU1dXl7/7u7/L5s2bc+utt+62bXMBmY0bN6a+vj5J0qtXr0IYsn79+owdOzZVVVVZvXp14bwyAAAAAACKW2NjY5qamgqFzUtLS1NaWpqSkpIW90kKbZrf7Y/XXnstN954Yz772c8e4MqTG2+8Ma+99to+9zsY4UeSfSqg3t7scwCydevW3RYR79y5c4466qgk2e9iMa+//nqSZN26dbuctdapU6cceeSRKS8vz5AhQwrHas2dO7fQprq6unD9pS99KZWVlYX7FStW5MYbb8yqVav2a20AAAAAABwaamtrs3Xr1nTv3j1dunRJTU1NXnnllfTs2TPJjnrTNTU1qaqqSvfu3bN169bU1tYe0JzPPPNM7rvvvkL97P1x33335Zlnntnnfgcr/Fi6dGnhujkIueKKK1p9noNlv4qg786nP/3pdO/ePbW1tZk9e/Z+jXHHHXfk4Ycfzvr163d5N3r06Jx77rktnt15550ttt7svEVp/fr1WbJkSXr06JGBAwdmwIAB+bM/+7P80z/9036tDQAAAACAQ8Pq1auzbt26HHHEEamurs6qVaty7733Fn5P3rZtW7Zt25ZBgwalT58+efnll1NTU3PA8959993p379/RowYsc99Fy9enLvvvnuf+x2s8GPLli15/vnnc9JJJxW+t7/9279t9XkOplYJQM4888yMGTMmjY2Nuf3223c5GmtfvPHGG7t9vmbNmqxevToVFRWpqqpKRUVFJk+enHXr1hWO2HrssceyevXq9OnTJ48++mih79SpU3Pqqaemb9++GT9+fJ566qn9Xh8AAAAAAO1bbW1tVq1alaFDh2bAgAFZunRpNm/e3KJGdZcuXTJgwIBUVFRk1apVb1u/em81NTXluuuuy4UXXphevXrtdb81a9bkuuuuKxzHtbcOVviR7DiV6cwzzyzUADnppJPSqVOngzLXwbLPRdDfavLkyfnQhz6UpqamzJgx46CFC6+88kquvPLK/N//+39z6aWXZtGiRamsrMxZZ52VioqKQrvly5e3CD+S5J577sn27duTJIMGDToo6wMAAAAAoH1oamrKkiVL8tprr+V973tf+vfvv0ubAQMGZMiQIXnttdeyePHifQ4f9mTr1q35+c9/vtdHatXW1ubnP/95tm7duk/zHMzwY3dOO+20d22u1nJAAcgHP/jBTJkyJSUlJbn//vtz3333tdKy3l59fX0eeuihJElVVVWGDx/+ju2bi7J37NjxoK8PAAAAAIC2tWrVqixdujTdunXLyJEjU1VVVXjXvXv3jBw5Mp06dcrixYsP6FSj3VmzZk2mTZuWhoaGt23X0NCQadOm7fP873b4cSju/kgO4AisY445JmeeeWZKS0vz5JNP5s4772zNdSVJhg0blk9/+tNJdlS+X7ZsWeHdzmlcaemOHOdzn/tcBg4cmFdeeSW/+MUvCu87deqULl26JMkBF7IBAAAAAKD9a2hoyMKFC3PkkUdm7NixWblyZZ5++ukkyYgRIzJmzJgsX748CxcufMegYn8sX74806dPzyc/+ck9tpk+fXqWL1++T+O+2+FHcmju/kj2cwfIyJEj86lPfSrl5eVZuHBhbrzxxlZZTHV1daZOnZqxY8cm2ZGSde3aNYcddlgmT55cOOqqvLw8J598cpKkrq4uL730UpJk7dq16datW97//vdn9OjRhXE//OEPF/ouXry4VdYKAAAAAED79uabb2bRokWpq6vLBz7wgQwZMiTDhg3Lsccemy1btmTRokVZv379QZv/kUceySOPPLLP7/akLcKP/v37H5K7P5L93AHyqU99Kh06dEiSHHnkkfn+97+/S5vFixfnhhtu2KdxzzzzzIwePTp1dXX5u7/7u6xfvz6PPvpoTjzxxAwfPjzf/OY3s3bt2vTo0SPdu3dPkjz44IOFXR2zZs3KiBEj0rt375x33nlZvXp1OnTokOrq6iTJokWLBCAAAAAAAO8RzbtAevXqlYkTJ+bDH/5wSkpK0q1btzz22GN54YUX0tjYeFDXMH369PTt2zeDBw8uPGveHbIv2iL8SHLIhh/Jfu4A2bmORpcuXVJVVbXLn/35Ul5//fUkybp167Jt27YkO/5y3HnnnXnzzTfTrVu3DBo0KN27d8/atWszffr03HXXXYX+tbW1mTZtWhYsWJAk6devX6qrq7N9+/Y88cQTuf766/fn4wIAAAAAcIjavHlz5s2bl2XLlqV///7p06dPFi9enHnz5mXLli0Hff631vnY2/ogO3s3w4+ZM2e2aru2VHLJJZe0Tmn7VlJdXZ3169envr5+l3c9evRIr169smnTpqxcufJtxykvL88RRxyR0tLSrFixohCoAAAAAADw3lJWVpbBgwfn1FNPTV1dXe677768+uqrB333x8569eqVL33pS/mP//iPfSp63hrhx7//+79n6dKlBzTGoajdBSAAAAAAANDaKioq0rNnzzQ1NeX111/f7T/CP9g6dOiQ7du373X78vLyDBo06IDnfe21196V3S7tzX7VAAEAAAAAgENJXV3dO54sdLDtS/iRJPX19e/JnRutZb9qgAAAAAAAALRnAhAAAAAAAKDoCEAAAAAAAICiIwABAAAAAACKjgAEAAAAAAAoOgIQAAAAAACg6AhAAAAAAACAolNSW1vb1NaLAAAAAAAAaE12gAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0BCAAAAAAAUHQEIAAAAAAAQNERgAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0BCAAAAAAAUHQEIAAAAAAAQNERgAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0ByAF6+umnM2bMmMKfQ82CBQtarL+hoaGtlwQAAAAAAAes3QUgn/70pws/xp999tn52c9+ttd9V6xYkbPPPrtF/zlz5hzE1QIAAAAAAO1RuwtAli1bVrhesmRJrr/++mzbtm2v+s6ZMydLlixp0X/r1q2tvkYAAAAAAKB9a3cByFvV1NTksccee8d2jY2Nue22296FFQEAAAAAAO1duw9AkuSuu+56xzYLFizIokWL3oXVAAAAAAAA7V27DkA6dOiQZEcA8sYbb7xt23vuuefdWNI+aWhoSGNj4373PZCC5Afa/0Dmraure9fnBQAAAACAnZW39QLeznnnnZef/exnqa+vz5w5c/KpT31qt+02b96c3/zmN0mSAQMG5MQTT8xNN93Uos21116bxx9/PElyxBFH5G/+5m92GWfDhg357ne/W7j//Oc/nwkTJuzTmuvq6vKb3/wmt912W+bPn5/Kysp84AMfyDnnnJPTTjstJSUle+y7fPnyTJ8+PbNnz86LL76Y8vLyvP/978/kyZNz9tlnp3fv3m8794H23501a9bkiiuuKNRhGTJkSC688MKUlZUV2qxduzbTp0/PrFmzMm/evCT/8//DRz7ykRx//PH7PC8AAAAAAByIdh2AnHrqqZk2bVrq6+szffr0nHPOObsNEB566KGsW7cuSXLOOedk5cqVu7QZPHhwfvCDHxTuv/CFL6Rnz54t2jz55JOZNWtWkqSysjKXX375Pq/529/+du6+++7C/datW/PAAw/kgQceyGc+85l885vfbBEeNLv11ltz2WWXZfv27YVn9fX1efbZZ/Pss8/mv//7v3PFFVfkpJNO2u28B9p/dzZt2pSLL744TzzxRJJk5MiR+f73v99i/YsWLcrXvva1rFixokXfFStW5KabbspNN930tp8bAAAAAAAOhnZ9BFb37t3z0Y9+NEkyb968LF68eLftfvvb3xauTzvttGzZsmWXNh/4wAdSXV1duN9dYfUHH3ywcH3GGWekW7du+7zmu+++O8OGDcsFF1yQL33pSxk5cmTh3fXXX5877rhjlz4zZ87M9773vUJ4ccwxx+RrX/tavvKVr2To0KFJduxO+fKXv5ynn3661fvvzrZt2/K9732vEH4MGDAgP/7xj1uERps3b843vvGNQvhxyimn5B/+4R/yL//yL/mLv/iLFp/7xhtv3Kt5AQAAAACgNbTrAKSuri5nnHFG4X7mzJm7tHnttddy7733Jkn+6I/+KEOHDt1tAFJZWZmzzz67cD937twW77dv396ijsiUKVP2a81nn312fvWrX+XrX/96/vqv/zq/+tWvWsz705/+tEVtjk2bNuWyyy4r3J9//vn5xS9+kb/8y7/M//pf/ys33HBDi+/g8ssvb9X+u9PQ0JAf/vCHhe+jW7du+clPfpIjjzyyRbsnnngiy5cvT5KMHTs2P/7xjzN16tRMmjQpF110US699NJC2//6r/9KU1PT284LAAAAAACtpV0HINu2bctxxx2Xfv36JdlxzFNzLYpmc+bMKVx/4hOfSLJjZ8LuTJo0qXB9zz33ZNOmTYX75557rlBovUePHpk4ceJ+rfmSSy5J586dC/cdO3bMl7/85cL9H/7whzz//POF+1mzZhXm7dWrV7761a+2OCqqc+fO+cY3vpHy8h2nlS1cuLBQy6Q1+u/O1VdfXdix0aFDh/z4xz/OqFGjdmm3c2H6QYMGFYrWN5s8eXK+/OUv58tf/nLOOuus3QZTAAAAAABwMLT7AKRjx4755Cc/mSSpqalpcXRVY2Njbr311iRJVVVVob7FngKQo48+OoMGDUqyY8fHk08+WXj38MMPF67PPPPMFiHGvujRo8cuzwYOHNiimPqLL75YuN55Deecc85u5+3Tp0+mTp1auG8uNN4a/d/qt7/9bf7t3/6tcP/DH/5wj0XMjzjiiML17373u9xyyy0tvvvq6upceOGFhT/7+50CAAAAAMC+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ZElWrVqV448/Pi+++GKWLVuW+vr69OnTJ+PHj09lZWXeeOONPPPMM1m7dm2qqqoycuTIDBo0qMU4L774YlauXJkTTjghixcvzrJly1JXV5d+/foVxkmSxx57LNu2bUtdXV2WLFmSBx54IN26dcu4cePywgsvZPXq1TnqqKN2CQyefvrpbNy4Mccff3w6dOiw28/S0NCQ559/Pq+++mq2bNmS1tQ5wAAAIABJREFUww8/PGPGjEmvXr12237ZsmVZtGhRtm3blp49e2bcuHHp1q3bLu1qamry7LPPZu3atenSpUtGjhz5jsFSTU1NFi9enMcffzxJcv/996dz584ZM2ZMDj/88LftCwAAAAAA7U3Z9773vf+3rRexdu3azJs3LyNHjszAgQPftu0TTzyRmTNnZvny5VmwYEHKy8vz8ssvZ/78+Vm6dGm6deuWa665Jlu2bEl9fX2ee+65PProo+nevXsGDBhQGOfJJ5/MPffck1deeSWPP/54OnTokJqamsybNy8vvvhixowZkw4dOuSRRx5JTU1NXn/99SRJWVlZkmTYsGFZs2ZNbrnllhx22GE58sgjC2Nv3749//mf/5nt27fnuOOO2+3n2L59e6ZNm5b7778/nTp1SllZWebNm5eHHnoo/fr1K4Qgy5Yty0svvZSNGzdmzpw56dixY1auXJmnn346ixYtyjHHHJOKiorCuPPmzct//dd/ZcOGDenWrVtefvnl3H///SktLc373ve+QruVK1fm+eefz4QJE3L44Ydn9erVmT9/fuFz1tXVZfPmzRk8ePB7svg8AAAAAACHtna1A2TTpk2pra3d5XlZWVlhR0az7du35+tf/3oqKirS1NSUe++9N7Nnz860adNy3nnnZfTo0UmS9evX56c//WnuvffeTJw4MaWlpS3GWb9+fS655JJUVlamsbExs2fPzqxZszJ37txMnTo155xzTpLk+9//fgYPHpzPfe5zhb5Dhw5N586dM3/+/Jx44omF5y+//HK2bduWcePG7fGzPv7441m6dGn+5E/+pNBu3bp1+e///u/cdtttGTZsWItgY8GCBfn2t79d2PFx//335+67787ChQszceLEJDuKyd9888057rjjcuaZZ6a8vDyNjY254447MnPmzIwcObJFCLSzIUOGZMiQIfn1r3+dJ554IhdccMEu3zkAAAAAABwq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AAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEABK0aCTAAAHC0lEQVQAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAICdAEVFy84FyKUVAAAAAElFTkSuQmCC"><figcaption>001-auto-library-persistence-step10-run1.png</figcaption></figure><details><summary>展开本次界面树 · 001-auto-library-persistence-step10-run1.xml</summary><pre>&lt;?xml version=&#x27;1.0&#x27; encoding=&#x27;utf-8&#x27;?&gt;
+&lt;hierarchy index=&quot;0&quot; class=&quot;hierarchy&quot; rotation=&quot;1&quot; width=&quot;1600&quot; height=&quot;910&quot;&gt;
+  &lt;android.widget.FrameLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,0][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;0&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+    &lt;android.view.ViewGroup index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.view.ViewGroup&quot; text=&quot;&quot; resource-id=&quot;android:id/decor_content_parent&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,0][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+      &lt;android.widget.FrameLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; resource-id=&quot;android:id/action_bar_container&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,34][1600,125]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;2&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+        &lt;android.view.ViewGroup index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.view.ViewGroup&quot; text=&quot;&quot; resource-id=&quot;android:id/action_bar&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,34][1600,125]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+          &lt;android.widget.TextView index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.TextView&quot; text=&quot;My books&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[34,60][156,98]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot; /&gt;
+        &lt;/android.view.ViewGroup&gt;
+      &lt;/android.widget.FrameLayout&gt;
+      &lt;android.widget.FrameLayout index=&quot;1&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; resource-id=&quot;android:id/content&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,125][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+        &lt;android.widget.LinearLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.LinearLayout&quot; text=&quot;&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,125][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot;&gt;
+          &lt;android.widget.TextView index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.TextView&quot; text=&quot;Empty shelf&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[32,157][1568,185]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot; /&gt;
+          &lt;android.widget.Button index=&quot;1&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.Button&quot; text=&quot;Home&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;true&quot; enabled=&quot;true&quot; focusable=&quot;true&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[32,185][1568,253]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;2&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;98&quot; /&gt;
+        &lt;/android.widget.LinearLayout&gt;
+      &lt;/android.widget.FrameLayout&gt;
+    &lt;/android.view.ViewGroup&gt;
+  &lt;/android.widget.FrameLayout&gt;
+&lt;/hierarchy&gt;</pre></details></div><div class="step"><h4>第 2 次 · 重启后检查书架</h4><p>应显示 text=&#x27;Atlas&#x27;；等待结束时未发现指定的可见节点。</p><figure><img alt="收藏检查第2次失败后的书架界面，书架显示 Empty shelf" width="1600" height="910" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAAOOCAYAAABY1t7EAAAAAXNSR0IArs4c6QAAAARzQklUCAgICHwIZIgAACAASURBVHic7N15uNZ1nT/+59ngAIdFDzsixBqLImBqYy78ECvMtKxxZsopy2mq+drYN53qavE3o9/5luNM5Sw5MzYTqeWWhrmQCIjmriiigiCIJsIBlfWwne33B79zD0dAWQ6ew+3jcV1cfZb3dt/xj/eT9/tVcskllzQFAAAAAACgiJS29QIAAAAAAABamwAEAAAAAAAoOgIQAAAAAACg6AhAAAAAAACAoiMAAQAAAAAAio4ABAAAAAAAKDrlbb0AAAAAAAA4mEpLS9OjR4/06NEjSbJu3bqsXbs2TU1NB33ukpKSdOnSJV26dEmnTp2yZcuW1NbWpra29l2ZP0nKy8tTX1+/1+2HDh2aJDnttNMK10mydOnS3HvvvYXr9k4AAgAAAABAUSopKcmQIUNy4oknZtiwYenQoUOSZNu2bXnxxRfz4IMP5qWXXmr1IKK0tDQjRozI+PHjM2bMmMK8O9u+fXuee+65zJs3L0uWLEljY2OrrqHZlClTsmzZsr0OLP7yL/+yReixs6FDhxbezZw5MzNnzmy1dR4MBxSAdO/ePaNHj07Xrl2zbdu2LF26NK+++upe9evevXteeeWVvZ6ruro6o0aNSpcuXbJ58+a88MILWb169S7tBg0aVEjxdmfx4sXZsmXLXs8LAAAAAMChp7S0NB/84Adz8sknp7KyMjU1NVm1alWSpF+/fhk+fHj69++fuXPn5tFHH221EGTkyJH5xCc+kcMPP/xt23Xo0CHjx4/P+PHj88Ybb+T222/PwoULW2UNzaZMmZIpU6bk3//93/e6z9ChQ7N06dIsW7YsSTJkyJAWgcgTTzyRY489NlOmTCneAGTq1Kk58cQTU1FRUXjW1NSURYsW5Ve/+lW2bt3acqLy8kyYMCFHH310hgwZknnz5u11AHLOOefk2GOPTVlZWeHZGWeckfnz5+emm25KQ0ND4fnpp5+e4cOH73Gsq666aq9CGgAAAAAADl2jRo3KhAkTUldXl3vvvTcLFixIXV1dkh3hw9FHH52TTz45EydOzLp167Jo0aIDmu/www/PJz7xiYwcOXKf+1ZXV+f888/PwoULc/vtt+eNN944oLUk/xN+7I+hQ4cWApDm8OO1115L//79k+w4/mpPu0Tak/0KQE477bSceuqpSZKXX345K1euTN++fTN48OCMGjUqZ511Vm688cYkyYABA3LyySdn5MiR6dy58z7PdfbZZ+f4449PkrzyyitZuXJlevbsmaFDh2b8+PHZvHlzpk+fXmjfpUuXJMmGDRt2CWGSFP6CAwAAAABQnLp06ZLRo0enuro6s2bNytNPP536+vrC78e1tbV56qmnUllZmUmTJmXUqFF56aWXsm3btv2ar6qqKp///OfTt2/fA1r3qFGj0qNHj/znf/5nNm3atN/jHEj4sfMYzbZs2VI4WenYY489oHHfTfscgJSXl+fEE09Mkjz33HOZNm1a4V3z2WBjxowpPBs+fHjGjx+fpqamrFixIj179kzHjh33er6JEycmSRYsWJBrr7228PyCCy7IiBEjMm7cuBYBSFVVVZLkvvvuy+9///t9/XgAAAAAABzi+vTpk+rq6ixfvjzLly9Px44dM2XKlMLvzU8++WTuv//+vPTSSxkyZEiqq6vTu3fv/OEPf9iv+T772c8ecPjRrF+/fvnsZz+bq6++er/6t0b48Vb33ntvRo8e3apjvhtK97XDEUccUUjJnn766RbvXnzxxSRJZWVlYbfH2rVrc9999+VHP/pRfvKTn7xt/Y3q6upMnTo1Y8eOTZJ07tw5Tz31VB555JE8+OCDLdouX748yY4kr7z8f3KcnecFAAAAAOC9p2vXrunUqVPWrl2bDRs2pF+/fhk0aFCqqqpSVVWVQYMGpV+/flm/fn3Wrl2bLl26pFu3bvs93+23395qpw/V1dXl9ttv36++ByP8WLp0aR544IFWHfPdss87QFatWpWrrroqSbJmzZoW73bePrR58+Ykyfz58zN//vy9GvvMM8/M6NGjU1dXl7/7u7/L5s2bc+utt+62bXMBmY0bN6a+vj5J0qtXr0IYsn79+owdOzZVVVVZvXp14bwyAAAAAACKW2NjY5qamgqFzUtLS1NaWpqSkpIW90kKbZrf7Y/XXnstN954Yz772c8e4MqTG2+8Ma+99to+9zsY4UeSfSqg3t7scwCydevW3RYR79y5c4466qgk2e9iMa+//nqSZN26dbuctdapU6cceeSRKS8vz5AhQwrHas2dO7fQprq6unD9pS99KZWVlYX7FStW5MYbb8yqVav2a20AAAAAABwaamtrs3Xr1nTv3j1dunRJTU1NXnnllfTs2TPJjnrTNTU1qaqqSvfu3bN169bU1tYe0JzPPPNM7rvvvkL97P1x33335Zlnntnnfgcr/Fi6dGnhujkIueKKK1p9noNlv4qg786nP/3pdO/ePbW1tZk9e/Z+jXHHHXfk4Ycfzvr163d5N3r06Jx77rktnt15550ttt7svEVp/fr1WbJkSXr06JGBAwdmwIAB+bM/+7P80z/9036tDQAAAACAQ8Pq1auzbt26HHHEEamurs6qVaty7733Fn5P3rZtW7Zt25ZBgwalT58+efnll1NTU3PA8959993p379/RowYsc99Fy9enLvvvnuf+x2s8GPLli15/vnnc9JJJxW+t7/9279t9XkOplYJQM4888yMGTMmjY2Nuf3223c5GmtfvPHGG7t9vmbNmqxevToVFRWpqqpKRUVFJk+enHXr1hWO2HrssceyevXq9OnTJ48++mih79SpU3Pqqaemb9++GT9+fJ566qn9Xh8AAAAAAO1bbW1tVq1alaFDh2bAgAFZunRpNm/e3KJGdZcuXTJgwIBUVFRk1apVb1u/em81NTXluuuuy4UXXphevXrtdb81a9bkuuuuKxzHtbcOVviR7DiV6cwzzyzUADnppJPSqVOngzLXwbLPRdDfavLkyfnQhz6UpqamzJgx46CFC6+88kquvPLK/N//+39z6aWXZtGiRamsrMxZZ52VioqKQrvly5e3CD+S5J577sn27duTJIMGDToo6wMAAAAAoH1oamrKkiVL8tprr+V973tf+vfvv0ubAQMGZMiQIXnttdeyePHifQ4f9mTr1q35+c9/vtdHatXW1ubnP/95tm7duk/zHMzwY3dOO+20d22u1nJAAcgHP/jBTJkyJSUlJbn//vtz3333tdKy3l59fX0eeuihJElVVVWGDx/+ju2bi7J37NjxoK8PAAAAAIC2tWrVqixdujTdunXLyJEjU1VVVXjXvXv3jBw5Mp06dcrixYsP6FSj3VmzZk2mTZuWhoaGt23X0NCQadOm7fP873b4cSju/kgO4AisY445JmeeeWZKS0vz5JNP5s4772zNdSVJhg0blk9/+tNJdlS+X7ZsWeHdzmlcaemOHOdzn/tcBg4cmFdeeSW/+MUvCu87deqULl26JMkBF7IBAAAAAKD9a2hoyMKFC3PkkUdm7NixWblyZZ5++ukkyYgRIzJmzJgsX748CxcufMegYn8sX74806dPzyc/+ck9tpk+fXqWL1++T+O+2+FHcmju/kj2cwfIyJEj86lPfSrl5eVZuHBhbrzxxlZZTHV1daZOnZqxY8cm2ZGSde3aNYcddlgmT55cOOqqvLw8J598cpKkrq4uL730UpJk7dq16datW97//vdn9OjRhXE//OEPF/ouXry4VdYKAAAAAED79uabb2bRokWpq6vLBz7wgQwZMiTDhg3Lsccemy1btmTRokVZv379QZv/kUceySOPPLLP7/akLcKP/v37H5K7P5L93AHyqU99Kh06dEiSHHnkkfn+97+/S5vFixfnhhtu2KdxzzzzzIwePTp1dXX5u7/7u6xfvz6PPvpoTjzxxAwfPjzf/OY3s3bt2vTo0SPdu3dPkjz44IOFXR2zZs3KiBEj0rt375x33nlZvXp1OnTokOrq6iTJokWLBCAAAAAAAO8RzbtAevXqlYkTJ+bDH/5wSkpK0q1btzz22GN54YUX0tjYeFDXMH369PTt2zeDBw8uPGveHbIv2iL8SHLIhh/Jfu4A2bmORpcuXVJVVbXLn/35Ul5//fUkybp167Jt27YkO/5y3HnnnXnzzTfTrVu3DBo0KN27d8/atWszffr03HXXXYX+tbW1mTZtWhYsWJAk6devX6qrq7N9+/Y88cQTuf766/fn4wIAAAAAcIjavHlz5s2bl2XLlqV///7p06dPFi9enHnz5mXLli0Hff631vnY2/ogO3s3w4+ZM2e2aru2VHLJJZe0Tmn7VlJdXZ3169envr5+l3c9evRIr169smnTpqxcufJtxykvL88RRxyR0tLSrFixohCoAAAAAADw3lJWVpbBgwfn1FNPTV1dXe677768+uqrB333x8569eqVL33pS/mP//iPfSp63hrhx7//+79n6dKlBzTGoajdBSAAAAAAANDaKioq0rNnzzQ1NeX111/f7T/CP9g6dOiQ7du373X78vLyDBo06IDnfe21196V3S7tzX7VAAEAAAAAgENJXV3dO54sdLDtS/iRJPX19e/JnRutZb9qgAAAAAAAALRnAhAAAAAAAKDoCEAAAAAAAICiIwABAAAAAACKjgAEAAAAAAAoOgIQAAAAAACg6AhAAAAAAACAolNSW1vb1NaLAAAAAAAAaE12gAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0BCAAAAAAAUHQEIAAAAAAAQNERgAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0BCAAAAAAAUHQEIAAAAAAAQNERgAAAAAAAAEVHAAIAAAAAABQdAQgAAAAAAFB0BCAAAAAAAEDREYAAAAAAAABFRwACAAAAAAAUHQEIAAAAAABQdAQgAAAAAABA0RGAAAAAAAAARUcAAgAAAAAAFB0ByAF6+umnM2bMmMKfQ82CBQtarL+hoaGtlwQAAAAAAAes3QUgn/70pws/xp999tn52c9+ttd9V6xYkbPPPrtF/zlz5hzE1QIAAAAAAO1RuwtAli1bVrhesmRJrr/++mzbtm2v+s6ZMydLlixp0X/r1q2tvkYAAAAAAKB9a3cByFvV1NTksccee8d2jY2Nue22296FFQEAAAAAAO1duw9AkuSuu+56xzYLFizIokWL3oXVAAAAAAAA7V27DkA6dOiQZEcA8sYbb7xt23vuuefdWNI+aWhoSGNj4373PZCC5Afa/0Dmraure9fnBQAAAACAnZW39QLeznnnnZef/exnqa+vz5w5c/KpT31qt+02b96c3/zmN0mSAQMG5MQTT8xNN93Uos21116bxx9/PElyxBFH5G/+5m92GWfDhg357ne/W7j//Oc/nwkTJuzTmuvq6vKb3/wmt912W+bPn5/Kysp84AMfyDnnnJPTTjstJSUle+y7fPnyTJ8+PbNnz86LL76Y8vLyvP/978/kyZNz9tlnp3fv3m8794H23501a9bkiiuuKNRhGTJkSC688MKUlZUV2qxduzbTp0/PrFmzMm/evCT/8//DRz7ykRx//PH7PC8AAAAAAByIdh2AnHrqqZk2bVrq6+szffr0nHPOObsNEB566KGsW7cuSXLOOedk5cqVu7QZPHhwfvCDHxTuv/CFL6Rnz54t2jz55JOZNWtWkqSysjKXX375Pq/529/+du6+++7C/datW/PAAw/kgQceyGc+85l885vfbBEeNLv11ltz2WWXZfv27YVn9fX1efbZZ/Pss8/mv//7v3PFFVfkpJNO2u28B9p/dzZt2pSLL744TzzxRJJk5MiR+f73v99i/YsWLcrXvva1rFixokXfFStW5KabbspNN930tp8bAAAAAAAOhnZ9BFb37t3z0Y9+NEkyb968LF68eLftfvvb3xauTzvttGzZsmWXNh/4wAdSXV1duN9dYfUHH3ywcH3GGWekW7du+7zmu+++O8OGDcsFF1yQL33pSxk5cmTh3fXXX5877rhjlz4zZ87M9773vUJ4ccwxx+RrX/tavvKVr2To0KFJduxO+fKXv5ynn3661fvvzrZt2/K9732vEH4MGDAgP/7xj1uERps3b843vvGNQvhxyimn5B/+4R/yL//yL/mLv/iLFp/7xhtv3Kt5AQAAAACgNbTrAKSuri5nnHFG4X7mzJm7tHnttddy7733Jkn+6I/+KEOHDt1tAFJZWZmzzz67cD937twW77dv396ijsiUKVP2a81nn312fvWrX+XrX/96/vqv/zq/+tWvWsz705/+tEVtjk2bNuWyyy4r3J9//vn5xS9+kb/8y7/M//pf/ys33HBDi+/g8ssvb9X+u9PQ0JAf/vCHhe+jW7du+clPfpIjjzyyRbsnnngiy5cvT5KMHTs2P/7xjzN16tRMmjQpF110US699NJC2//6r/9KU1PT284LAAAAAACtpV0HINu2bctxxx2Xfv36JdlxzFNzLYpmc+bMKVx/4hOfSLJjZ8LuTJo0qXB9zz33ZNOmTYX75557rlBovUePHpk4ceJ+rfmSSy5J586dC/cdO3bMl7/85cL9H/7whzz//POF+1mzZhXm7dWrV7761a+2OCqqc+fO+cY3vpHy8h2nlS1cuLBQy6Q1+u/O1VdfXdix0aFDh/z4xz/OqFGjdmm3c2H6QYMGFYrWN5s8eXK+/OUv58tf/nLOOuus3QZTAAAAAABwMLT7AKRjx4755Cc/mSSpqalpcXRVY2Njbr311iRJVVVVob7FngKQo48+OoMGDUqyY8fHk08+WXj38MMPF67PPPPMFiHGvujRo8cuzwYOHNiimPqLL75YuN55Deecc85u5+3Tp0+mTp1auG8uNN4a/d/qt7/9bf7t3/6tcP/DH/5wj0XMjzjiiML17373u9xyyy0tvvvq6upceOGFhT/7+50CAAAAAMC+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ZElWrVqV448/Pi+++GKWLVuW+vr69OnTJ+PHj09lZWXeeOONPPPMM1m7dm2qqqoycuTIDBo0qMU4L774YlauXJkTTjghixcvzrJly1JXV5d+/foVxkmSxx57LNu2bUtdXV2WLFmSBx54IN26dcu4cePywgsvZPXq1TnqqKN2CQyefvrpbNy4Mccff3w6dOiw28/S0NCQ559/Pq+++mq2bNmS1tQ5wAAAIABJREFUww8/PGPGjEmvXr12237ZsmVZtGhRtm3blp49e2bcuHHp1q3bLu1qamry7LPPZu3atenSpUtGjhz5jsFSTU1NFi9enMcffzxJcv/996dz584ZM2ZMDj/88LftCwAAAAAA7U3Z9773vf+3rRexdu3azJs3LyNHjszAgQPftu0TTzyRmTNnZvny5VmwYEHKy8vz8ssvZ/78+Vm6dGm6deuWa665Jlu2bEl9fX2ee+65PProo+nevXsGDBhQGOfJJ5/MPffck1deeSWPP/54OnTokJqamsybNy8vvvhixowZkw4dOuSRRx5JTU1NXn/99SRJWVlZkmTYsGFZs2ZNbrnllhx22GE58sgjC2Nv3749//mf/5nt27fnuOOO2+3n2L59e6ZNm5b7778/nTp1SllZWebNm5eHHnoo/fr1K4Qgy5Yty0svvZSNGzdmzpw56dixY1auXJmnn346ixYtyjHHHJOKiorCuPPmzct//dd/ZcOGDenWrVtefvnl3H///SktLc373ve+QruVK1fm+eefz4QJE3L44Ydn9erVmT9/fuFz1tXVZfPmzRk8ePB7svg8AAAAAACHtna1A2TTpk2pra3d5XlZWVlhR0az7du35+tf/3oqKirS1NSUe++9N7Nnz860adNy3nnnZfTo0UmS9evX56c//WnuvffeTJw4MaWlpS3GWb9+fS655JJUVlamsbExs2fPzqxZszJ37txMnTo155xzTpLk+9//fgYPHpzPfe5zhb5Dhw5N586dM3/+/Jx44omF5y+//HK2bduWcePG7fGzPv7441m6dGn+5E/+pNBu3bp1+e///u/cdtttGTZsWItgY8GCBfn2t79d2PFx//335+67787ChQszceLEJDuKyd9888057rjjcuaZZ6a8vDyNjY254447MnPmzIwcObJFCLSzIUOGZMiQIfn1r3+dJ554IhdccMEu3zkAAAAAABwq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AAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEABK0aCTAAAHC0lEQVQAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAIAdAQIAAAAAAOwIEAAAAAAAYEeAAAAAAAAAOwIEAAAAAADYESAAAAAAAMCOAAEAAAAAAHYECAAAAAAAsCNAAAAAAACAHQECAAAAAADsCBAAAAAAAGBHgAAAAAAAADsCBAAAAAAA2BEgAAAAAADAjgABAAAAAAB2BAgAAAAAALAjQAAAAAAAgB0BAgAAAAAA7AgQAAAAAABgR4AAAAAAAAA7AgQAAAAAANgRIAAAAAAAwI4AAQAAAAAAdgQIAAAAAACwI0AAAAAAAICdAEVFy84FyKUVAAAAAElFTkSuQmCC"><figcaption>002-auto-library-persistence-step10-run2.png</figcaption></figure><details><summary>展开本次界面树 · 002-auto-library-persistence-step10-run2.xml</summary><pre>&lt;?xml version=&#x27;1.0&#x27; encoding=&#x27;utf-8&#x27;?&gt;
+&lt;hierarchy index=&quot;0&quot; class=&quot;hierarchy&quot; rotation=&quot;1&quot; width=&quot;1600&quot; height=&quot;910&quot;&gt;
+  &lt;android.widget.FrameLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,0][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;0&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+    &lt;android.view.ViewGroup index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.view.ViewGroup&quot; text=&quot;&quot; resource-id=&quot;android:id/decor_content_parent&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,0][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+      &lt;android.widget.FrameLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; resource-id=&quot;android:id/action_bar_container&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,34][1600,125]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;2&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+        &lt;android.view.ViewGroup index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.view.ViewGroup&quot; text=&quot;&quot; resource-id=&quot;android:id/action_bar&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,34][1600,125]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+          &lt;android.widget.TextView index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.TextView&quot; text=&quot;My books&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[34,60][156,98]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot; /&gt;
+        &lt;/android.view.ViewGroup&gt;
+      &lt;/android.widget.FrameLayout&gt;
+      &lt;android.widget.FrameLayout index=&quot;1&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.FrameLayout&quot; text=&quot;&quot; resource-id=&quot;android:id/content&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,125][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+        &lt;android.widget.LinearLayout index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.LinearLayout&quot; text=&quot;&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[0,125][1600,910]&quot; displayed=&quot;true&quot; a11y-important=&quot;false&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot;&gt;
+          &lt;android.widget.TextView index=&quot;0&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.TextView&quot; text=&quot;Empty shelf&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;false&quot; enabled=&quot;true&quot; focusable=&quot;false&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[32,157][1568,185]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;1&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot; /&gt;
+          &lt;android.widget.Button index=&quot;1&quot; package=&quot;dev.workbench.fixture.reader&quot; class=&quot;android.widget.Button&quot; text=&quot;Home&quot; checkable=&quot;false&quot; checked=&quot;false&quot; clickable=&quot;true&quot; enabled=&quot;true&quot; focusable=&quot;true&quot; focused=&quot;false&quot; long-clickable=&quot;false&quot; password=&quot;false&quot; scrollable=&quot;false&quot; selected=&quot;false&quot; bounds=&quot;[32,185][1568,253]&quot; displayed=&quot;true&quot; a11y-important=&quot;true&quot; screen-reader-focusable=&quot;false&quot; drawing-order=&quot;2&quot; showing-hint=&quot;false&quot; text-entry-key=&quot;false&quot; dismissable=&quot;false&quot; a11y-focused=&quot;false&quot; heading=&quot;false&quot; live-region=&quot;0&quot; context-clickable=&quot;false&quot; content-invalid=&quot;false&quot; window-id=&quot;102&quot; /&gt;
+        &lt;/android.widget.LinearLayout&gt;
+      &lt;/android.widget.FrameLayout&gt;
+    &lt;/android.view.ViewGroup&gt;
+  &lt;/android.widget.FrameLayout&gt;
+&lt;/hierarchy&gt;</pre></details></div></article></section><section class="chapter" id="s4"><h2>4. 用例明细</h2><div id="case-shelf"><h3>收藏后重启的持久性检查</h3><p>规则 <code>auto.library-persistence</code>　·　关联 <a href="#shelf">rule:auto.library-persistence:10</a></p><div class="table-scroll"><table><thead><tr><th scope="col">版本</th><th scope="col">模式</th><th scope="col">功能点</th><th scope="col">优先级</th><th scope="col">原始规则结果</th><th scope="col">实际观察</th></tr></thead><tbody><tr><td><code>1.0-buggy</code></td><td>探索与验证</td><td>重启后书架仍含《Atlas》</td><td>未记录</td><td><span class="state fail">失败</span></td><td>第 1 次和第 2 次均未找到《Atlas》</td></tr><tr><td><code>1.1-fixed</code></td><td>指定问题复测</td><td>重启后书架仍含《Atlas》</td><td>未记录</td><td><span class="state pass">通过</span></td><td>第 1 次和第 2 次均找到《Atlas》</td></tr></tbody></table></div><p class="note">一条规则按两个版本分别执行，每版两次。帮助入口的崩溃来自探索记录，单列在缺陷详情中。</p></div></section><section class="chapter" id="s5"><h2>5. 覆盖与易用性</h2><p>缺陷版发现 3 个页面，记录 6 项入口结果。探索摘要另记 5 次动作、10 次导航操作。归档设置的上限为 12 页、深度 3、40 次入口尝试。</p><div class="table-scroll"><table><thead><tr><th scope="col">起点页面</th><th scope="col">控件 / 入口</th><th scope="col">状态</th><th scope="col">结果</th><th scope="col">目标页面</th></tr></thead><tbody><tr><td>Reader</td><td><code>Details</code></td><td><span class="state pass">已探索</span></td><td>到达新页面</td><td>Book</td></tr><tr><td>Reader</td><td><span id="entry-help">Help</span></td><td><span class="state fail">失败</span></td><td>目标包进程崩溃</td><td>—</td></tr><tr><td>Reader</td><td><code>Library</code></td><td><span class="state pass">已探索</span></td><td>到达新页面</td><td>My books</td></tr><tr><td>Book</td><td><code>Save to library</code></td><td><span class="state blocked">受阻</span></td><td>登录、权限或可能改变业务数据的入口</td><td>—</td></tr><tr><td>Book</td><td><code>Library</code></td><td><span class="state pass">已探索</span></td><td>到达已发现页面</td><td>My books</td></tr><tr><td>My books</td><td><code>Home</code></td><td><span class="state pass">已探索</span></td><td>到达已发现页面</td><td>Reader</td></tr></tbody></table></div><p class="note">探索遇到可能修改数据的收藏入口时受阻；书架业务规则另有自己的操作和断言记录。</p><h3>易用性</h3><p>此归档没有测量任务耗时、重复填写或弹窗频次，也没有可比较的两版用户操作轨迹，本轮未给出易用性评分。</p></section><section class="chapter" id="s6"><h2>6. 结论变更与复测</h2><p>修复版复测于北京时间 2026-11-30 21:36:58–21:37:12 完成。复测记录明确指向基线问题 <a href="#shelf">rule:auto.library-persistence:10</a>，包名及书架规则指纹一致。</p><div class="table-scroll"><table><thead><tr><th scope="col">问题</th><th scope="col">1.0-buggy</th><th scope="col">1.1-fixed</th><th scope="col">可得结论</th></tr></thead><tbody><tr><td>重启后的书架</td><td>2 次原始失败</td><td>2 次原始通过</td><td>原书架问题在两次指定复测中均未复现。修复版归档未附截图。</td></tr><tr><td>帮助入口崩溃</td><td>1 次探索观察到崩溃</td><td>本包的 fixed-shelf 归档未覆盖</td><td>对此问题保留缺陷版结论。</td></tr></tbody></table></div></section><section class="chapter" id="s7"><h2>7. 撤回记录</h2><p>两份来源归档均未提供缺陷撤回记录。</p></section><section class="chapter" id="s8"><h2>8. 复现方法与原始记录</h2><p>离线阅读时下载本 HTML，用浏览器打开即可。点击问题编号跳至详情，在失败步骤下查看截图，展开对应的界面树或异常摘要。</p><p>复核归档时，在 <code>v0.1.0-alpha.1</code> 发布包中交叉检查 <code>buggy/report.json</code> 和 <code>fixed-shelf/report.json</code>。输入归档已随本页内嵌，下面可直接展开。新模板样张制作时没有运行设备。</p><details><summary>缺陷版 · 原始 report.json</summary><pre>{
+  &quot;schema&quot;: 1,
+  &quot;started_at&quot;: &quot;2026-11-30T13:35:15+00:00&quot;,
+  &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+  &quot;environment&quot;: {
+    &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+    &quot;version&quot;: &quot;1.0-buggy&quot;,
+    &quot;android_version&quot;: &quot;15&quot;,
+    &quot;model&quot;: &quot;SDY-AN00&quot;
+  },
+  &quot;mode&quot;: &quot;run&quot;,
+  &quot;exploration&quot;: {
+    &quot;pages&quot;: [
+      {
+        &quot;id&quot;: &quot;f4373850e44cacec&quot;,
+        &quot;title&quot;: &quot;Reader&quot;,
+        &quot;path&quot;: []
+      },
+      {
+        &quot;id&quot;: &quot;959fc9010487a6fc&quot;,
+        &quot;title&quot;: &quot;Book&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Details&quot;
+            }
+          }
+        ]
+      },
+      {
+        &quot;id&quot;: &quot;92f0bbc86d198d62&quot;,
+        &quot;title&quot;: &quot;My books&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Library&quot;
+            }
+          }
+        ]
+      }
+    ],
+    &quot;coverage&quot;: [
+      {
+        &quot;page&quot;: &quot;f4373850e44cacec&quot;,
+        &quot;label&quot;: &quot;Details&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Details&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;explored&quot;,
+        &quot;reason&quot;: &quot;到达新页面&quot;,
+        &quot;target&quot;: &quot;959fc9010487a6fc&quot;,
+        &quot;leaf_action_label&quot;: &quot;Details&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Details&quot;
+        }
+      },
+      {
+        &quot;page&quot;: &quot;f4373850e44cacec&quot;,
+        &quot;label&quot;: &quot;Help&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Help&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;failed&quot;,
+        &quot;reason&quot;: &quot;目标包进程崩溃&quot;,
+        &quot;leaf_action_label&quot;: &quot;Help&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Help&quot;
+        }
+      },
+      {
+        &quot;page&quot;: &quot;f4373850e44cacec&quot;,
+        &quot;label&quot;: &quot;Library&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Library&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;explored&quot;,
+        &quot;reason&quot;: &quot;到达新页面&quot;,
+        &quot;target&quot;: &quot;92f0bbc86d198d62&quot;,
+        &quot;leaf_action_label&quot;: &quot;Library&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Library&quot;
+        }
+      },
+      {
+        &quot;page&quot;: &quot;959fc9010487a6fc&quot;,
+        &quot;label&quot;: &quot;Save to library&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Details&quot;
+            }
+          },
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Save to library&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;blocked&quot;,
+        &quot;reason&quot;: &quot;登录、权限或可能改变业务数据的入口&quot;,
+        &quot;leaf_action_label&quot;: &quot;Save to library&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Save to library&quot;
+        }
+      },
+      {
+        &quot;page&quot;: &quot;959fc9010487a6fc&quot;,
+        &quot;label&quot;: &quot;Library&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Details&quot;
+            }
+          },
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Library&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;explored&quot;,
+        &quot;reason&quot;: &quot;到达已发现页面&quot;,
+        &quot;target&quot;: &quot;92f0bbc86d198d62&quot;,
+        &quot;leaf_action_label&quot;: &quot;Library&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Library&quot;
+        }
+      },
+      {
+        &quot;page&quot;: &quot;92f0bbc86d198d62&quot;,
+        &quot;label&quot;: &quot;Home&quot;,
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Library&quot;
+            }
+          },
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Home&quot;
+            }
+          }
+        ],
+        &quot;status&quot;: &quot;explored&quot;,
+        &quot;reason&quot;: &quot;到达已发现页面&quot;,
+        &quot;target&quot;: &quot;f4373850e44cacec&quot;,
+        &quot;leaf_action_label&quot;: &quot;Home&quot;,
+        &quot;leaf_action_selector&quot;: {
+          &quot;text&quot;: &quot;Home&quot;
+        }
+      }
+    ],
+    &quot;issues&quot;: [
+      {
+        &quot;id&quot;: &quot;UI-be4ca439803f&quot;,
+        &quot;title&quot;: &quot;目标包进程崩溃&quot;,
+        &quot;severity&quot;: &quot;待评估&quot;,
+        &quot;steps&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Help&quot;
+            }
+          }
+        ],
+        &quot;path&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Help&quot;
+            }
+          }
+        ],
+        &quot;expected&quot;: &quot;操作后目标应用可继续使用&quot;,
+        &quot;actual&quot;: &quot;目标包进程崩溃 (app_error)，Android 记录了 dev.workbench.fixture.reader 的新进程退出事件 · Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800&quot;,
+        &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+        &quot;kind&quot;: &quot;app_error&quot;,
+        &quot;dialog&quot;: &quot;&quot;,
+        &quot;attribution&quot;: &quot;Android 记录了 dev.workbench.fixture.reader 的新进程退出事件&quot;,
+        &quot;signal&quot;: &quot;exit_history&quot;,
+        &quot;exit_detail&quot;: &quot;Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800&quot;,
+        &quot;attempts&quot;: 1,
+        &quot;failures&quot;: 1,
+        &quot;observed&quot;: 1,
+        &quot;occurrences&quot;: 1,
+        &quot;evidence&quot;: [],
+        &quot;evidence_note&quot;: &quot;界面含系统或其他窗口，仅保留异常摘要&quot;
+      }
+    ],
+    &quot;suggested_rules&quot;: [
+      {
+        &quot;id&quot;: &quot;nav-8b809b065e74&quot;,
+        &quot;name&quot;: &quot;导航检查 · Book&quot;,
+        &quot;steps&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Details&quot;
+            }
+          },
+          {
+            &quot;expect&quot;: {
+              &quot;text&quot;: &quot;Book&quot;
+            }
+          }
+        ]
+      },
+      {
+        &quot;id&quot;: &quot;nav-e0414ba21f71&quot;,
+        &quot;name&quot;: &quot;导航检查 · Empty shelf&quot;,
+        &quot;steps&quot;: [
+          {
+            &quot;tap&quot;: {
+              &quot;text&quot;: &quot;Library&quot;
+            }
+          },
+          {
+            &quot;expect&quot;: {
+              &quot;text&quot;: &quot;Empty shelf&quot;
+            }
+          }
+        ]
+      }
+    ],
+    &quot;limits&quot;: {
+      &quot;max_pages&quot;: 12,
+      &quot;max_depth&quot;: 3,
+      &quot;max_actions&quot;: 40
+    },
+    &quot;summary&quot;: {
+      &quot;pages&quot;: 3,
+      &quot;actions&quot;: 5,
+      &quot;navigation_operations&quot;: 10,
+      &quot;statuses&quot;: {
+        &quot;explored&quot;: 4,
+        &quot;failed&quot;: 1,
+        &quot;blocked&quot;: 1
+      }
+    }
+  },
+  &quot;validation&quot;: {
+    &quot;coverage&quot;: [
+      {
+        &quot;rule_id&quot;: &quot;auto.library-persistence&quot;,
+        &quot;name&quot;: &quot;重启后书架仍含《Atlas》&quot;,
+        &quot;status&quot;: &quot;failed&quot;,
+        &quot;attempts&quot;: [
+          {
+            &quot;attempt&quot;: 1,
+            &quot;status&quot;: &quot;failed&quot;,
+            &quot;step&quot;: 10,
+            &quot;steps&quot;: [
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Details&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+              &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+            ],
+            &quot;evidence&quot;: [
+              &quot;evidence/001-auto-library-persistence-step10-run1.xml&quot;,
+              &quot;evidence/001-auto-library-persistence-step10-run1.png&quot;
+            ],
+            &quot;operation&quot;: &quot;expect&quot;,
+            &quot;actual&quot;: &quot;等待结束时未发现指定的可见节点&quot;,
+            &quot;expected&quot;: &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+          },
+          {
+            &quot;attempt&quot;: 2,
+            &quot;status&quot;: &quot;failed&quot;,
+            &quot;step&quot;: 10,
+            &quot;steps&quot;: [
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Details&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+              &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+            ],
+            &quot;evidence&quot;: [
+              &quot;evidence/002-auto-library-persistence-step10-run2.xml&quot;,
+              &quot;evidence/002-auto-library-persistence-step10-run2.png&quot;
+            ],
+            &quot;operation&quot;: &quot;expect&quot;,
+            &quot;actual&quot;: &quot;等待结束时未发现指定的可见节点&quot;,
+            &quot;expected&quot;: &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+          }
+        ]
+      }
+    ],
+    &quot;issues&quot;: [
+      {
+        &quot;id&quot;: &quot;rule:auto.library-persistence:10&quot;,
+        &quot;rule_id&quot;: &quot;auto.library-persistence&quot;,
+        &quot;kind&quot;: &quot;business_assertion&quot;,
+        &quot;title&quot;: &quot;重启后书架仍含《Atlas》 · 应显示 text=&#x27;Atlas&#x27;&quot;,
+        &quot;expected&quot;: &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+        &quot;actual&quot;: &quot;等待结束时未发现指定的可见节点&quot;,
+        &quot;steps&quot;: [
+          &quot;保留数据并重启应用&quot;,
+          &quot;点击 text=&#x27;Details&#x27;&quot;,
+          &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+          &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+          &quot;点击 text=&#x27;Library&#x27;&quot;,
+          &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+          &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+          &quot;保留数据并重启应用&quot;,
+          &quot;点击 text=&#x27;Library&#x27;&quot;,
+          &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+          &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+        ],
+        &quot;attempts&quot;: 2,
+        &quot;failures&quot;: 2,
+        &quot;observed&quot;: 2,
+        &quot;severity&quot;: &quot;待评估&quot;,
+        &quot;evidence&quot;: [
+          &quot;evidence/001-auto-library-persistence-step10-run1.xml&quot;,
+          &quot;evidence/001-auto-library-persistence-step10-run1.png&quot;,
+          &quot;evidence/002-auto-library-persistence-step10-run2.xml&quot;,
+          &quot;evidence/002-auto-library-persistence-step10-run2.png&quot;
+        ]
+      }
+    ]
+  },
+  &quot;issues&quot;: [
+    {
+      &quot;id&quot;: &quot;UI-be4ca439803f&quot;,
+      &quot;title&quot;: &quot;目标包进程崩溃&quot;,
+      &quot;severity&quot;: &quot;待评估&quot;,
+      &quot;steps&quot;: [
+        {
+          &quot;tap&quot;: {
+            &quot;text&quot;: &quot;Help&quot;
+          }
+        }
+      ],
+      &quot;path&quot;: [
+        {
+          &quot;tap&quot;: {
+            &quot;text&quot;: &quot;Help&quot;
+          }
+        }
+      ],
+      &quot;expected&quot;: &quot;操作后目标应用可继续使用&quot;,
+      &quot;actual&quot;: &quot;目标包进程崩溃 (app_error)，Android 记录了 dev.workbench.fixture.reader 的新进程退出事件 · Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800&quot;,
+      &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+      &quot;kind&quot;: &quot;app_error&quot;,
+      &quot;dialog&quot;: &quot;&quot;,
+      &quot;attribution&quot;: &quot;Android 记录了 dev.workbench.fixture.reader 的新进程退出事件&quot;,
+      &quot;signal&quot;: &quot;exit_history&quot;,
+      &quot;exit_detail&quot;: &quot;Android ApplicationExitInfo CRASH · dev.workbench.fixture.reader · 2026-11-30 21:35:18.800&quot;,
+      &quot;attempts&quot;: 1,
+      &quot;failures&quot;: 1,
+      &quot;observed&quot;: 1,
+      &quot;occurrences&quot;: 1,
+      &quot;evidence&quot;: [],
+      &quot;evidence_note&quot;: &quot;界面含系统或其他窗口，仅保留异常摘要&quot;
+    },
+    {
+      &quot;id&quot;: &quot;rule:auto.library-persistence:10&quot;,
+      &quot;rule_id&quot;: &quot;auto.library-persistence&quot;,
+      &quot;kind&quot;: &quot;business_assertion&quot;,
+      &quot;title&quot;: &quot;重启后书架仍含《Atlas》 · 应显示 text=&#x27;Atlas&#x27;&quot;,
+      &quot;expected&quot;: &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+      &quot;actual&quot;: &quot;等待结束时未发现指定的可见节点&quot;,
+      &quot;steps&quot;: [
+        &quot;保留数据并重启应用&quot;,
+        &quot;点击 text=&#x27;Details&#x27;&quot;,
+        &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+        &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+        &quot;点击 text=&#x27;Library&#x27;&quot;,
+        &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+        &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+        &quot;保留数据并重启应用&quot;,
+        &quot;点击 text=&#x27;Library&#x27;&quot;,
+        &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+        &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+      ],
+      &quot;attempts&quot;: 2,
+      &quot;failures&quot;: 2,
+      &quot;observed&quot;: 2,
+      &quot;severity&quot;: &quot;待评估&quot;,
+      &quot;evidence&quot;: [
+        &quot;evidence/001-auto-library-persistence-step10-run1.xml&quot;,
+        &quot;evidence/001-auto-library-persistence-step10-run1.png&quot;,
+        &quot;evidence/002-auto-library-persistence-step10-run2.xml&quot;,
+        &quot;evidence/002-auto-library-persistence-step10-run2.png&quot;
+      ]
+    }
+  ],
+  &quot;errors&quot;: [],
+  &quot;evidence_notes&quot;: [],
+  &quot;rule_hashes&quot;: {
+    &quot;auto.library-persistence&quot;: &quot;0b28e8462e85bac7aff72d3dc2570da5a659d8304ef9cb7894e1a8aca5e308de&quot;
+  },
+  &quot;finished_at&quot;: &quot;2026-11-30T13:35:54+00:00&quot;,
+  &quot;exit_code&quot;: 1
+}
+</pre></details><details><summary>修复版 · 原始 report.json</summary><pre>{
+  &quot;schema&quot;: 1,
+  &quot;started_at&quot;: &quot;2026-11-30T13:36:58+00:00&quot;,
+  &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+  &quot;environment&quot;: {
+    &quot;package&quot;: &quot;dev.workbench.fixture.reader&quot;,
+    &quot;version&quot;: &quot;1.1-fixed&quot;,
+    &quot;android_version&quot;: &quot;15&quot;,
+    &quot;model&quot;: &quot;SDY-AN00&quot;
+  },
+  &quot;mode&quot;: &quot;retest&quot;,
+  &quot;exploration&quot;: {
+    &quot;pages&quot;: [],
+    &quot;coverage&quot;: [],
+    &quot;issues&quot;: []
+  },
+  &quot;validation&quot;: {
+    &quot;coverage&quot;: [
+      {
+        &quot;rule_id&quot;: &quot;auto.library-persistence&quot;,
+        &quot;name&quot;: &quot;重启后书架仍含《Atlas》&quot;,
+        &quot;status&quot;: &quot;passed&quot;,
+        &quot;attempts&quot;: [
+          {
+            &quot;attempt&quot;: 1,
+            &quot;status&quot;: &quot;passed&quot;,
+            &quot;step&quot;: 10,
+            &quot;steps&quot;: [
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Details&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+              &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+            ],
+            &quot;evidence&quot;: [],
+            &quot;operation&quot;: &quot;expect&quot;
+          },
+          {
+            &quot;attempt&quot;: 2,
+            &quot;status&quot;: &quot;passed&quot;,
+            &quot;step&quot;: 10,
+            &quot;steps&quot;: [
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Details&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;Atlas&#x27;&quot;,
+              &quot;点击 text=&#x27;Save to library&#x27;&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;,
+              &quot;保留数据并重启应用&quot;,
+              &quot;点击 text=&#x27;Library&#x27;&quot;,
+              &quot;确认前置条件 text=&#x27;My books&#x27;&quot;,
+              &quot;应显示 text=&#x27;Atlas&#x27;&quot;
+            ],
+            &quot;evidence&quot;: [],
+            &quot;operation&quot;: &quot;expect&quot;
+          }
+        ]
+      }
+    ],
+    &quot;issues&quot;: []
+  },
+  &quot;issues&quot;: [],
+  &quot;errors&quot;: [],
+  &quot;evidence_notes&quot;: [],
+  &quot;rule_hashes&quot;: {
+    &quot;auto.library-persistence&quot;: &quot;0b28e8462e85bac7aff72d3dc2570da5a659d8304ef9cb7894e1a8aca5e308de&quot;
+  },
+  &quot;baseline&quot;: {
+    &quot;issue&quot;: &quot;rule:auto.library-persistence:10&quot;,
+    &quot;started_at&quot;: &quot;2026-11-30T13:35:15+00:00&quot;,
+    &quot;version&quot;: &quot;1.0-buggy&quot;
+  },
+  &quot;finished_at&quot;: &quot;2026-11-30T13:37:12+00:00&quot;,
+  &quot;exit_code&quot;: 0
+}
+</pre></details></section></main><footer><div>Android Test Workbench · 单文件报告样张　|　数据来源：公开阅读器归档，schema 1　|　报告模块基线 <code>b58fa441</code></div></footer></body></html>

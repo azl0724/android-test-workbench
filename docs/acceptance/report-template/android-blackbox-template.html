@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>〔填写应用名称〕 · Android 自动化测试报告</title>
+<style>
+:root{color-scheme:light;--ink:#1f2328;--muted:#56616d;--line:#d3dbe4;--soft:#f5f7fa;--blue:#1858a9;--red:#ac2937;--green:#17643b;--amber:#785200;--purple:#62408a;--page:1180px}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#fff;font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+header{padding:26px max(28px,calc((100% - var(--page))/2 + 28px)) 19px;border-bottom:4px solid #2563eb;background:linear-gradient(180deg,#f6faff,#fff)}
+header h1{font-size:clamp(22px,3.2vw,30px);line-height:1.3;margin:0 0 8px}
+header p,.note{color:var(--muted);margin:4px 0}
+main{max-width:var(--page);margin:auto;padding:10px 28px 48px}
+a{color:var(--blue);text-underline-offset:3px}a:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+h2{margin:32px 0 12px;padding-bottom:6px;border-bottom:1px solid var(--line);font-size:19px}
+h3{margin:18px 0 8px;font-size:16px}h4{margin:9px 0 5px;font-size:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(123px,1fr));gap:10px;margin:12px 0 6px}
+.kpi{margin:0;border:1px solid var(--line);border-radius:9px;padding:9px 13px;min-width:0}
+.kpi dt{font-size:12px;color:var(--muted)}.kpi dd{margin:1px 0;font-weight:650;font-size:17px;overflow-wrap:anywhere}
+.pass{color:var(--green)}.fail{color:var(--red)}.blocked{color:var(--amber)}.invalid{color:var(--purple)}
+.toc{display:flex;flex-wrap:wrap;gap:3px 15px;margin:.6em 0;padding:0;list-style:none}
+.table-wrap{overflow-x:auto;overscroll-behavior-x:contain}
+table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-size:13px}
+th,td{border:1px solid var(--line);padding:7px 9px;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+th{background:var(--soft);font-weight:600}thead th{white-space:nowrap}.kv th{width:145px}
+.defect{border-left:4px solid var(--red);border-radius:0 8px 8px 0;background:#fff8f8;padding:2px 16px 14px;margin:14px 0;scroll-margin:12px}
+.step{background:#fff;border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin:9px 0}
+figure{margin:9px 0}figcaption{font-size:13px;color:var(--muted);margin-top:4px}
+figure img{max-width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:6px}
+.slot{padding:12px;border:1px dashed #aab8c7;border-radius:5px;color:var(--muted);background:#f8fafc}
+details{margin:8px 0;background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+summary{color:var(--blue);cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22em;overflow:auto;font-size:12px;margin:5px 0}
+code,pre{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace}footer{max-width:var(--page);padding:12px 28px 22px;margin:auto;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+@media(max-width:650px){header{padding:18px 16px 12px}main{padding:7px 14px 32px}.kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.kv th{width:98px}.table-wrap table{min-width:560px}.defect{padding:2px 9px 10px}footer{padding:10px 14px}}
+@media print{@page{margin:13mm}header,main,footer{max-width:none;padding:0}header{border-bottom-width:2px}.toc,.back{display:none}.kpis{display:grid;grid-template-columns:repeat(4,1fr)}.kpi,h2,h3,h4,summary,figcaption{break-after:avoid}figure,tr,.step,.kpi{break-inside:avoid}thead{display:table-header-group}.table-wrap,pre{overflow:visible;max-height:none}.table-wrap table{min-width:0}details{background:#fff}details::details-content{display:block;content-visibility:visible}details>pre{display:block}a{color:inherit}}
+</style>
+</head>
+<body>
+<header id="report-top">
+<h1>〔填写应用名称〕 · Android 自动化测试报告</h1>
+<p>应用版本 / 构建号　〔填写〕　·　运行编号　〔填写〕　·　报告时间 / 时区　〔填写〕</p>
+<p>设备型号 / Android 版本　〔填写〕　·　执行工具与版本　〔填写〕　·　证据来源　〔填写真机、模拟器、历史归档或离线夹具〕</p>
+</header>
+<main>
+<div class="kpis" aria-label="执行结果概览">
+<dl class="kpi"><dt>发现页面状态</dt><dd>〔填写〕</dd></dl>
+<dl class="kpi"><dt>用例总数</dt><dd>〔填写〕</dd></dl>
+<dl class="kpi"><dt>通过</dt><dd class="pass">〔填写〕</dd></dl>
+<dl class="kpi"><dt>失败</dt><dd class="fail">〔填写〕</dd></dl>
+<dl class="kpi"><dt>阻塞</dt><dd class="blocked">〔填写〕</dd></dl>
+<dl class="kpi"><dt>无效</dt><dd class="invalid">〔填写〕</dd></dl>
+<dl class="kpi"><dt>业务通过率</dt><dd>〔填写〕</dd></dl>
+<dl class="kpi"><dt>缺陷数</dt><dd>〔填写〕</dd></dl>
+</div>
+<section aria-labelledby="read"><h2 id="read">1. 怎么读这份报告</h2>
+<p>测试目标　〔填写任务、范围、授权数据与起点〕<br>本轮结论　〔填写最影响使用的结果、覆盖缺口及对应证据〕</p>
+<p>业务通过率按唯一业务用例的最终判定计算，为通过数 ÷（通过数 + 失败数）。分母为零时填写“无可判定用例”。</p>
+<p class="note">未执行　〔填写〕　·　结论未知　〔填写〕　·　原始尝试及重试次数　〔填写〕。缺少数据时写明“未采集”及原因；“0”表示已有证据确认数量为零。</p>
+<nav aria-label="报告章节"><ul class="toc"><li><a href="#issues">缺陷总表</a></li><li><a href="#details">缺陷详情</a></li><li><a href="#cases">用例执行</a></li><li><a href="#coverage">覆盖与易用性</a></li><li><a href="#changes">结论变更</a></li><li><a href="#withdrawals">已撤回结论</a></li><li><a href="#reproduce">复现方法</a></li></ul></nav>
+</section>
+<section aria-labelledby="issues"><h2 id="issues">2. 缺陷总表</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">ID</th><th scope="col">级别</th><th scope="col">标题</th><th scope="col">页面 / 模块</th><th scope="col">状态</th></tr></thead>
+<tbody><!-- 复制每条缺陷行，将 href 指向对应缺陷卡的唯一 id。若无记录，改为说明行并移除空白缺陷卡。 -->
+<tr><td><a href="#issue-entry">〔填写缺陷编号〕</a></td><td>〔填写已评定级别〕</td><td>〔填写可观察的异常〕</td><td>〔填写〕</td><td>〔填写〕</td></tr></tbody></table></div>
+</section>
+<section aria-labelledby="details"><h2 id="details">3. 缺陷详情</h2>
+<!-- 复制 article，为每个缺陷设置唯一 id，并与总表中的 href 对应。 -->
+<article class="defect" id="issue-entry"><h3>〔填写缺陷编号〕 · 〔填写级别〕 · 〔填写标题〕</h3>
+<table class="kv"><tbody>
+<tr><th scope="row">页面 / 模块</th><td>〔填写页面及入口〕</td></tr>
+<tr><th scope="row">判据 / 预期</th><td>〔填写预期及判据来源〕</td></tr>
+<tr><th scope="row">实际结果</th><td>〔填写观察、运行次数及复现次数〕</td></tr>
+<tr><th scope="row">状态 / 置信度</th><td>〔填写判定、置信依据及待核实项〕</td></tr>
+<tr><th scope="row">问题归属</th><td>〔填写 App、设备 / 环境或证据不足，并说明依据〕</td></tr>
+<tr><th scope="row">关联用例</th><td><a href="#case-entry">〔填写用例编号〕</a></td></tr>
+</tbody></table>
+<h4>复现步骤</h4><ol><li>〔填写起点、前置条件与数据状态〕</li><li>〔填写操作、观察对象及可复现的结果〕</li></ol>
+<h4>逐步证据</h4><div class="step"><strong>〔填写步骤编号、动作与取证时点〕</strong><p class="note">〔填写本步实际观察；标明截图、日志与这一步的对应关系〕</p>
+<figure><!-- 有真实截图时，将下面的占位 div 替换为 <img alt="相应步骤和可见现象" src="data:image/png;base64,此处替换为真实PNG的Base64">。不要使用远程地址或本地文件路径。 -->
+<div class="slot">〔嵌入本步截图，或填写未取得截图的原因〕</div><figcaption>〔填写截图说明、原始证据编号或缺证说明〕</figcaption></figure>
+<details><summary>异常日志关键行</summary><pre>〔填写与该步骤相关的已脱敏日志、时间与来源，或填写未采集原因〕</pre></details>
+<details><summary>窗口 / 进程状态与驱动请求</summary><pre>〔填写相关证据节选与原始证据编号；不适用时说明原因〕</pre></details></div>
+<a class="back" href="#issues">返回缺陷总表</a></article></section>
+<section aria-labelledby="cases"><h2 id="cases">4. 用例执行明细</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">用例</th><th scope="col">功能 / 断言</th><th scope="col">优先级</th><th scope="col">状态</th><th scope="col">实际结果 / 证据</th></tr></thead>
+<tbody><!-- 每个唯一用例占一行。如保留尝试明细，请分别列出运行次数和最终判定。 -->
+<tr id="case-entry"><td>〔填写用例编号及自动 / 手写来源〕</td><td>〔填写功能及业务判据〕</td><td>〔填写〕</td><td>〔填写最终判定〕</td><td>〔填写结果、原始尝试、失败步骤或阻塞原因〕<br><a href="#issue-entry">〔填写关联缺陷编号；无关联时移除链接〕</a></td></tr>
+</tbody></table></div></section>
+<section aria-labelledby="coverage"><h2 id="coverage">5. 覆盖与易用性</h2>
+<table class="kv"><tbody><tr><th scope="row">页面覆盖</th><td>〔填写已观察页面、去重口径和缺口；未知分母时只给数量〕</td></tr><tr><th scope="row">页面转移 / 控件操作</th><td>〔填写实际路径、动作、已操作及未测入口〕</td></tr><tr><th scope="row">崩溃 / ANR</th><td>〔填写已观察异常、证据来源及采集范围〕</td></tr><tr><th scope="row">无障碍 / 视觉</th><td>〔填写已检查项、测量方法、样本规模或未评估原因〕</td></tr></tbody></table>
+<h3>易用性观察</h3><div class="table-wrap"><table><thead><tr><th scope="col">任务 / 维度</th><th scope="col">观察或得分</th><th scope="col">判据及证据</th></tr></thead><tbody><tr><td>〔填写任务、步骤、弹窗或重复输入〕</td><td>〔填写已观察结果；评分须有既定量表〕</td><td>〔填写观测点、对照条件及证据〕</td></tr></tbody></table></div>
+</section>
+<section aria-labelledby="changes"><h2 id="changes">6. 结论变更记录</h2>
+<div class="table-wrap"><table><thead><tr><th scope="col">ID</th><th scope="col">轮次</th><th scope="col">原结论</th><th scope="col">现结论</th><th scope="col">依据</th></tr></thead><tbody><tr><td>〔填写〕</td><td>〔填写〕</td><td>〔填写〕</td><td>〔填写〕</td><td>〔填写新增证据或复测结果〕</td></tr></tbody></table></div>
+</section>
+<section aria-labelledby="withdrawals"><h2 id="withdrawals">7. 已撤回的结论</h2>
+<details><summary>〔填写已撤回的结论编号与标题，或说明本轮是否有撤回记录〕</summary>
+<p>原判定　〔填写原文与对应轮次〕<br>撤回依据　〔填写反证、修订时间、关联步骤及证据〕</p></details>
+</section>
+<section aria-labelledby="reproduce"><h2 id="reproduce">8. 复现方法</h2>
+<table class="kv"><tbody><tr><th scope="row">环境与版本</th><td>〔填写工具版本、App 版本、设备或夹具、源码提交〕</td></tr><tr><th scope="row">起点与数据</th><td>〔填写测试前置条件、可使用的数据范围与恢复方式〕</td></tr><tr><th scope="row">运行与复测</th><td>〔填写实际验证过的命令或操作顺序、预期输出和报告位置〕</td></tr></tbody></table>
+<a class="back" href="#report-top">返回报告概览</a>
+</section>
+</main>
+<footer>〔填写报告版本、维护人及生成工具〕</footer>
+</body>
+</html>
