@@ -1,6 +1,6 @@
 """Read-only local ADB preflight; no adb invocation, endpoint or trust flags."""
 import ctypes
-from contextlib import closing
+from contextlib import closing,ExitStack
 import json
 import os
 from pathlib import Path
@@ -91,22 +91,29 @@ def _verify_platform(platform, pin):
     check(result.returncode==0,'guest_toolchain_signature')
 
 
-def read_preflight(profile, limits):
+def read_preflight(profile, limits, *, qt_release=False):
     check(sys.platform=='darwin','guest_mac_peer_verifier_unavailable')
     serial=profile['serial']
     check(serial.isascii() and serial.isprintable() and not any(c.isspace() for c in serial),
           'guest_serial_binding')
-    platform=Path(profile['runtime']['sdk'])/'platform-tools'
-    pin=_platform_pin()
-    with (platform/'adb').open('rb') as exe:
+    with ExitStack() as stack:
+        if qt_release:
+            from .qt_adb_release import official_qt_adb
+            exe,image_stable=stack.enter_context(official_qt_adb())
+        else:
+            platform=Path(profile['runtime']['sdk'])/'platform-tools'
+            exe=stack.enter_context((platform/'adb').open('rb'))
+            _verify_platform(platform,_platform_pin())
+            def image_stable():
+                check(os.path.samestat(os.fstat(exe.fileno()),(platform/'adb').stat()),'guest_toolchain_pin')
+        image_stable()
         binary=os.fstat(exe.fileno())
-        _verify_platform(platform,pin)
-        check(os.path.samestat(binary,(platform/'adb').stat()),'guest_toolchain_pin')
         deadline=time.monotonic()+min(30,limits['max_seconds'])
         with _ReadOnlyLease(serial) as lease, closing(select.kqueue()) as watch:
             _remaining(deadline)
             owner=None
             def live():
+                image_stable()
                 check(lease.acquired and not lease.finished and not watch.control(None,1,0),'guest_service_changed')
             def connect(_timeout):
                 nonlocal owner

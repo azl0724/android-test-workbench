@@ -7,6 +7,29 @@ issuer-to-original-device binding. The commands below describe the layers;
 do not retry on the phone to resolve this host-side hold. See
 [distribution and authorization findings](driver-darwin-distribution-audit.md).
 
+### Optional exact bundled peer (host validation only)
+
+For narrow-config preflight only, `--guest-qtscrcpy-peer` selects the ADB
+**inside** the upstream QtScrcpy 3.3.3 arm64 release. It neither supplies a
+server address nor changes the resource authorization check. The default
+remains the original pinned SDK. There is no fallback between them. The
+[release asset](https://github.com/barry-ran/QtScrcpy/releases/download/v3.3.3/QtScrcpy-mac-arm64-Qt6.5.3-v3.3.3.dmg)
+has SHA-256 `f3d69030129277a1b86aab28086442deb4c23c20e6af0ea68313c1b553b2e0e3`.
+Only three archive members are pinned (Info.plist, QtScrcpy executable,
+bundled adb), not the whole application's code signature. The installed ADB
+must also pass strict all-architecture Google signature verification and
+match the kernel-observed accepted peer's mapped executable vnode. This is
+not the standalone Google platform-tools distribution.
+
+An independently read private resource-ledger revision is evidence for the
+dispatcher, not a locally authenticated grant to the CLI. The current CLI has
+no registered interface to ask that dispatcher for a one-use decision binding
+the exact ledger revision, selected endpoint, task, package, allowed reads and
+attempt. A private file supplied by the caller, copied page text, or public
+comment is not that interface. Do not serialize the resource into Git, use a
+prior selection as a substitute, or enable the CLI until an actual handoff
+from the established issuer can be independently verified.
+
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
 real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB

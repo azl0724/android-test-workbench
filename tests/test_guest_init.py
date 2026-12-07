@@ -50,6 +50,12 @@ class InitTests(unittest.TestCase):
                 self.assertEqual(code,2);read.assert_not_called()
                 self.assertEqual(json.loads((folder/'report.json').read_text())['errors'],
                                  ['guest_original_resource_authority_unavailable'])
+                args.guest_qtscrcpy_peer=True
+                with patch('workbench.mac_guest_preflight.read_preflight') as read:
+                    code,folder=execute(args);read.assert_not_called()
+                self.assertEqual(code,2)
+                self.assertEqual(json.loads((folder/'report.json').read_text())['errors'],
+                                 ['guest_original_resource_authority_unavailable'])
             self.dest.unlink()
 
     def test_no_mixing_escalation_or_wrong_target(self):

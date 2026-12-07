@@ -56,6 +56,8 @@ def parser():
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
         cmd.add_argument('--guest-read-config',type=Path,help='仅限只读预检的私有配置')
+        cmd.add_argument('--guest-qtscrcpy-peer',action='store_true',
+                         help='仅核对固定 QtScrcpy 3.3.3 arm64 内含的 ADB；不是设备授权')
         cmd.add_argument("--guest-read-preflight", action="store_true",
                          help="只核对受控 Mac 既有 ADB 基线，出报告后停止，不建会话")
         cmd.add_argument("--driver-route", choices=("A","B"), default="B",
@@ -162,6 +164,9 @@ def execute(args, device_factory=AndroidDevice):
                               "version": old.get("environment", {}).get("version")}
     try:
         narrow=getattr(args,'guest_read_config',None)
+        qt_peer=getattr(args,'guest_qtscrcpy_peer',False)
+        if qt_peer and not (narrow and getattr(args,'guest_read_preflight',False)):
+            raise ValueError('guest_qt_preflight_scope_required')
         if narrow and not getattr(args,'guest_read_preflight',False):
             raise ValueError('guest_read_config_preflight_only')
         if getattr(args,'driver_route','B') == 'A':
@@ -182,7 +187,7 @@ def execute(args, device_factory=AndroidDevice):
                     profile,limits=load_scope(package,args.device_profile,args.task_config)
                 from .reader_config import verify_original_resource
                 verify_original_resource(package,profile)
-                facts=read_preflight(profile,limits)
+                facts=read_preflight(profile,limits,qt_release=True) if qt_peer else read_preflight(profile,limits)
             except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
                 raise ValueError('guest_preflight_io_unverified') from exc
             result['guest_read_preflight']={'packages':facts,'session_created':False}
