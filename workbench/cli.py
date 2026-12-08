@@ -39,6 +39,8 @@ def parser():
     recover=commands.add_parser('inspect-quarantine',help='在原恢复锁下保存私有证据；不解除隔离')
     recover.add_argument('--guest-read-config',type=Path,required=True)
     reads=recover.add_mutually_exclusive_group()
+    reads.add_argument('--observe-selected-transport',action='store_true',
+                       help='同锁仅记录现存 ADB 服务的单连接选择回执；不发送设备命令')
     reads.add_argument('--read-installed-identity',action='store_true',
                          help='仅向受信调度器申请固定包当前用户的身份字段；不会启动应用或解封')
     reads.add_argument('--attended-installed-identity',action='store_true',
@@ -270,6 +272,7 @@ def main(argv=None):
                 profile,_=load(args.guest_read_config,PACKAGE)
                 reason=inspect_quarantine(DeviceLease(profile['serial']),
                                           read_installed_identity=args.read_installed_identity,
+                                          selection_serial=profile['serial'] if args.observe_selected_transport else None,
                                           attended_serial=profile['serial'] if args.attended_installed_identity else None)
                 print('quarantine_retained: '+reason,file=sys.stderr)
             except LeaseBlocked as exc:print(str(exc),file=sys.stderr)

@@ -16,7 +16,7 @@ def stamp(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None):
+def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -71,6 +71,12 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
                            'appium_sessions':'unobserved','transport_forwards':'unobserved',
                            'helper_owners':'unobserved','baseline_restorable':'unverified'},
                 'decision':'quarantine_retained','reason':'current_handoff_baseline_unverified'}
+        if selection_serial is not None:
+            from .transport_selection import observe
+            if read_installed_identity or attended_serial is not None:
+                raise LeaseBlocked('mixed_observation')
+            record['current']['host_selection']=observe(selection_serial,lease.key,stable)
+            stable()
         if read_installed_identity or attended_serial is not None:
             # Synchronous, inside the original flock. The selector names only
             # the lock; it cannot authenticate the resource or select a sender.
