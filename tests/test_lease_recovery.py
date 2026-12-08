@@ -58,3 +58,16 @@ class RecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(LeaseBlocked,'generation_changed'):
                 inspect_quarantine(self.lease)
         self.assertFalse(list(self.locks.glob('*.reconcile.*')))
+
+    def test_observer_executes_under_the_original_exclusive_lock(self):
+        with self.lease:pass
+        def observe():
+            with self.assertRaisesRegex(LeaseBlocked,'device_busy'):
+                with DeviceLease('fixture-A',self.locks):self.fail()
+            return {'listener':'unreadable','image':'not_verified'}
+        with patch('workbench.lease_recovery.host_reader_snapshot',side_effect=observe) as observer:
+            self.assertEqual(inspect_quarantine(self.lease),'current_handoff_baseline_unverified')
+            observer.assert_called_once()
+        report=json.loads(next(self.locks.glob('*.reconcile.*')).read_text())
+        self.assertEqual(report['current']['host_reader']['listener'],'unreadable')
+        self.assertEqual(report['decision'],'quarantine_retained')

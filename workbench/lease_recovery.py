@@ -8,6 +8,7 @@ import os
 import secrets
 
 from .device_lease import DeviceLease, LeaseBlocked
+from .recovery_listener import host_reader_snapshot
 
 
 def stamp(st):
@@ -63,7 +64,8 @@ def inspect_quarantine(lease):
                 'original_b64':base64.b64encode(raw).decode('ascii'),
                 'original_sha256':hashlib.sha256(raw).hexdigest(),
                 'historical_writer':'unknown',
-                'current':{'workbench_flock':'exclusion_confirmed','rev1_dispatch_binding':'unverified',
+                'current':{'workbench_flock':'exclusion_confirmed','host_reader':host_reader_snapshot(),
+                           'rev1_dispatch_binding':'unverified',
                            'appium_sessions':'unobserved','transport_forwards':'unobserved',
                            'helper_owners':'unobserved','baseline_restorable':'unverified'},
                 'decision':'quarantine_retained','reason':'current_handoff_baseline_unverified'}

@@ -52,6 +52,10 @@ def _peer(sock, binary, deadline):
         elif row==wanted: matches.append((pid,uid))
     check(len(matches)==1 and matches[0][1]==os.getuid(),'guest_peer_unverified')
     pid=matches[0][0]
+    return _mapped_image(pid,binary,deadline)
+
+
+def _mapped_image(pid,binary,deadline):
     buf=ctypes.create_string_buffer(4096)
     check(ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath(pid,buf,len(buf))>0,'guest_peer_image')
     image=os.stat(os.fsdecode(buf.value))

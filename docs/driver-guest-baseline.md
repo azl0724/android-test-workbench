@@ -19,7 +19,14 @@ Do not replace the state, change the selector, or treat an absent process
 as a recovery decision. An unknown historical writer is not a permanent veto:
 the alternative is a verified current handoff. The audit now records the
 kernel exclusion check separately from current facts it did not establish.
-It never polls shared services. A cooperative flock does not cover clients
+It never polls shared services. While holding the existing lock it samples the
+fixed IPv4 ADB port through macOS lsof, without connecting. For a single
+current-user loopback listener only, it checks the exact Qt release, mapped
+executable vnode and listener identity again. The audit stores categories,
+not paths, addresses or PIDs. A no-match is “not visible”, not “not running”.
+Two matching samples are not a continuous ownership proof. The Appium
+runtime selects a separate ephemeral port; its persisted endpoint digest
+is not a current session or forward inventory. A cooperative flock does not cover clients
 outside Workbench. An Appium session list pertains only to the responding
 server; an ADB forward listing does not identify its owner or whether another
 client can replace it. The current helper reader returns presence (owner
