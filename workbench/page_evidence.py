@@ -4,6 +4,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .explore import _screen
+from .page_png import valid_png
 
 
 def eligible(xml, package, page):
@@ -63,8 +64,18 @@ class PageEvidence:
             stage = "window_before_png"
             if not matches():
                 return
-            stage = "app_element_screenshot"
-            png = device.page_png()
+            # The stock UiAutomator2 element endpoint can crop a composited
+            # display (including other owners' pixels). Never even request it.
+            # A trusted backend must copy the actual Window surface. This is a
+            # code-level adapter interface, not a flag/capability from the CLI.
+            stage = "window_pixel_source_unavailable"
+            capture = getattr(device, "copy_owned_window_png", None)
+            if capture is None:
+                return
+            stage = "owned_window_capture"
+            png = capture(self.package, session)
+            stage = "png_decode"
+            valid_png(png)
             stage = "window_after_png"
             if not matches() or device.foreground() != self.package:
                 return

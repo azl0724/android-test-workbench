@@ -267,12 +267,6 @@ class AndroidDevice:
             raise RuntimeError("No active Appium session")
         return hashlib.sha256(self._path.encode()).hexdigest()
 
-    def page_png(self):
-        # Request only the unique target app root. Never fall back to display capture.
-        root = self._one(f"not(ancestor::*[@package={_literal(self.package)}])")
-        self._require_target()
-        return self._png(self._request("GET", "/element/" + quote(root, safe="") + "/screenshot"))
-
     @staticmethod
     def _png(encoded):
         try:

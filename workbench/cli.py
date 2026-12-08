@@ -161,7 +161,7 @@ def execute(args, device_factory=AndroidDevice):
             result["evidence_notes"] = capture.notes
             if args.command == "run":
                 pages = None
-                if args.page_evidence:
+                if getattr(args, "page_evidence", False):
                     from .page_evidence import PageEvidence
                     pages = PageEvidence(root, device, package)
                     result["page_evidence"] = pages.rows

@@ -38,6 +38,8 @@ def _step(value):
 
 
 def _path(steps):
+    if steps is None:
+        return "路径未验证"
     return " → ".join(["启动首页", *(_step(step) for step in steps)])
 
 

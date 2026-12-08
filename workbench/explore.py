@@ -352,8 +352,20 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("blocked", "无法恢复入口页面：" + str(exc))
                 continue
             current = ""
+            before_key = None
+            def observed_action():
+                nonlocal before_key
+                if page_event and "tap" in entry.step:
+                    # Last source observation in the operation, not the BFS queue owner.
+                    # If the selected entry is no longer safe here, dispatch no tap.
+                    live = _screen(device.source(), package)
+                    if live.barrier or not live.key or not any(
+                            e.step == entry.step and not e.reason for e in live.entries):
+                        raise RuntimeError("导航前页面或入口未获确认")
+                    before_key = live.key
+                perform(entry.step)
             try:
-                dest, xml = _observe(device, package, lambda: perform(entry.step))
+                dest, xml = _observe(device, package, observed_action)
             except Exception as exc:
                 add("blocked", "操作或读取界面失败：" + str(exc))
                 continue
@@ -363,14 +375,18 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("failed" if dest.fault else "blocked", dest.barrier)
                 continue
             current = dest.key
-            if page_event and "tap" in entry.step and dest.key != page.key:
+            if page_event and before_key and dest.key != before_key:
+                actual_path = next_path if before_key == page.key else None
                 if first_destination is None:
                     first_destination = dest.key
-                    page_event("first_navigation", navigation, page.key, dest.key, entry.step, xml, next_path)
+                    page_event("first_navigation", navigation, before_key, dest.key, entry.step, xml, actual_path)
                 elif not returned and dest.key == root_key:
                     returned = True
-                    page_event("return", navigation, page.key, dest.key, entry.step, xml, next_path)
-            if dest.key == page.key:
+                    page_event("return", navigation, before_key, dest.key, entry.step, xml, actual_path)
+            if before_key and before_key != page.key:
+                record(before_key, entry.label, None, "blocked", "实际源页与计划路径不同，路径未验证",
+                       step=entry.step, target=dest.key)
+            elif dest.key == page.key:
                 add("same_page", "操作后可访问界面没有变化", target=dest.key)
             elif dest.key in known:
                 add("explored", "到达已发现页面", target=dest.key)
