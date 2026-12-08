@@ -50,6 +50,8 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument("--appium-port", type=bounds(1, 65535), default=4723,
+                         help="本机 127.0.0.1 Appium 服务端口（默认 4723）")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
         cmd.add_argument("--repeats", type=bounds(1, 20), default=1, help="业务规则或问题的复测次数")
@@ -149,7 +151,8 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
-        with device_factory(package, serial=args.serial) as device:
+        opts = {"appium_port": args.appium_port} if args.appium_port != 4723 else {}
+        with device_factory(package, serial=args.serial, **opts) as device:
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device)
             result["evidence_notes"] = capture.notes
