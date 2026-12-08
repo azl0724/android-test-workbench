@@ -37,6 +37,8 @@ def parser():
     commands = p.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="探索已安装应用，可附加业务规则")
     run.add_argument("--package", required=True)
+    run.add_argument("--page-evidence", action="store_true",
+                     help="为本次获准留存的测试页面保存应用窗口 PNG 与结构 XML（默认关闭）")
     run.add_argument("--check-saved-item", metavar="TITLE",
                      help="根据探索到的详情、收藏和书架入口，自动组装并执行持久化业务检查")
     run.add_argument("--max-pages", type=bounds(1, 500), default=12)
@@ -143,7 +145,8 @@ def execute(args, device_factory=AndroidDevice):
     if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", package):
         raise ValueError("请输入有效的 Android 包名")
     root = args.output / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:12])
-    root.mkdir(parents=True, exist_ok=False)
+    root.mkdir(mode=0o700 if getattr(args, "page_evidence", False) else 0o777,
+               parents=True, exist_ok=False)
     result = dict(schema=1, started_at=now(), package=package, environment={}, mode=args.command,
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
@@ -157,9 +160,14 @@ def execute(args, device_factory=AndroidDevice):
             capture = Evidence(root, device)
             result["evidence_notes"] = capture.notes
             if args.command == "run":
+                pages = None
+                if args.page_evidence:
+                    from .page_evidence import PageEvidence
+                    pages = PageEvidence(root, device, package)
+                    result["page_evidence"] = pages.rows
                 result["exploration"] = explore(device, package, max_pages=args.max_pages,
                                                 max_depth=args.max_depth, max_actions=args.max_actions,
-                                                evidence=capture)
+                                                evidence=capture, page_event=pages)
                 if args.check_saved_item:
                     from .probes import library_probe
                     rule, reason = library_probe(result["exploration"], args.check_saved_item)

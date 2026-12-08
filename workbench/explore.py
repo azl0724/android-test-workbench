@@ -234,7 +234,7 @@ def _screen(xml, package):
                   label_values=labels, replayable=replayable)
 
 
-def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None):
+def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None, page_event=None):
     """Map visible actions. max_actions counts new action attempts; restoration
     uses bounded, validated replays of paths no longer than max_depth. An optional
     evidence(name, xml) callback captures the current device while it is unchanged.
@@ -249,6 +249,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     actions = navigation = 0
     current = ""
     root_key = ""
+    first_destination = None
+    returned = False
 
     def record(page, label, path, status, reason, **extra):
         coverage.append(dict(page=page, label=label, path=path, status=status, reason=reason, **extra))
@@ -324,6 +326,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
         return result()
     root_key = current = first.key
     add_page(first, [], [])
+    if page_event:
+        page_event("home", navigation, None, first.key, {"restart": True}, xml, [])
     while queue:
         page, path, trail = queue.popleft()
         if not page.entries:
@@ -359,6 +363,13 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("failed" if dest.fault else "blocked", dest.barrier)
                 continue
             current = dest.key
+            if page_event and "tap" in entry.step and dest.key != page.key:
+                if first_destination is None:
+                    first_destination = dest.key
+                    page_event("first_navigation", navigation, page.key, dest.key, entry.step, xml, next_path)
+                elif not returned and dest.key == root_key:
+                    returned = True
+                    page_event("return", navigation, page.key, dest.key, entry.step, xml, next_path)
             if dest.key == page.key:
                 add("same_page", "操作后可访问界面没有变化", target=dest.key)
             elif dest.key in known:

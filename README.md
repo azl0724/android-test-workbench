@@ -76,3 +76,12 @@ flowchart LR
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## 单次导航页面证据
+
+在获准保存截图的测试数据上给普通 `python -m workbench run` 加
+`--page-evidence`。默认关闭，不增加点击、返回或会话。报告记录首页、首个点击后观察到的
+不同页面，以及实际点击返回首页的时刻；重启恢复路径不算返回。点击 Home 与系统 Back 不混记。
+在 `coverage.md` 查看链接，或按 `report.json` 中的 `page_evidence` 核对步骤、会话摘要和 PNG 哈希。
+图片是目标应用根元素的原始 WebDriver PNG，不含整机屏幕截图回退。可保存的已观察
+结构 XML 在截图失败时仍保留。PNG 不是脱敏图片，仅在允许留存的页面开启，默认保持私有。

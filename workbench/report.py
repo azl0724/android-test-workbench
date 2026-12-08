@@ -120,6 +120,16 @@ def _coverage(folder, data):
                 lines.append("  - " + _literal(attempt["evidence_note"]))
         lines.append("")
     lines += ["## 可达页面", ""]
+    if "page_evidence" in data:
+        lines += ["### 本轮实际页面证据", ""]
+        for item in data["page_evidence"]:
+            links = _links(folder, [item.get("png"), item.get("xml")])
+            lines.append(f"- {_literal(item['phase'])} · 操作 {_literal(item['navigation_operation'])}"
+                         f" · {_literal(item['target'])} · " +
+                         " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
+        if not any(x["phase"] == "return" for x in data["page_evidence"]):
+            lines.append("- 未观察到导航返回首页。")
+        lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")
     if not pages:
