@@ -26,4 +26,13 @@ serializes revocation with dispatch, and (3) a permitted reader for the
 foreground Android user. The existing recipient signature format covers
 package presence only. No CLI trust root, input schema, wire command,
 permissions, quarantine flags or session rules are changed here. These
-components are intentionally not wired to a live device pending those inputs.
+components are not wired to a live device pending those inputs.
+
+`inspect-quarantine --guest-read-config PRIVATE --read-installed-identity`
+now reaches the optional reader **inside** the original exclusive flock. The
+only production lookup currently returns no dispatcher: a private audit records
+`not_dispatched / identity_dispatcher_unavailable` and the command exits 2.
+When provisioned, an independently authorized provider would receive the fixed
+operation, resource digest, fresh recovery nonce and deadline. Results are in
+the private reconciliation record only. Even a successful identity sample
+leaves quarantine intact and does not authorize a business session.

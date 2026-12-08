@@ -1,0 +1,51 @@
+"""Fixed read operation. No CLI/env/profile supplied sender or fallback.
+
+A production dispatcher must independently authorize the fixed identity scope,
+bind its own selected device to the held resource and nonce, and return a
+synchronous, deadline-bound channel. Its read method must serialize revocation
+with the actual send; exiting the context drains/cancels any outstanding read.
+"""
+import time
+from .identity_observation import ReadBinding,collect_identity
+from .reader_config import PACKAGE
+
+
+def _installed_dispatcher():
+    # There is no authenticated dispatcher client provisioned in this build.
+    # In particular, the signed presence-only contract is not an identity grant.
+    return None
+
+
+def identity_snapshot(resource, generation, stable):
+    dispatcher=_installed_dispatcher()
+    if dispatcher is None:
+        return {'status':'not_dispatched','reason':'identity_dispatcher_unavailable'}
+    deadline=time.monotonic()+5
+    def check():
+        stable()
+        if time.monotonic()>=deadline:
+            raise ValueError('identity_deadline')
+    try:
+        check()
+        with dispatcher.open_fixed_identity(resource,generation,PACKAGE,deadline) as channel:
+            def current():
+                check()
+                return channel.binding()
+            binding=current()
+            if (type(binding) is not ReadBinding or binding.resource!=resource
+                    or binding.recovery_generation!=generation):
+                raise ValueError('identity_handoff_mismatch')
+            def read(expected):
+                check()
+                return channel.read_fixed_identity(expected,deadline)
+            fields=collect_identity(binding,current_binding=current,fixed_reader=read)
+        check()
+        return {'status':'observed','fields':fields}
+    except (ValueError,OSError,TimeoutError) as exc:
+        # Unconfirmed !== not dispatched. Never report exception payloads,
+        # arbitrary provider messages, partial fields or caller credentials.
+        known={'identity_binding_invalid','identity_binding_changed','identity_target_or_fields',
+               'identity_component','identity_text_unconfirmed','identity_version_code',
+               'identity_deadline','identity_handoff_mismatch'}
+        reason=str(exc)
+        return {'status':'unconfirmed','reason':reason if reason in known else 'identity_reader_unconfirmed'}
