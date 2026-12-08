@@ -21,6 +21,10 @@ def png(raw=b"\0\x91\x82\x73", compressed=None):
 
 
 class Fixture(Device):
+    def tap_observed(self, selector, validate, session):
+        validate(self.source())
+        self.tap(selector)
+
     def session_fingerprint(self):
         return "a"*64
 
@@ -111,8 +115,8 @@ class PageTests(unittest.TestCase):
                 return current
         d=Drift()
         _,rows,result=self.execute(d,4)
-        self.assertEqual(d.calls,["restart","Catalog","Catalog"])
-        self.assertTrue(any(r.get("path","") is None and r["page"]==r["target"] for r in result["coverage"]))
+        self.assertEqual(d.calls,["restart","Catalog"])
+        self.assertTrue(any("navigation_source_or_entry_changed" in r["reason"] for r in result["coverage"]))
         self.assertEqual([r["phase"] for r in rows],["home","first_navigation"])
 
     def test_incomplete_png_never_committed(self):

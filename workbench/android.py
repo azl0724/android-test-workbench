@@ -231,6 +231,23 @@ class AndroidDevice:
         self._request("POST", f"/element/{element}/click", {})
         self._dirty = True
 
+    def tap_observed(self, selector, validate_source, session):
+        """Dispatch to the original W3C handle only; never relocate on failure."""
+        if self.session_fingerprint() != session:
+            raise RuntimeError("navigation_session_changed")
+        element = quote(self._one(_selector(selector)), safe="")
+        key, value = next(iter(selector.items()))
+        prefix = f"/element/{element}"
+        if (self._request("GET", prefix + "/attribute/" + _ATTRIBUTES[key]) != value
+                or self._request("GET", prefix + "/enabled") is not True):
+            raise RuntimeError("navigation_element_changed")
+        self._require_target()
+        validate_source(self.source())
+        if self.session_fingerprint() != session:
+            raise RuntimeError("navigation_session_changed")
+        self._request("POST", prefix + "/click", {})
+        self._dirty = True
+
     def input(self, selector, text):
         if not isinstance(text, str):
             raise ValueError("Input must be text")
