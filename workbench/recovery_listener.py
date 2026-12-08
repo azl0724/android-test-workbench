@@ -61,6 +61,36 @@ def automation_listener_snapshot():
     return status
 
 
+def _process_image(pid):
+    """Kernel process path, not argv[0], comm or a filesystem lookup."""
+    import ctypes
+    try:
+        proc=ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath
+        proc.argtypes=[ctypes.c_int,ctypes.c_void_p,ctypes.c_uint32]
+        proc.restype=ctypes.c_int
+        buf=ctypes.create_string_buffer(4096)
+        n=proc(pid,buf,len(buf))
+        if 0<n<len(buf) and buf.value.startswith(b'/') and len(buf.value)==n:
+            return os.fsdecode(buf.value)
+    except (OSError,AttributeError):pass
+    return None
+
+
+def _parse_start(raw):
+    import datetime
+    import re
+    days='Mon Tue Wed Thu Fri Sat Sun'.split()
+    months='Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+    # Darwin ps right-pads the fixed-width field with ASCII spaces.
+    m=re.fullmatch(rb'([A-Za-z]{3}) ([A-Za-z]{3}) ( [1-9]|[0-3][0-9]) ([0-2][0-9]):([0-5][0-9]):([0-5][0-9]) ([0-9]{4}) *\n',raw)
+    if not m:raise ValueError('process_start_invalid')
+    day,month,d,h,minute,sec,y=m.groups()
+    dt=datetime.datetime(int(y),months.index(month.decode())+1,int(d),int(h),int(minute),int(sec),
+                         tzinfo=datetime.timezone.utc)
+    if days[dt.weekday()]!=day.decode():raise ValueError('process_start_invalid')
+    return dt.isoformat()
+
+
 def automation_process_snapshot():
     """Host-only diagnostic; a process/argument match is not task ownership."""
     import select
@@ -79,19 +109,26 @@ def automation_process_snapshot():
                              env={'LC_ALL':'C','TZ':'UTC'},capture_output=True,timeout=left)
             if p.returncode or p.stderr or not p.stdout.endswith(b'\n'):
                 raise ValueError('process_unobserved')
-            return p.stdout.strip().decode('utf-8',errors='strict')
+            return p.stdout
         with closing(select.kqueue()) as events:
             events.control([select.kevent(pid,filter=select.KQ_FILTER_PROC,flags=select.KQ_EV_ADD,
                            fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
             if _listener(deadline,port=4723)!=(status,owner):return {'status':'changed'}
-            image=column('comm')
-            start=column('lstart')
-            # Discard arguments; never publish environment, paths in argv, or capabilities.
-            appium=bool(re.search(r'/node_modules/(?:\.bin/appium|appium/(?:build/lib/main|index)\.js)(?:\s|$)',column('args')))
+            image=_process_image(pid)
+            start=_parse_start(column('lstart'))
+            # ps renders argv as text. Classify the displayed position, not an
+            # authenticated argv boundary or proof of the loaded script.
+            args=column('args').decode('utf-8',errors='strict')
+            entry=r'/[^\s]*/node_modules/(?:\.bin/appium|appium/(?:build/lib/main|index)\.js)'
+            mention=bool(re.search(entry+r'(?=\s|$)',args))
+            first=(image is not None and os.path.basename(image)=='node' and
+                   re.fullmatch(r'(?:/[^\s]*/)?node[ \t]+'+entry+r'(?:[ \t]+[^\r\n]*)?\n',args))
+            hint='entry_position_in_ps' if first else 'argument_mention' if mention else 'not_seen'
             if (_listener(deadline,port=4723)!=(status,owner) or events.control(None,1,0)
                     or time.monotonic()>=deadline):return {'status':'changed_or_late'}
-            return dict(status='observed',pid=pid,process_image=image,start_utc=start,
-                        appium_argument_seen=appium,task_owner='unknown')
+            return dict(status='observed',pid=pid,process_image=image,
+                        image_source='proc_pidpath' if image else 'unknown',start_utc=start,
+                        appium_evidence=hint,task_owner='unknown')
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         return dict(status='unobserved',error=type(exc).__name__)
 

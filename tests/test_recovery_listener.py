@@ -17,11 +17,12 @@ class ListenerTests(unittest.TestCase):
         for change,expected in ((False,'observed'),(True,'changed_or_late')):
             events=MagicMock();events.control.side_effect=[[],[1] if change else []]
             samples=[subprocess.CompletedProcess([],0,line,b'') for line in
-                     (b'/test/bin/node\n',b'Mon Jan  1 00:00:00 2024\n',
+                     (b'Mon Jan  1 00:00:00 2024\n',
                       b'node /test/node_modules/.bin/appium --private-value secret\n')]
             with patch('workbench.recovery_listener.sys.platform','darwin'),patch(
                     'workbench.recovery_listener._listener',return_value=owner),patch(
                     'select.kqueue',return_value=events),patch(
+                    'workbench.recovery_listener._process_image',return_value='/test/bin/node'),patch(
                     'workbench.recovery_listener.subprocess.run',side_effect=samples) as ps:
                 got=automation_process_snapshot()
                 self.assertEqual(got['status'],expected)
@@ -29,7 +30,45 @@ class ListenerTests(unittest.TestCase):
                 self.assertTrue(all(c.args[0][:4]==['/bin/ps','-ww','-p','42'] for c in ps.call_args_list))
                 if not change:
                     self.assertEqual(got['task_owner'],'unknown')
-                    self.assertTrue(got['appium_argument_seen'])
+                    self.assertEqual(got['appium_evidence'],'entry_position_in_ps')
+
+    def test_process_cli_requires_valid_time_and_separates_image_from_arguments(self):
+        import io,json,tempfile
+        from contextlib import redirect_stderr
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from workbench.cli import main
+        from workbench.device_lease import DeviceLease
+        from workbench.reader_config import SCOPE
+        valid=b'Mon Jan  1 00:00:00 2024\n'
+        entry=b'node /fixture/node_modules/.bin/appium\n'
+        for stamp,image,args,want in (
+            (valid.rstrip(b'\n')+b'    \n','/fixture/bin/node',entry,'entry_position_in_ps'),
+            (valid,'/fixture/bin/node',b'node other.js --example /fixture/node_modules/.bin/appium\n','argument_mention'),
+            (valid,None,entry,'argument_mention'),(valid,'/bin/other',entry,'argument_mention'),
+            (b'  \n',None,entry,None),(b'invalid\n',None,entry,None),
+            (valid+b'\n',None,entry,None),(valid.replace(b'Mon',b'Tue'),None,entry,None)):
+            with self.subTest(stamp=stamp,want=want),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,HOME=tmp):
+                lease=DeviceLease('fixture')
+                with lease:pass
+                cfg=Path(tmp)/'cfg';cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=tmp)));cfg.chmod(0o600)
+                kq=MagicMock();kq.control.side_effect=[[],[]]
+                obs='workbench.recovery_listener.'
+                with patch(obs+'sys.platform','darwin'),patch(obs+'_listener',return_value=('loopback_visible',(42,0,b'7'))),patch(
+                        obs+'_process_image',return_value=image),patch('select.kqueue',create=True,return_value=kq),patch(
+                        'select.kevent',create=True),patch('select.KQ_FILTER_PROC',0,create=True),patch(
+                        'select.KQ_EV_ADD',1,create=True),patch('select.KQ_NOTE_EXEC',2,create=True),patch(
+                        'select.KQ_NOTE_EXIT',4,create=True),patch('workbench.lease_recovery.host_reader_snapshot'),patch(
+                        'workbench.lease_recovery.automation_listener_snapshot',return_value='not_sampled'),patch(
+                        obs+'subprocess.run',side_effect=[subprocess.CompletedProcess([],0,x,b'') for x in (stamp,args)]),redirect_stderr(io.StringIO()):
+                    from workbench import lease_recovery
+                    lease_recovery.host_reader_snapshot.return_value={}
+                    self.assertEqual(main(['inspect-quarantine','--guest-read-config',str(cfg),'--observe-automation-process']),2)
+                rec=json.loads(next(lease.directory.glob('*.reconcile.*')).read_bytes())['current']['automation_process']
+                if want:
+                    self.assertEqual((rec['appium_evidence'],rec['process_image'],rec['task_owner']),(want,image,'unknown'))
+                    self.assertEqual(rec['start_utc'],'2024-01-01T00:00:00+00:00')
+                else:self.assertEqual(rec['status'],'unobserved')
 
     def test_late_positive_and_negative_results_are_timeout(self):
         row=f'p123\nu{os.getuid()}\nf7\nn127.0.0.1:5037\n'.encode()
