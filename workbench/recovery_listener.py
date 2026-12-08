@@ -61,19 +61,24 @@ def automation_listener_snapshot():
     return status
 
 
-def _process_image(pid):
-    """Kernel process path, not argv[0], comm or a filesystem lookup."""
-    import ctypes
+def _process_image(pid,deadline):
+    """The potentially blocking kernel call never inherits the recovery flock."""
+    from pathlib import Path
+    if time.monotonic()>=deadline:raise TimeoutError
+    worker=Path(__file__).resolve().with_name('_darwin_image_worker.py')
+    child=subprocess.Popen([sys.executable,'-I','-S',str(worker),str(pid)],
+                           close_fds=True,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL,env={})
     try:
-        proc=ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath
-        proc.argtypes=[ctypes.c_int,ctypes.c_void_p,ctypes.c_uint32]
-        proc.restype=ctypes.c_int
-        buf=ctypes.create_string_buffer(4096)
-        n=proc(pid,buf,len(buf))
-        if 0<n<len(buf) and buf.value.startswith(b'/') and len(buf.value)==n:
-            return os.fsdecode(buf.value)
-    except (OSError,AttributeError):pass
-    return None
+        out,_=child.communicate(timeout=max(0,deadline-time.monotonic()))
+        if time.monotonic()>=deadline:raise TimeoutError
+        if child.returncode==0 and 0<len(out)<4096 and out.startswith(b'/') and b'\0' not in out:
+            return os.fsdecode(out)
+        return None
+    finally:
+        if child.poll() is None:child.kill()
+        child.wait()
+        child.stdout.close()
 
 
 def _parse_start(raw):
@@ -114,11 +119,14 @@ def automation_process_snapshot():
             events.control([select.kevent(pid,filter=select.KQ_FILTER_PROC,flags=select.KQ_EV_ADD,
                            fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
             if _listener(deadline,port=4723)!=(status,owner):return {'status':'changed'}
-            image=_process_image(pid)
+            image=_process_image(pid,deadline)
             start=_parse_start(column('lstart'))
             # ps renders argv as text. Classify the displayed position, not an
             # authenticated argv boundary or proof of the loaded script.
             args=column('args').decode('utf-8',errors='strict')
+            if (len(args.splitlines())!=1 or not args[:-1].strip()
+                    or any(not ch.isprintable() and ch!='\t' for ch in args[:-1])):
+                raise ValueError('process_arguments_invalid')
             entry=r'/[^\s]*/node_modules/(?:\.bin/appium|appium/(?:build/lib/main|index)\.js)'
             mention=bool(re.search(entry+r'(?=\s|$)',args))
             first=(image is not None and os.path.basename(image)=='node' and

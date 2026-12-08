@@ -45,17 +45,39 @@ class ListenerTests(unittest.TestCase):
         for stamp,image,args,want in (
             (valid.rstrip(b'\n')+b'    \n','/fixture/bin/node',entry,'entry_position_in_ps'),
             (valid,'/fixture/bin/node',b'node other.js --example /fixture/node_modules/.bin/appium\n','argument_mention'),
+            (valid,'/fixture/bin/node',b'node other.js\n/fixture/node_modules/.bin/appium\n',None),
+            (valid,'/fixture/bin/node',b' \t\n',None),
             (valid,None,entry,'argument_mention'),(valid,'/bin/other',entry,'argument_mention'),
             (b'  \n',None,entry,None),(b'invalid\n',None,entry,None),
-            (valid+b'\n',None,entry,None),(valid.replace(b'Mon',b'Tue'),None,entry,None)):
+            (valid+b'\n',None,entry,None),(valid.replace(b'Mon',b'Tue'),None,entry,None),
+            (valid,'blocked_worker',entry,None)):
             with self.subTest(stamp=stamp,want=want),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,HOME=tmp):
                 lease=DeviceLease('fixture')
                 with lease:pass
                 cfg=Path(tmp)/'cfg';cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=tmp)));cfg.chmod(0o600)
                 kq=MagicMock();kq.control.side_effect=[[],[]]
                 obs='workbench.recovery_listener.'
+                from workbench.recovery_listener import _process_image
+                import fcntl
+                popen=subprocess.Popen
+                children=[]
+                def slow_worker(argv,**kw):
+                    # Real subprocess outlives the deadline unless the parent kills it.
+                    self.assertTrue(kw['close_fds'])
+                    lock=next(lease.directory.glob('*.lock'))
+                    code="""import sys,fcntl,time
+with open(sys.argv[1],'rb') as lock:
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:open(sys.argv[2],'xb').close()
+time.sleep(30)
+"""
+                    child=popen([*argv[:3],'-c',code,str(lock),str(Path(tmp)/'busy')],**kw)
+                    children.append(child)
+                    return child
+                start=time.monotonic()
                 with patch(obs+'sys.platform','darwin'),patch(obs+'_listener',return_value=('loopback_visible',(42,0,b'7'))),patch(
-                        obs+'_process_image',return_value=image),patch('select.kqueue',create=True,return_value=kq),patch(
+                        obs+'_process_image',side_effect=_process_image if image=='blocked_worker' else lambda *_:image),patch(
+                        obs+'subprocess.Popen',side_effect=slow_worker),patch('select.kqueue',create=True,return_value=kq),patch(
                         'select.kevent',create=True),patch('select.KQ_FILTER_PROC',0,create=True),patch(
                         'select.KQ_EV_ADD',1,create=True),patch('select.KQ_NOTE_EXEC',2,create=True),patch(
                         'select.KQ_NOTE_EXIT',4,create=True),patch('workbench.lease_recovery.host_reader_snapshot'),patch(
@@ -64,6 +86,14 @@ class ListenerTests(unittest.TestCase):
                     from workbench import lease_recovery
                     lease_recovery.host_reader_snapshot.return_value={}
                     self.assertEqual(main(['inspect-quarantine','--guest-read-config',str(cfg),'--observe-automation-process']),2)
+                if image=='blocked_worker':
+                    self.assertGreaterEqual(time.monotonic()-start,3.9)
+                    self.assertLess(time.monotonic()-start,6)
+                    self.assertTrue((Path(tmp)/'busy').exists())
+                    self.assertEqual(len(children),1)
+                    self.assertLess(children[0].returncode,0)
+                    with next(lease.directory.glob('*.lock')).open('rb') as free:
+                        fcntl.flock(free,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 rec=json.loads(next(lease.directory.glob('*.reconcile.*')).read_bytes())['current']['automation_process']
                 if want:
                     self.assertEqual((rec['appium_evidence'],rec['process_image'],rec['task_owner']),(want,image,'unknown'))
