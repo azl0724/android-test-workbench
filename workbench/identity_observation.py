@@ -21,6 +21,14 @@ class ReadBinding:
     user: int
 
 
+@dataclass(frozen=True,slots=True)
+class MissingLauncherLabel:
+    package: str
+    activity: str
+    version_name: str
+    version_code: int
+
+
 def validate_binding(binding):
     if (type(binding) is not ReadBinding or
             not all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v)
@@ -32,7 +40,7 @@ def validate_binding(binding):
 
 
 def collect_identity(binding, *, current_binding, fixed_reader):
-    """Consume exactly one fixed-field sample; never publish a partial result."""
+    """Only a typed missing-label sample may omit that one field."""
     validate_binding(binding)
     def verify_current():
         candidate=current_binding()
@@ -42,6 +50,10 @@ def collect_identity(binding, *, current_binding, fixed_reader):
     verify_current()
     result=fixed_reader(binding)
     verify_current()
+    missing=type(result) is MissingLauncherLabel
+    if missing:
+        result=dict(package=result.package,activity=result.activity,version_name=result.version_name,
+                    version_code=result.version_code,launcher_label=None)
     fields={'package','activity','launcher_label','version_name','version_code'}
     if type(result) is not dict or set(result)!=fields or result['package']!=PACKAGE:
         raise ValueError('identity_target_or_fields')
@@ -50,6 +62,7 @@ def collect_identity(binding, *, current_binding, fixed_reader):
             r'(?:\.?[A-Za-z_$][A-Za-z0-9_$]*)(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*', activity):
         raise ValueError('identity_component')
     for field in ('launcher_label','version_name'):
+        if missing and field=='launcher_label':continue
         value=result[field]
         if type(value) is not str or not value.strip() or len(value)>256 or not value.isprintable():
             raise ValueError('identity_text_unconfirmed')

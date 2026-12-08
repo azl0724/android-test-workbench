@@ -75,5 +75,10 @@ operation is restricted to Android user 0, conditional on that user being
 current; the host does not discover a user ID from host:tport. One shell-v2
 request uses explicit user 0 for launcher resolution. It checks current user
 before and after. These are samples, not continuous Android user monitoring.
-Only an explicit literal ActivityInfo label is supported; absent/resource-only
-labels produce no identity result. No second socket, APK retrieval or fallback.
+Only an explicit literal ActivityInfo label is reported as observed. One
+package-scoped launcher candidate, the exact package version section, both user
+checks, clean shell exit, EOF and unchanged binding are required for either
+outcome. A missing, null or resource-only label gives `partially_observed`,
+`fields.launcher_label: null` and CLI/audit reason
+`identity_partial_launcher_label_unavailable`. Ambiguity or malformed output
+gives no fields. No second socket, APK retrieval or fallback.

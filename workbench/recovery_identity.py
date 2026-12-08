@@ -56,6 +56,9 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
                 from .attended_identity import attend
                 fields=attend(attended_serial,binding,channel,stable,deadline)
         check()
+        if fields['launcher_label'] is None:
+            return {'status':'partially_observed','reason':'identity_partial_launcher_label_unavailable',
+                    'fields':fields,'unavailable_fields':['launcher_label']}
         return {'status':'observed','fields':fields}
     except (ValueError,OSError,TimeoutError) as exc:
         # Unconfirmed !== not dispatched. Never report exception payloads,

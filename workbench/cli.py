@@ -274,7 +274,8 @@ def main(argv=None):
                                           read_installed_identity=args.read_installed_identity,
                                           selection_serial=profile['serial'] if args.observe_selected_transport else None,
                                           attended_serial=profile['serial'] if args.attended_installed_identity else None)
-                print('quarantine_retained: '+reason,file=sys.stderr)
+                summary='；部分观察：包名、入口、版本已获取；桌面标签未获取' if reason=='identity_partial_launcher_label_unavailable' else ''
+                print('quarantine_retained: '+reason+summary,file=sys.stderr)
             except LeaseBlocked as exc:print(str(exc),file=sys.stderr)
             except (OSError,ValueError,TypeError,KeyError):print('lease_recovery_input_unavailable',file=sys.stderr)
             return 2
