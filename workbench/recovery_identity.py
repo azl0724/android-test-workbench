@@ -18,7 +18,7 @@ def _installed_dispatcher():
 
 def identity_snapshot(resource, generation, stable, *, attended_serial=None):
     dispatcher=_installed_dispatcher()
-    if dispatcher is None:
+    if dispatcher is None and attended_serial is None:
         return {'status':'not_dispatched','reason':'identity_dispatcher_unavailable'}
     deadline=time.monotonic()+(25 if attended_serial is not None else 5)
     def check():
@@ -27,7 +27,19 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
             raise ValueError('identity_deadline')
     try:
         check()
-        with dispatcher.open_fixed_identity(resource,generation,PACKAGE,deadline) as channel:
+        if dispatcher is None:
+            from .retained_identity import open_attended
+            # Missing native capability: do not even open the host socket.
+            try:from . import _mac_attended
+            except ImportError:raise ValueError('attended_native_reader_unavailable') from None
+            if not all(callable(getattr(_mac_attended,k,None)) for k in ('perform','console_session')):
+                raise ValueError('attended_native_reader_unavailable')
+            scope=open_attended(attended_serial,resource,generation,stable,deadline)
+        else:scope=dispatcher.open_fixed_identity(resource,generation,PACKAGE,deadline)
+        with scope as channel:
+            if not callable(getattr(channel,'read_fixed_identity',None)):
+                return {'status':'not_dispatched','reason':'identity_fixed_reader_unavailable',
+                        'confirmation_requests':0,'guest_sends':0}
             def current():
                 check()
                 return channel.binding()
@@ -52,6 +64,6 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
                'identity_component','identity_text_unconfirmed','identity_version_code',
                'identity_deadline','identity_handoff_mismatch','attended_not_authorized',
                'attended_console_unavailable','attended_console_changed','attended_policy_unavailable',
-               'attended_already_consumed','attended_native_reader_unavailable'}
+               'attended_already_consumed','attended_native_reader_unavailable','identity_fixed_reader_unavailable'}
         reason=str(exc)
         return {'status':'unconfirmed','reason':reason if reason in known else 'identity_reader_unconfirmed'}

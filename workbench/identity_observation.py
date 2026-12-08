@@ -21,19 +21,27 @@ class ReadBinding:
     user: int
 
 
-def collect_identity(binding, *, current_binding, fixed_reader):
-    """Consume exactly one fixed-field sample; never publish a partial result."""
+def validate_binding(binding):
     if (type(binding) is not ReadBinding or
             not all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v)
                     for v in (binding.resource,binding.recovery_generation,binding.service_generation)) or
-            type(binding.transport) is not int or binding.transport <= 0 or
-            type(binding.user) is not int or binding.user < 0):
+            type(binding.transport) is not int or not 0 < binding.transport < 2**64 or
+            type(binding.user) is not int or not 0 <= binding.user < 2**31):
         raise ValueError('identity_binding_invalid')
-    if current_binding()!=binding:
-        raise ValueError('identity_binding_changed')
+    return binding
+
+
+def collect_identity(binding, *, current_binding, fixed_reader):
+    """Consume exactly one fixed-field sample; never publish a partial result."""
+    validate_binding(binding)
+    def verify_current():
+        candidate=current_binding()
+        try:validate_binding(candidate)
+        except ValueError:raise ValueError('identity_binding_changed') from None
+        if candidate!=binding:raise ValueError('identity_binding_changed')
+    verify_current()
     result=fixed_reader(binding)
-    if current_binding()!=binding:
-        raise ValueError('identity_binding_changed')
+    verify_current()
     fields={'package','activity','launcher_label','version_name','version_code'}
     if type(result) is not dict or set(result)!=fields or result['package']!=PACKAGE:
         raise ValueError('identity_target_or_fields')

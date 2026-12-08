@@ -16,23 +16,29 @@ def _listener(deadline, *, port=5037):
     if result.stderr:return 'incomplete',None
     if result.returncode==1 and not result.stdout:return 'not_visible',None
     if result.returncode!=0:return 'unreadable',None
+    if not result.stdout.endswith(b'\n'):return 'incomplete',None
     pid=uid=fd=None
     named=False
     rows=[]
     for line in result.stdout.splitlines():
         if line.startswith(b'p'):
-            if fd is not None and not named:return 'incomplete',None
+            if not line[1:].isdigit() or (pid is not None and not named):return 'incomplete',None
             pid=int(line[1:]);uid=fd=None
-        elif line.startswith(b'u'):uid=int(line[1:])
+            named=False
+        elif line.startswith(b'u'):
+            if pid is None or uid is not None or not line[1:].isdigit():return 'incomplete',None
+            uid=int(line[1:])
         elif line.startswith(b'f'):
+            if uid is None or not line[1:]:return 'incomplete',None
             if fd is not None and not named:return 'incomplete',None
             fd=line[1:];named=False
         elif line.startswith(b'n'):
             if not fd or named or not line[1:]:return 'incomplete',None
             named=True
             rows.append((pid,uid,fd,line[1:]))
+        else:return 'incomplete',None
     if time.monotonic()>=deadline:return 'timeout',None
-    if fd is not None and not named:return 'incomplete',None
+    if not named:return 'incomplete',None
     if len(rows)!=1:return 'incomplete',None
     pid,uid,fd,address=rows[0]
     if address!=f'127.0.0.1:{port}'.encode() or uid!=os.getuid() or not fd or not pid or pid<=0:

@@ -6,6 +6,7 @@
 #import <LocalAuthentication/LocalAuthentication.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <SystemConfiguration/SystemConfiguration.h>
+#import <Security/AuthSession.h>
 #include <unistd.h>
 
 static BOOL consoleUser(void) {
@@ -17,6 +18,17 @@ static BOOL consoleUser(void) {
               && [d[(__bridge NSString*)kCGSessionLoginDoneKey] boolValue];
 }
 static PyObject *fail(const char *msg) { PyErr_SetString(PyExc_ValueError,msg);return NULL; }
+static PyObject *consoleSession(PyObject *self,PyObject *unused) {
+    @autoreleasepool {
+        NSDictionary *d=CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        SecuritySessionId sid=0;
+        if(SessionGetInfo(callerSecuritySession,&sid,NULL)!=errSessionSuccess || !consoleUser() ||
+           ![d[(__bridge NSString*)kCGSessionOnConsoleKey] boolValue] ||
+           ![d[(__bridge NSString*)kCGSessionLoginDoneKey] boolValue])
+            return fail("attended_console_unavailable");
+        return PyLong_FromUnsignedLongLong(sid);
+    }
+}
 static BOOL current(PyObject *op) {
     PyObject *r=PyObject_CallMethod(op,"pending",NULL);
     if(!r)return NO; Py_DECREF(r);return YES;
@@ -37,14 +49,14 @@ static PyObject *perform(PyObject *self,PyObject *op) {
         NSString *target=s?[NSString stringWithUTF8String:s]:nil;Py_DECREF(v);
         if(!target)return NULL;
         NSString *reason=[NSString stringWithFormat:
-            @"仅读取设备 %@ 当前用户的 Clone App（com.pengyou.cloneapp）名称、版本与桌面入口一次；不启动应用，不解除隔离。",target];
+            @"仅当设备 %@ 的当前 Android 用户为 0，读取该用户 Clone App（com.pengyou.cloneapp）的名称、版本与桌面入口一次；不启动应用，不解除隔离。",target];
         LAContext *ctx=[LAContext new];ctx.touchIDAuthenticationAllowableReuseDuration=0;
         NSError *error=nil;
         if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error])
             return fail("attended_policy_unavailable");
-        if(!current(op))return NULL;
         dispatch_semaphore_t signal=dispatch_semaphore_create(0);
         __block BOOL approved=NO;
+        if(!current(op))return NULL;
         [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
                       reply:^(BOOL ok,NSError *err){
             /* No socket, Python object or read capability is captured here.
@@ -68,6 +80,6 @@ static PyObject *perform(PyObject *self,PyObject *op) {
         } @finally { [ctx invalidate]; }
     }
 }
-static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{NULL,NULL,0,NULL}};
+static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
 static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
 PyMODINIT_FUNC PyInit__mac_attended(void){ return PyModule_Create(&module); }

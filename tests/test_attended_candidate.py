@@ -28,7 +28,7 @@ class AttendedCandidateTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):op.serial='another'
         self.assertEqual(op._consume()['version_code'],1)
         with self.assertRaisesRegex(ValueError,'already_consumed'):op._consume()
-        self.channel.read_fixed_identity.assert_called_once_with(self.b,self.deadline)
+        self.assertEqual(self.channel.read_fixed_identity.call_args.args[:2],(self.b,self.deadline))
 
     def test_expired_or_replaced_before_send(self):
         with self.assertRaisesRegex(ValueError,'deadline'):self.ticket(deadline=time.monotonic()-1)._consume()
@@ -39,9 +39,9 @@ class AttendedCandidateTests(unittest.TestCase):
         self.channel.read_fixed_identity.assert_not_called()
 
     def test_no_channel_means_no_auth_ui(self):
-        with patch('workbench.attended_identity.attend') as ui:
+        with patch('workbench.attended_identity.attend') as ui,patch('workbench._mac_attended',None,create=True):
             status=identity_snapshot(self.b.resource,self.b.recovery_generation,Mock(),attended_serial='fixture')
-            self.assertEqual(status['reason'],'identity_dispatcher_unavailable')
+            self.assertEqual(status['reason'],'attended_native_reader_unavailable')
             ui.assert_not_called()
 
     def test_cancel_closes_ticket_without_read(self):
@@ -78,7 +78,8 @@ class AttendedCandidateTests(unittest.TestCase):
             finally:held('close')
         def synthetic_user(op):
             held('test-approval');return op._consume()
-        def read(binding,deadline):
+        def read(binding,deadline,final_check):
+            final_check()
             held('send')
             return dict(package=PACKAGE,activity='.Main',launcher_label='Fixture',
                         version_code=1,version_name='one')

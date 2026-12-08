@@ -19,7 +19,7 @@ binding changes. Neither a ReadBinding nor a callback authenticates anything;
 do not load them from operator files or expose them as CLI flags. Rechecking
 them around a read is not a substitute for service-owner checks at send.
 
-Production integration requires (1) an independent existing dispatcher
+Unattended integration requires (1) an independent existing dispatcher
 mapping the handoff to the resource and granting this exact identity operation,
 (2) a service owner which binds the existing transport generation and
 serializes revocation with dispatch, and (3) a permitted reader for the
@@ -32,8 +32,9 @@ components are not wired to a live device pending those inputs.
 
 `inspect-quarantine --guest-read-config PRIVATE --attended-installed-identity`
 uses the existing recovery flock and independently bound fixed-package channel.
-The selector is only a display value after its digest matches that channel's
-resource. No dispatcher/channel means no system prompt. No subprocess may
+The file names a selector, not an authority. The selected transport comes from
+the pinned service on the retained socket, and the person must recognize that
+target in the system prompt. No selected channel means no prompt. No subprocess may
 authenticate on behalf of the reader. The complete operation, including
 channel acquisition and the human response, has a 25-second monotonic budget.
 
@@ -46,7 +47,7 @@ on Android**; do not ship an unreviewed or unverified binary):
     xcrun clang -bundle -undefined dynamic_lookup -fobjc-arc -I"$INC" \
       adapters/macos/mac_attended.m -framework Foundation \
       -framework LocalAuthentication -framework SystemConfiguration \
-      -framework ApplicationServices -o "workbench/_mac_attended$EXT"
+      -framework ApplicationServices -framework Security -o "workbench/_mac_attended$EXT"
 
 A new LAContext and a fixed localized reason are used per operation. The
 Apple callback can only wake its own waiting call: it cannot dispatch on a
@@ -67,3 +68,12 @@ When provisioned, an independently authorized provider would receive the fixed
 operation, resource digest, fresh recovery nonce and deadline. Results are in
 the private reconciliation record only. Even a successful identity sample
 leaves quarantine intact and does not authorize a business session.
+
+The attended option instead retains the selected host socket inside the flock.
+It does not treat transport selection as package-read consent. The fixed
+operation is restricted to Android user 0, conditional on that user being
+current; the host does not discover a user ID from host:tport. One shell-v2
+request uses explicit user 0 for launcher resolution. It checks current user
+before and after. These are samples, not continuous Android user monitoring.
+Only an explicit literal ActivityInfo label is supported; absent/resource-only
+labels produce no identity result. No second socket, APK retrieval or fallback.

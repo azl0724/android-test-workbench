@@ -24,6 +24,14 @@ class ListenerTests(unittest.TestCase):
                     return_value=subprocess.CompletedProcess([],0,header+rows,b'')):
                 self.assertEqual(_listener(time.monotonic()+1),('incomplete',None))
 
+    def test_empty_process_group_and_truncated_tail(self):
+        group=f'p123\nu{os.getuid()}\n'.encode()
+        good=group+b'f7\nn127.0.0.1:5037\n'
+        for raw in (group+good,good+group,good+b'p456\n',good[:-1],good+b'?'):
+            with patch('workbench.recovery_listener.subprocess.run',
+                       return_value=subprocess.CompletedProcess([],0,raw,b'')):
+                self.assertEqual(_listener(time.monotonic()+1),('incomplete',None))
+
     def test_default_automation_endpoint_is_passive_and_scoped(self):
         row=f'p123\nu{os.getuid()}\nf7\nn127.0.0.1:4723\n'.encode()
         for result,want in [

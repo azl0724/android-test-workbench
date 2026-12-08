@@ -1,6 +1,6 @@
 """One host selection on an already running server. Never request a guest service."""
 import hashlib
-from contextlib import closing
+from contextlib import closing,contextmanager
 import os
 import re
 import select
@@ -57,6 +57,12 @@ def observe(serial, resource, lock_stable):
 
 def _observe(serial, lock_stable, stage):
     deadline = time.monotonic() + 10
+    with retained_selection(serial,lock_stable,stage,deadline) as (_,reply,_guard,_owner):
+        return reply
+
+
+@contextmanager
+def retained_selection(serial,lock_stable,stage,deadline):
     with official_qt_adb() as (binary, image_stable):
         identity = os.fstat(binary.fileno())
         stage('checking_listener')
@@ -70,12 +76,16 @@ def _observe(serial, lock_stable, stage):
                 flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
             stage('opening_loopback')
             with socket.create_connection(('127.0.0.1',5037),_remaining(deadline)) as sock:
-                def guard():
+                def owner():
                     lock_stable()
                     image_stable()
                     if (_listener(deadline)!=('loopback_visible',listener)
-                            or _peer(sock,identity,deadline)!=listener[0]
                             or events.control(None,1,0)):
                         raise GuestBaselineError('guest_selection_peer_changed')
                     _remaining(deadline)
-                return _exchange(sock,serial,guard,deadline,stage)
+                def guard():
+                    if _peer(sock,identity,deadline)!=listener[0]:
+                        raise GuestBaselineError('guest_selection_peer_changed')
+                    owner()
+                reply=_exchange(sock,serial,guard,deadline,stage)
+                yield sock,reply,guard,owner
