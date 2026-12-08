@@ -61,6 +61,41 @@ def automation_listener_snapshot():
     return status
 
 
+def automation_process_snapshot():
+    """Host-only diagnostic; a process/argument match is not task ownership."""
+    import select
+    import re
+    from contextlib import closing
+    if sys.platform!='darwin':return {'status':'unsupported'}
+    deadline=time.monotonic()+4
+    try:
+        status,owner=_listener(deadline,port=4723)
+        if status!='loopback_visible':return {'status':status}
+        pid=owner[0]
+        def column(field):
+            left=deadline-time.monotonic()
+            if left<=0:raise TimeoutError
+            p=subprocess.run(['/bin/ps','-ww','-p',str(pid),'-o',field+'='],
+                             env={'LC_ALL':'C','TZ':'UTC'},capture_output=True,timeout=left)
+            if p.returncode or p.stderr or not p.stdout.endswith(b'\n'):
+                raise ValueError('process_unobserved')
+            return p.stdout.strip().decode('utf-8',errors='strict')
+        with closing(select.kqueue()) as events:
+            events.control([select.kevent(pid,filter=select.KQ_FILTER_PROC,flags=select.KQ_EV_ADD,
+                           fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
+            if _listener(deadline,port=4723)!=(status,owner):return {'status':'changed'}
+            image=column('comm')
+            start=column('lstart')
+            # Discard arguments; never publish environment, paths in argv, or capabilities.
+            appium=bool(re.search(r'/node_modules/(?:\.bin/appium|appium/(?:build/lib/main|index)\.js)(?:\s|$)',column('args')))
+            if (_listener(deadline,port=4723)!=(status,owner) or events.control(None,1,0)
+                    or time.monotonic()>=deadline):return {'status':'changed_or_late'}
+            return dict(status='observed',pid=pid,process_image=image,start_utc=start,
+                        appium_argument_seen=appium,task_owner='unknown')
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        return dict(status='unobserved',error=type(exc).__name__)
+
+
 def host_reader_snapshot():
     result={'listener':'unsupported','image':'not_verified'}
     if sys.platform!='darwin':return result

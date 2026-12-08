@@ -49,7 +49,7 @@ def _audit_fd_handoff():
 
 
 def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
-                       component_serial=None):
+                       component_serial=None, observe_process=False):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -94,7 +94,7 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         except BlockingIOError:pass
         else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
         if sum((bool(read_installed_identity),attended_serial is not None,selection_serial is not None,
-                component_serial is not None))>1:raise LeaseBlocked('mixed_observation')
+                component_serial is not None, bool(observe_process)))>1:raise LeaseBlocked('mixed_observation')
         record={'schema':'workbench-quarantine-observation/1','resource_key':lease.key,
                 'lock_inode':os.fstat(lock).st_ino,'state_stamp':stamp(before),
                 'original_b64':base64.b64encode(raw).decode('ascii'),
@@ -106,6 +106,11 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
                            'appium_sessions':'unobserved','transport_forwards':'unobserved',
                            'helper_owners':'unobserved','baseline_restorable':'unverified'},
                 'decision':'quarantine_retained','reason':'current_handoff_baseline_unverified'}
+        if observe_process:
+            from .recovery_listener import automation_process_snapshot
+            stable()
+            record['current']['automation_process']=automation_process_snapshot()
+            stable()
         if selection_serial is not None:
             from .transport_selection import observe
             if read_installed_identity or attended_serial is not None:

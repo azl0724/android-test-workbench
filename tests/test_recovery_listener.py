@@ -8,6 +8,29 @@ from workbench.recovery_listener import _listener, automation_listener_snapshot
 
 
 class ListenerTests(unittest.TestCase):
+    def test_process_observation_does_not_contact_service_or_infer_owner(self):
+        import select
+        from unittest.mock import MagicMock
+        from workbench.recovery_listener import automation_process_snapshot
+        if not hasattr(select,'kqueue'):self.skipTest('Darwin host observation')
+        owner=('loopback_visible',(42,os.getuid(),b'7'))
+        for change,expected in ((False,'observed'),(True,'changed_or_late')):
+            events=MagicMock();events.control.side_effect=[[],[1] if change else []]
+            samples=[subprocess.CompletedProcess([],0,line,b'') for line in
+                     (b'/test/bin/node\n',b'Mon Jan  1 00:00:00 2024\n',
+                      b'node /test/node_modules/.bin/appium --private-value secret\n')]
+            with patch('workbench.recovery_listener.sys.platform','darwin'),patch(
+                    'workbench.recovery_listener._listener',return_value=owner),patch(
+                    'select.kqueue',return_value=events),patch(
+                    'workbench.recovery_listener.subprocess.run',side_effect=samples) as ps:
+                got=automation_process_snapshot()
+                self.assertEqual(got['status'],expected)
+                self.assertNotIn('secret',str(got))
+                self.assertTrue(all(c.args[0][:4]==['/bin/ps','-ww','-p','42'] for c in ps.call_args_list))
+                if not change:
+                    self.assertEqual(got['task_owner'],'unknown')
+                    self.assertTrue(got['appium_argument_seen'])
+
     def test_late_positive_and_negative_results_are_timeout(self):
         row=f'p123\nu{os.getuid()}\nf7\nn127.0.0.1:5037\n'.encode()
         for rc,out in ((0,row),(1,b'')):
