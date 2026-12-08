@@ -14,9 +14,14 @@ from .reader_config import PACKAGE
 from .transport_selection import retained_selection
 
 
+# MAo= encodes exactly b'0\n'. Shell substitution of the raw output would
+# discard trailing newlines and make b'0' indistinguishable from b'0\n'.
 _COMMAND = """exec 2>/dev/null
 set -o pipefail || exit 52
-current(){ u=$(am get-current-user) && [ "$u" = 0 ]; }
+current(){
+    u=$( { n=$(am get-current-user 2>&1 >&3 3>&- | wc -c) && [ "$n" -eq 0 ]; } 3>&1 | base64) &&
+        [ "$u" = MAo= ]
+}
 query(){
     { n=$(cmd package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.pengyou.cloneapp 2>&1 >&3 3>&- | wc -c) || return 1
       [ "$n" -eq 0 ]

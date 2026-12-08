@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import secrets
+import signal
 
 from .device_lease import DeviceLease, LeaseBlocked
 from .recovery_listener import automation_listener_snapshot, host_reader_snapshot
@@ -90,28 +91,45 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
             record['current']['installed_identity']=observation
         audit=lease.key+'.reconcile.'+secrets.token_hex(12)
         tmp=audit+'.tmp'
-        def save(component,last_check):
+        def stage(component,last_check):
             if component is not None:record['current']['launcher_component_query']=component
-            out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
+            out=None
             try:
                 try:
+                    # Retain ownership of the created inode even if SIGINT
+                    # arrives during open. Restore the caller's signal mask
+                    # before writing/syncing or checking any result.
+                    oldmask=None if component is None else signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGINT})
+                    try:out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
+                    finally:
+                        if oldmask is not None:signal.pthread_sigmask(signal.SIG_SETMASK,oldmask)
                     with os.fdopen(os.dup(out),'wb') as f:
                         f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
                     stable()
                     last_check()
                     os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
                 except KeyboardInterrupt as exc:
-                    if component is None or component.get('status')!='observed':raise
+                    if component is None:raise
                     # SIGINT can also arrive on either side of link(2).
                     # Only re-stage if the publication definitely did not occur.
                     try:published=os.stat(audit,dir_fd=directory,follow_symlinks=False)
                     except FileNotFoundError:
                         from .component_commit import _InvalidPublication
                         raise _InvalidPublication from exc
-                    if not os.path.samestat(published,os.fstat(out)):
+                    if out is None or not os.path.samestat(published,os.fstat(out)):
                         raise LeaseBlocked('lease_recovery_generation_changed') from exc
                 os.fsync(directory)
-            finally:os.unlink(tmp,dir_fd=directory)
+            finally:
+                if out is not None:os.unlink(tmp,dir_fd=directory)
+        def save(component,last_check):
+            if component is None or component.get('status')=='observed':
+                return stage(component,last_check)
+            from .component_commit import _InvalidPublication
+            try:stage(component,last_check)
+            except _InvalidPublication:
+                # Interrupted before link: retry only the private audit, with
+                # the original failure and proven send phase. Never re-query.
+                stage(component,last_check)
         if component_serial is not None:
             from .component_commit import observe_and_publish
             result=observe_and_publish(component_serial,lease.key,stable,save)

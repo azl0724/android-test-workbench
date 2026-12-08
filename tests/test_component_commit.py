@@ -42,14 +42,20 @@ class CommitTests(unittest.TestCase):
             if fault.startswith('source_'):
                 with tempfile.TemporaryDirectory() as directory:
                     count=Path(directory)/'count'
-                    fixture="""am(){ echo 0; }; cmd(){
+                    fixture="""am(){
+side=first; if [ -e "$COUNT.user" ]; then side=last; else : > "$COUNT.user"; fi
+case "$MODE" in "source_${side}_truncated") printf 0;;
+"source_${side}_stderr") printf '0\\n'; printf incomplete >&2;;
+"source_${side}_exit") echo 0; return 1;; *) echo 0;; esac
+}; cmd(){
 echo q >> "$COUNT"
 case "$MODE" in source_truncated) printf %s "$C";; source_extra_lf) printf '%s\\n\\n' "$C";;
 source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
 }; """
                     proc=subprocess.run(['/bin/bash','-c',fixture+cc._COMMAND],capture_output=True,
                         env=dict(PATH='/usr/bin:/bin',COUNT=str(count),C=GOOD.decode().rstrip(),MODE=fault))
-                    self.assertEqual(count.read_text(),'q\n')
+                    self.assertEqual(count.read_text() if count.exists() else '',
+                                     '' if fault.startswith('source_first_') else 'q\n')
                     self.assertEqual(proc.stderr,b'')
                     if fault!='source_ok':self.assertEqual(proc.stdout,b'')
                     response=reply(proc.stdout,proc.returncode)
@@ -58,7 +64,7 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
             return n
         sock.send.side_effect=send
         def guard():
-            if fault=='before_timeout':raise subprocess.TimeoutExpired('fixture',1)
+            if fault in ('before_timeout','sigint_unsent_failure_sync'):raise subprocess.TimeoutExpired('fixture',1)
             if fault=='pre_listener_timeout':
                 with patch.object(ts,'_listener',return_value=('timeout',None)):ts._listener_sample(1)
             if state['invalid']:raise ValueError('component_binding')
@@ -101,17 +107,23 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     st=next(dev.directory.glob('*.state'));before=st.read_bytes()
                     cfg=Path(d)/'config'
                     cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=d)));cfg.chmod(0o600)
-                    fsync=os.fsync;interrupts=[]
+                    fsync=os.fsync;open_file=os.open;interrupts=[]
+                    def before_open(path,flags,*args,**kwargs):
+                        if (fault=='sigint_before_create' and not interrupts and flags & os.O_CREAT
+                                and str(path).endswith('.tmp')):
+                            interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
+                        return open_file(path,flags,*args,**kwargs)
                     def sync(fd):
                         fsync(fd)
-                        if fault=='sigint_before_link' and not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
+                        if fault in ('sigint_before_link','sigint_failure_sync','sigint_unsent_failure_sync') and not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
                             interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
                     with patch('workbench.lease_recovery.identity_snapshot',side_effect=AssertionError), \
                             patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=AssertionError), \
+                            patch('workbench.lease_recovery.os.open',before_open), \
                             patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr:
                         code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
                     self.assertEqual(code,2)
-                    self.assertEqual(bool(interrupts),fault=='sigint_before_link')
+                    self.assertEqual(bool(interrupts),fault.startswith('sigint_'))
                     self.assertEqual(st.read_bytes(),before)
                     audit,=dev.directory.glob('*.reconcile.*')
                     self.assertFalse(audit.name.endswith('.tmp'))
@@ -165,6 +177,26 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
         r,sent=self.run_case(fault='sigint_before_link',lease=True)
         self.assertEqual(sent,[cc._FRAME])
         self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason='component_cancelled'))
+
+    def test_exact_current_user_line_first_and_last(self):
+        for side in ('first','last'):
+            for error in ('truncated','stderr','exit'):
+                with self.subTest(side=side,error=error):
+                    r,sent=self.run_case(fault=f'source_{side}_{error}',lease=True)
+                    self.assertEqual(sent,[cc._FRAME])
+                    self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',
+                                            reason='component_wrong_user'))
+
+    def test_sigint_at_temp_creation_and_failure_sync(self):
+        for fault,wire,reason in [('sigint_before_create',None,'component_cancelled'),
+                                  ('sigint_failure_sync',reply(GOOD,51),'component_wrong_user')]:
+            with self.subTest(fault=fault):
+                r,sent=self.run_case(fault=fault,wire=wire,lease=True)
+                self.assertEqual(sent,[cc._FRAME])
+                self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
+        r,sent=self.run_case(fault='sigint_unsent_failure_sync',lease=True)
+        self.assertEqual(sent,[])
+        self.assertEqual(r,dict(status='unconfirmed',send_phase='not_sent',reason='component_deadline'))
 
     def test_listener_deadline_or_peer_change(self):
         for fault,phase,reason,n in [('pre_listener_timeout','not_sent','component_deadline',0),
