@@ -47,6 +47,63 @@ class Peer(AndroidDevice):
 
 
 class GuardTest(unittest.TestCase):
+    def test_identical_wire_observations_do_not_prove_a_transition(self):
+        class Twin(Peer):
+            def _request(self, method, suffix, body=None):
+                if suffix.endswith("/click") and self.here=="Catalog" and self.timing=="autonomous":
+                    # The same stable handle now receives a click on the home page.
+                    self.here="Home"
+                    self.clicks.append(self.here)
+                    result=None
+                else:
+                    result=super()._request(method,suffix,body)
+                self.wire.append((method,suffix,body,result))
+                return result
+        runs=[]
+        for timing in ("stable","autonomous"):
+            p=Twin(timing); p.wire=[]; ops=[]; rows=[]
+            def observe(phase,*v):
+                rows.append((phase,v))
+                if phase=="different_page_observed": p.arm=True
+            result=explore(p,PKG,max_actions=2,page_event=observe,dispatches=ops)
+            self.assertEqual(ops[-1]["receipt"],"acknowledged")
+            self.assertEqual(ops[-1]["transition_cause"],"unproven")
+            self.assertEqual(ops[-1]["subsequently_observed_page"],ops[0]["subsequently_observed_page"])
+            self.assertEqual(rows[-1][0],"home_observed_again")
+            self.assertEqual(p.clicks[-1],"Home" if timing=="autonomous" else "Catalog")
+            runs.append((p.wire,ops,rows,result))
+        self.assertEqual(runs[0],runs[1])
+
+    def test_lost_reply_uses_a_number_preflight_block_does_not(self):
+        class Lost(Peer):
+            def _request(self,method,suffix,body=None):
+                if suffix=="/source":
+                    actions=[("Help",{}),("Catalog",{})] if self.here=="Home" else [("Home",{})]
+                    return tree("Page "+self.here,*actions)
+                if suffix=="/elements":
+                    self.handle=next(s for s in ("Help","Home","Catalog") if "'"+s+"'" in body["value"])
+                    return [{_ELEMENT:self.handle}]
+                if suffix.endswith("/attribute/text"):return self.handle
+                if suffix.endswith("/click"):
+                    self.clicks.append(self.handle)
+                    if self.handle=="Help":raise TimeoutError("reply lost")
+                    self.here=self.handle
+                    return
+                return super()._request(method,suffix,body)
+        p=Lost("stable"); ops=[]
+        result=explore(p,PKG,max_actions=3,page_event=lambda *a:None,dispatches=ops)
+        self.assertEqual(p.clicks,["Help","Catalog","Home"])
+        self.assertEqual([x["number"] for x in ops],list(range(1,6)))
+        self.assertEqual([x["step"] for x in ops],[{"restart":True},{"tap":{"text":"Help"}},
+                         {"restart":True},{"tap":{"text":"Catalog"}},{"tap":{"text":"Home"}}])
+        self.assertEqual([x["receipt"] for x in ops],["acknowledged","unknown"]+["acknowledged"]*3)
+        self.assertIsNone(ops[1]["subsequently_observed_page"])
+        self.assertEqual(result["summary"]["navigation_operations"],5)
+        p=Peer("in_lookup"); ops=[]
+        explore(p,PKG,max_actions=2,page_event=lambda phase,*a:setattr(p,"arm",True)
+                if phase=="different_page_observed" else None,dispatches=ops)
+        self.assertEqual([x["number"] for x in ops],[1,2])
+
     def test_actual_click_and_return_counts(self):
         for timing,lookups,clicks,returned in [
                 ("before_lookup",1,["Home"],False),
@@ -58,9 +115,9 @@ class GuardTest(unittest.TestCase):
                 phases=[]
                 def event(phase,*args):
                     phases.append(phase)
-                    if phase=="first_navigation":
+                    if phase=="different_page_observed":
                         p.arm=True
                 explore(p,PKG,max_actions=2,page_event=event)
                 self.assertEqual(p.lookups,lookups)
                 self.assertEqual(p.clicks,clicks)
-                self.assertEqual("return" in phases,returned)
+                self.assertEqual("home_observed_again" in phases,returned)

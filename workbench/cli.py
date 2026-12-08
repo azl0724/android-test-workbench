@@ -165,9 +165,11 @@ def execute(args, device_factory=AndroidDevice):
                     from .page_evidence import PageEvidence
                     pages = PageEvidence(root, device, package)
                     result["page_evidence"] = pages.rows
+                    result["navigation_dispatches"] = []
                 result["exploration"] = explore(device, package, max_pages=args.max_pages,
                                                 max_depth=args.max_depth, max_actions=args.max_actions,
-                                                evidence=capture, page_event=pages)
+                                                evidence=capture, page_event=pages,
+                                                dispatches=result.get("navigation_dispatches"))
                 if args.check_saved_item:
                     from .probes import library_probe
                     rule, reason = library_probe(result["exploration"], args.check_saved_item)

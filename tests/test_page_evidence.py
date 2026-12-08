@@ -21,9 +21,9 @@ def png(raw=b"\0\x91\x82\x73", compressed=None):
 
 
 class Fixture(Device):
-    def tap_observed(self, selector, validate, session):
+    def tap_observed(self, selector, validate, session, dispatch):
         validate(self.source())
-        self.tap(selector)
+        dispatch(lambda:self.tap(selector))
 
     def session_fingerprint(self):
         return "a"*64
@@ -50,12 +50,17 @@ class PageTests(unittest.TestCase):
         return root,sink.rows,result
 
     def test_real_edges_not_inferred_or_added(self):
-        for budget,phases in [(0,["home"]),(1,["home","first_navigation"]),
-                              (2,["home","first_navigation","return"])]:
+        for budget,phases in [(0,["home"]),(1,["home","different_page_observed"]),
+                              (2,["home","different_page_observed","home_observed_again"])]:
             d=self.fixture()
             root,rows,result=self.execute(d,budget)
             control=self.fixture()
-            self.assertEqual(result,explore(control,PKG,max_actions=budget))
+            baseline=explore(control,PKG,max_actions=budget)
+            for row,old in zip(result["coverage"],baseline["coverage"],strict=True):
+                if row["status"]=="explored":
+                    self.assertIn("原因未证",row["reason"])
+                    old["reason"]=row["reason"]
+            self.assertEqual(result,baseline)
             self.assertEqual(d.calls,control.calls)
             self.assertEqual([r["phase"] for r in rows],phases)
             self.assertEqual([r["navigation_operation"] for r in rows],list(range(1,len(rows)+1)))
@@ -117,7 +122,7 @@ class PageTests(unittest.TestCase):
         _,rows,result=self.execute(d,4)
         self.assertEqual(d.calls,["restart","Catalog"])
         self.assertTrue(any("navigation_source_or_entry_changed" in r["reason"] for r in result["coverage"]))
-        self.assertEqual([r["phase"] for r in rows],["home","first_navigation"])
+        self.assertEqual([r["phase"] for r in rows],["home","different_page_observed"])
 
     def test_incomplete_png_never_committed(self):
         ok=png()

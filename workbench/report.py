@@ -124,13 +124,18 @@ def _coverage(folder, data):
     lines += ["## 可达页面", ""]
     if "page_evidence" in data:
         lines += ["### 本轮实际页面证据", ""]
+        for op in data.get("navigation_dispatches", []):
+            lines.append(f"- #{_literal(op['number'])} {_literal(str(op['step']))}："
+                         f"最近观测 {_literal(op['last_observed_page'] or '未知')}；"
+                         f"请求{'已确认' if op['receipt']=='acknowledged' else '已派发，结果未知'}；"
+                         f"随后观测 {_literal(op['subsequently_observed_page'] or '未知')}；变化原因未证。")
         for item in data["page_evidence"]:
             links = _links(folder, [item.get("png"), item.get("xml")])
             lines.append(f"- {_literal(item['phase'])} · 操作 {_literal(item['navigation_operation'])}"
                          f" · {_literal(item['target'])} · " +
                          " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
-        if not any(x["phase"] == "return" for x in data["page_evidence"]):
-            lines.append("- 未观察到导航返回首页。")
+        if not any(x["phase"] in ("home_observed_again","return") for x in data["page_evidence"]):
+            lines.append("- 未记录再次观察到首页。")
         lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")

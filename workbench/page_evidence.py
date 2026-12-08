@@ -25,6 +25,9 @@ class PageEvidence:
     def __call__(self, phase, seq, source, target, step, xml, path):
         row = dict(phase=phase, navigation_operation=seq, source=source, target=target,
                    step=step, path=path, status="missing")
+        if phase in ("different_page_observed", "home_observed_again"):
+            row.update(last_observed_page=source, click_receipt="acknowledged",
+                       subsequently_observed_page=target, transition_cause="unproven")
         self.rows.append(row)
         stage = "session_identity"
         try:

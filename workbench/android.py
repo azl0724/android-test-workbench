@@ -231,7 +231,7 @@ class AndroidDevice:
         self._request("POST", f"/element/{element}/click", {})
         self._dirty = True
 
-    def tap_observed(self, selector, validate_source, session):
+    def tap_observed(self, selector, validate_source, session, dispatch):
         """Dispatch to the original W3C handle only; never relocate on failure."""
         if self.session_fingerprint() != session:
             raise RuntimeError("navigation_session_changed")
@@ -245,7 +245,7 @@ class AndroidDevice:
         validate_source(self.source())
         if self.session_fingerprint() != session:
             raise RuntimeError("navigation_session_changed")
-        self._request("POST", prefix + "/click", {})
+        dispatch(lambda: self._request("POST", prefix + "/click", {}))
         self._dirty = True
 
     def input(self, selector, text):
@@ -262,12 +262,14 @@ class AndroidDevice:
             raise RuntimeError("Could not set text on the selected field") from None
         self._dirty = True
 
-    def scroll(self, direction):
+    def scroll(self, direction, *, dispatch=None):
         if direction not in ("up", "down", "left", "right"):
             raise ValueError("Invalid scroll direction")
         element = self._one("@scrollable='true'")
         self._require_target()
-        more = self._mobile("scrollGesture", elementId=element, direction=direction, percent=0.8)
+        def send():
+            return self._mobile("scrollGesture", elementId=element, direction=direction, percent=0.8)
+        more = dispatch(send) if dispatch is not None else send()
         self._dirty = True
         return more
 
