@@ -71,3 +71,21 @@ class RecoveryTests(unittest.TestCase):
         report=json.loads(next(self.locks.glob('*.reconcile.*')).read_text())
         self.assertEqual(report['current']['host_reader']['listener'],'unreadable')
         self.assertEqual(report['decision'],'quarantine_retained')
+
+    def test_default_endpoint_is_sampled_under_lock_never_confers_session_ownership(self):
+        with self.lease:pass
+        for visibility in ('loopback_visible','not_visible','unreadable'):
+            def sample():
+                with self.assertRaisesRegex(LeaseBlocked,'device_busy'):
+                    with DeviceLease('fixture-A',self.locks):self.fail()
+                return visibility
+            before=set(self.locks.glob('*.reconcile.*'))
+            with patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=sample), \
+                    patch('workbench.lease_recovery.host_reader_snapshot',return_value={}):
+                inspect_quarantine(self.lease)
+            path,=set(self.locks.glob('*.reconcile.*'))-before
+            report=json.loads(path.read_text())
+            self.assertEqual(report['current']['default_ipv4_automation_listener'],visibility)
+            self.assertEqual(report['current']['appium_sessions'],'unobserved')
+            self.assertEqual(report['current']['helper_owners'],'unobserved')
+            self.assertEqual(report['decision'],'quarantine_retained')

@@ -5,10 +5,12 @@ import sys
 import time
 
 
-def _listener(deadline):
+def _listener(deadline, *, port=5037):
+    if port not in (5037,4723):
+        raise ValueError('unsupported recovery listener')
     left=deadline-time.monotonic()
     if left<=0:return 'timeout',None
-    result=subprocess.run(['/usr/sbin/lsof','-nP','-a','-i4TCP:5037','-sTCP:LISTEN','-Fpufn'],
+    result=subprocess.run(['/usr/sbin/lsof','-nP','-a','-i4TCP:'+str(port),'-sTCP:LISTEN','-Fpufn'],
                           capture_output=True,timeout=left,env={'LC_ALL':'C'})
     if result.stderr:return 'incomplete',None
     if result.returncode==1 and not result.stdout:return 'not_visible',None
@@ -23,9 +25,24 @@ def _listener(deadline):
         elif line.startswith(b'n'):rows.append((pid,uid,fd,line[1:]))
     if len(rows)!=1:return 'incomplete',None
     pid,uid,fd,address=rows[0]
-    if address!=b'127.0.0.1:5037' or uid!=os.getuid() or not fd or not pid or pid<=0:
+    if address!=f'127.0.0.1:{port}'.encode() or uid!=os.getuid() or not fd or not pid or pid<=0:
         return 'visible_unattributed',None
     return 'loopback_visible',(pid,uid,fd)
+
+
+def automation_listener_snapshot():
+    """One host-only sample at the default IPv4 endpoint, not a session census.
+
+    No connection, PID publication, ownership claim or cleanup. Neither an
+    invisible socket nor a same-user listener proves anything on the handset.
+    """
+    if sys.platform!='darwin':
+        return 'unsupported'
+    try:
+        status,_=_listener(time.monotonic()+2,port=4723)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return 'unreadable'
+    return status
 
 
 def host_reader_snapshot():
