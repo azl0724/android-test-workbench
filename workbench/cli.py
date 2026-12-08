@@ -40,6 +40,8 @@ def parser():
     recover=commands.add_parser('inspect-quarantine',help='在原恢复锁下保存私有证据；不解除隔离')
     recover.add_argument('--guest-read-config',type=Path,required=True)
     reads=recover.add_mutually_exclusive_group()
+    reads.add_argument('--attended-helper-signals',action='store_true',
+                       help='同锁在场确认一次：只观察三个固定助手名的 PID 信号，不确认归属或解除隔离')
     reads.add_argument('--observe-automation-process',action='store_true',
                        help='同锁被动核对默认自动化监听进程；不请求服务或设备')
     reads.add_argument('--attended-launcher-component',action='store_true',
@@ -276,6 +278,7 @@ def main(argv=None):
             try:
                 profile,_=load(args.guest_read_config,PACKAGE)
                 reason=inspect_quarantine(DeviceLease(profile['serial']),
+                                          helper_serial=profile['serial'] if args.attended_helper_signals else None,
                                           observe_process=args.observe_automation_process,
                                           read_installed_identity=args.read_installed_identity,
                                           component_serial=profile['serial'] if args.attended_launcher_component else None,

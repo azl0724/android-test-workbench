@@ -49,7 +49,7 @@ def _audit_fd_handoff():
 
 
 def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
-                       component_serial=None, observe_process=False):
+                       component_serial=None, observe_process=False, helper_serial=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -94,7 +94,10 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         except BlockingIOError:pass
         else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
         if sum((bool(read_installed_identity),attended_serial is not None,selection_serial is not None,
-                component_serial is not None, bool(observe_process)))>1:raise LeaseBlocked('mixed_observation')
+                component_serial is not None, bool(observe_process), helper_serial is not None))>1:raise LeaseBlocked('mixed_observation')
+        if helper_serial is not None:
+            from .recovery_helpers import observe
+            return observe(helper_serial,lease.key,stable)
         record={'schema':'workbench-quarantine-observation/1','resource_key':lease.key,
                 'lock_inode':os.fstat(lock).st_ino,'state_stamp':stamp(before),
                 'original_b64':base64.b64encode(raw).decode('ascii'),

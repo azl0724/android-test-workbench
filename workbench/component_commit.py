@@ -73,6 +73,8 @@ class _Target:
 
 
 class _Attempt:
+    _frame=_FRAME
+    _read_result=staticmethod(_result)
     def __init__(self,serial,sock,transport,guard,owner,console,deadline):
         if type(transport) is not int or not 0<transport<2**64:raise ValueError('component_binding')
         self.sock=sock
@@ -127,9 +129,9 @@ class _Attempt:
             _remaining(self.deadline)
             self.used=True
             self.phase='possibly_sent'
-            if self.sock.send(_FRAME)!=len(_FRAME):raise ValueError('component_short_write')
+            if self.sock.send(self._frame)!=len(self._frame):raise ValueError('component_short_write')
             self.phase='committed_unconfirmed'
-        value=_result(self.sock,self.deadline)
+        value=self._read_result(self.sock,self.deadline)
         with self.lock:
             self._check(False)
             self.value=value

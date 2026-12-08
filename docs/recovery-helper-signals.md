@@ -1,0 +1,7 @@
+# Attended helper signal observation (review candidate)
+
+The dedicated option is `inspect-quarantine --attended-helper-signals` with the existing private guest-read configuration. It is neither ordinary lease admission nor an Appium session. No automatic fallback. The native extension must match this source; an older extension is not sufficient.
+
+Prepare a fresh empty private regular file for stdout (exclusive creation, mode 0600); capture stderr separately. An accepted observation requires the complete JSON line **and** the same invocation's terminal `quarantine_retained: helper_signals_observed` with exit 2. On incomplete delivery, a negative terminal result, or missing terminal evidence, discard the values. Do not repeat automatically.
+
+The new macOS confirmation names all three fixed process names and the device. A previous component confirmation has no effect. One shell-service request on the selected connection samples the names sequentially between two Android current-user checks. A PID signal means the fixed name returned a well-formed positive result during its sample. The PID, command line and other names are not returned. Process-name lookup is not per-app UID attestation and the three samples are not simultaneous. All other per-name outcomes are unknown, never proof of absence. This observer has no trusted start/end record matching a unique process lifetime; **task ownership stays unknown**, including for a positive. No clearance, removal, session discovery, or changed isolation follows.

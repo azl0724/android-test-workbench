@@ -33,11 +33,13 @@ static BOOL current(PyObject *op) {
     PyObject *r=PyObject_CallMethod(op,"pending",NULL);
     if(!r)return NO; Py_DECREF(r);return YES;
 }
-static PyObject *performScoped(PyObject *op,BOOL component) {
+typedef enum { WBIdentity, WBComponent, WBHelpers } Scope;
+static PyObject *performScoped(PyObject *op,Scope scope) {
     @autoreleasepool {
-        PyObject *m=PyImport_ImportModule(component?"workbench.component_commit":"workbench.attended_identity");
+        PyObject *m=PyImport_ImportModule(scope==WBHelpers?"workbench.recovery_helpers":
+            scope==WBComponent?"workbench.component_commit":"workbench.attended_identity");
         if(!m)return NULL;
-        PyObject *cls=PyObject_GetAttrString(m,component?"_Attempt":"_Prepared");Py_DECREF(m);
+        PyObject *cls=PyObject_GetAttrString(m,scope==WBHelpers?"_HelperAttempt":scope==WBComponent?"_Attempt":"_Prepared");Py_DECREF(m);
         if(!cls)return NULL;
         BOOL exact=((PyObject*)Py_TYPE(op)==cls);Py_DECREF(cls);
         if(!exact)return fail("attended_operation_invalid");
@@ -48,7 +50,8 @@ static PyObject *performScoped(PyObject *op,BOOL component) {
         const char *s=PyUnicode_AsUTF8(v);
         NSString *target=s?[NSString stringWithUTF8String:s]:nil;Py_DECREF(v);
         if(!target)return NULL;
-        NSString *reason=component?[NSString stringWithFormat:
+        NSString *reason=scope==WBHelpers?[NSString stringWithFormat:
+            @"设备 %@：仅在当前 Android 用户为 0 时，一次检查 io.appium.uiautomator2.server、io.appium.uiautomator2.server.test、io.appium.settings 三个精确进程名是否有 PID 信号。不确认任务归属，不启动、停止或清理，不解除隔离。",target]:scope==WBComponent?[NSString stringWithFormat:
             @"设备 %@：仅当 Android 当前用户为 0，查询 com.pengyou.cloneapp 的桌面启动组件一次。不会启动应用。提交后取消仅丢弃结果。",target]:[NSString stringWithFormat:
             @"仅当设备 %@ 的当前 Android 用户为 0，读取该用户 Clone App（com.pengyou.cloneapp）的名称、版本与桌面入口一次；不启动应用，不解除隔离。",target];
         LAContext *ctx=[LAContext new];ctx.touchIDAuthenticationAllowableReuseDuration=0;
@@ -81,8 +84,9 @@ static PyObject *performScoped(PyObject *op,BOOL component) {
         } @finally { [ctx invalidate]; }
     }
 }
-static PyObject *perform(PyObject *self,PyObject *op){return performScoped(op,NO);}
-static PyObject *performComponent(PyObject *self,PyObject *op){return performScoped(op,YES);}
-static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
+static PyObject *perform(PyObject *self,PyObject *op){return performScoped(op,WBIdentity);}
+static PyObject *performComponent(PyObject *self,PyObject *op){return performScoped(op,WBComponent);}
+static PyObject *performHelpers(PyObject *self,PyObject *op){return performScoped(op,WBHelpers);}
+static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},{"perform_helpers",performHelpers,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
 static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
 PyMODINIT_FUNC PyInit__mac_attended(void){ return PyModule_Create(&module); }
