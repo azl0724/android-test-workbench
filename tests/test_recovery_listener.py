@@ -8,6 +8,22 @@ from workbench.recovery_listener import _listener, automation_listener_snapshot
 
 
 class ListenerTests(unittest.TestCase):
+    def test_late_positive_and_negative_results_are_timeout(self):
+        row=f'p123\nu{os.getuid()}\nf7\nn127.0.0.1:5037\n'.encode()
+        for rc,out in ((0,row),(1,b'')):
+            with patch('workbench.recovery_listener.time.monotonic',side_effect=[10,11]), \
+                    patch('workbench.recovery_listener.subprocess.run',
+                          return_value=subprocess.CompletedProcess([],rc,out,b'')):
+                self.assertEqual(_listener(11),('timeout',None))
+
+    def test_each_descriptor_requires_its_own_address(self):
+        header=f'p123\nu{os.getuid()}\n'.encode()
+        valid=b'f7\nn127.0.0.1:5037\n'
+        for rows in (b'f6\n'+valid,valid+b'f8\n',b'f6\n'+header+valid):
+            with patch('workbench.recovery_listener.subprocess.run',
+                    return_value=subprocess.CompletedProcess([],0,header+rows,b'')):
+                self.assertEqual(_listener(time.monotonic()+1),('incomplete',None))
+
     def test_default_automation_endpoint_is_passive_and_scoped(self):
         row=f'p123\nu{os.getuid()}\nf7\nn127.0.0.1:4723\n'.encode()
         for result,want in [
