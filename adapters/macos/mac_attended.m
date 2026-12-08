@@ -1,0 +1,73 @@
+/* CPython extension, linked inside the Workbench process, never a helper tool.
+   No exported authorization token, session reuse, keychain item or auth log. */
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#import <Foundation/Foundation.h>
+#import <LocalAuthentication/LocalAuthentication.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <SystemConfiguration/SystemConfiguration.h>
+#include <unistd.h>
+
+static BOOL consoleUser(void) {
+    uid_t uid=(uid_t)-1; gid_t gid;
+    CFStringRef user=SCDynamicStoreCopyConsoleUser(NULL,&uid,&gid);
+    BOOL ok=user && uid==getuid(); if(user) CFRelease(user);
+    NSDictionary *d=CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    return ok && [d[(__bridge NSString*)kCGSessionOnConsoleKey] boolValue]
+              && [d[(__bridge NSString*)kCGSessionLoginDoneKey] boolValue];
+}
+static PyObject *fail(const char *msg) { PyErr_SetString(PyExc_ValueError,msg);return NULL; }
+static BOOL current(PyObject *op) {
+    PyObject *r=PyObject_CallMethod(op,"pending",NULL);
+    if(!r)return NO; Py_DECREF(r);return YES;
+}
+static PyObject *perform(PyObject *self,PyObject *op) {
+    @autoreleasepool {
+        PyObject *m=PyImport_ImportModule("workbench.attended_identity");
+        if(!m)return NULL;
+        PyObject *cls=PyObject_GetAttrString(m,"_Prepared");Py_DECREF(m);
+        if(!cls)return NULL;
+        BOOL exact=((PyObject*)Py_TYPE(op)==cls);Py_DECREF(cls);
+        if(!exact)return fail("attended_operation_invalid");
+        if(!current(op))return NULL;
+        if(!consoleUser())return fail("attended_console_unavailable");
+        PyObject *v=PyObject_GetAttrString(op,"serial");
+        if(!v)return NULL;
+        const char *s=PyUnicode_AsUTF8(v);
+        NSString *target=s?[NSString stringWithUTF8String:s]:nil;Py_DECREF(v);
+        if(!target)return NULL;
+        NSString *reason=[NSString stringWithFormat:
+            @"仅读取设备 %@ 当前用户的 Clone App（com.pengyou.cloneapp）名称、版本与桌面入口一次；不启动应用，不解除隔离。",target];
+        LAContext *ctx=[LAContext new];ctx.touchIDAuthenticationAllowableReuseDuration=0;
+        NSError *error=nil;
+        if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error])
+            return fail("attended_policy_unavailable");
+        if(!current(op))return NULL;
+        dispatch_semaphore_t signal=dispatch_semaphore_create(0);
+        __block BOOL approved=NO;
+        [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
+                      reply:^(BOOL ok,NSError *err){
+            /* No socket, Python object or read capability is captured here.
+               A callback delivered after cancellation cannot dispatch. */
+            approved=ok && err==nil;dispatch_semaphore_signal(signal);
+        }];
+        @try {
+            for (;;) {
+                long pending;
+                Py_BEGIN_ALLOW_THREADS
+                pending=dispatch_semaphore_wait(signal,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC));
+                Py_END_ALLOW_THREADS
+                if(PyErr_CheckSignals()<0 || !current(op))return NULL;
+                if(!consoleUser())return fail("attended_console_changed");
+                if(!pending)break;
+            }
+            if(!approved)return fail("attended_not_authorized");
+            if(!consoleUser())return fail("attended_console_changed");
+            if(!current(op))return NULL;
+            return PyObject_CallMethod(op,"_consume",NULL);
+        } @finally { [ctx invalidate]; }
+    }
+}
+static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{NULL,NULL,0,NULL}};
+static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
+PyMODINIT_FUNC PyInit__mac_attended(void){ return PyModule_Create(&module); }

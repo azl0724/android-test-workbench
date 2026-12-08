@@ -28,6 +28,37 @@ package presence only. No CLI trust root, input schema, wire command,
 permissions, quarantine flags or session rules are changed here. These
 components are not wired to a live device pending those inputs.
 
+### macOS attended mode (review candidate, not device admission)
+
+`inspect-quarantine --guest-read-config PRIVATE --attended-installed-identity`
+uses the existing recovery flock and independently bound fixed-package channel.
+The selector is only a display value after its digest matches that channel's
+resource. No dispatcher/channel means no system prompt. No subprocess may
+authenticate on behalf of the reader. The complete operation, including
+channel acquisition and the human response, has a 25-second monotonic budget.
+
+The Objective-C CPython extension stays in the lock-holding interpreter.
+Build for that interpreter on macOS (development build, **no installation
+on Android**; do not ship an unreviewed or unverified binary):
+
+    INC=$(python3 -c 'import sysconfig;print(sysconfig.get_path("include"))')
+    EXT=$(python3 -c 'import sysconfig;print(sysconfig.get_config_var("EXT_SUFFIX"))')
+    xcrun clang -bundle -undefined dynamic_lookup -fobjc-arc -I"$INC" \
+      adapters/macos/mac_attended.m -framework Foundation \
+      -framework LocalAuthentication -framework SystemConfiguration \
+      -framework ApplicationServices -o "workbench/_mac_attended$EXT"
+
+A new LAContext and a fixed localized reason are used per operation. The
+Apple callback can only wake its own waiting call: it cannot dispatch on a
+worker thread, emit a transferable approval, or access the channel after a
+timeout. The lock-owning thread checks the console and binding while waiting
+and rechecks before consuming the single-use operation. Authentication does
+not replace the channel's independent source binding and send-time revocation
+guard. Apple does not return a signed transcript of the displayed reason.
+The Python consumer assumes trusted code in the interpreter, not resistance
+to a malicious module or debugger in that same process. Do not enable a real
+device query without a reviewed deployment and verified channel implementation.
+
 `inspect-quarantine --guest-read-config PRIVATE --read-installed-identity`
 now reaches the optional reader **inside** the original exclusive flock. The
 only production lookup currently returns no dispatcher: a private audit records

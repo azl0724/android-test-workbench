@@ -38,8 +38,11 @@ def parser():
     commands = p.add_subparsers(dest="command", required=True)
     recover=commands.add_parser('inspect-quarantine',help='在原恢复锁下保存私有证据；不解除隔离')
     recover.add_argument('--guest-read-config',type=Path,required=True)
-    recover.add_argument('--read-installed-identity',action='store_true',
+    reads=recover.add_mutually_exclusive_group()
+    reads.add_argument('--read-installed-identity',action='store_true',
                          help='仅向受信调度器申请固定包当前用户的身份字段；不会启动应用或解封')
+    reads.add_argument('--attended-installed-identity',action='store_true',
+                       help='候选：仅在已绑定通道和原恢复锁内申请 macOS 本人在场的单次读取')
     init = commands.add_parser('init-guest-read',help='初始化原机 Clone App 专用只读配置（不连接设备）')
     init.add_argument('--serial-file',type=Path,required=True,help='原操作者已核定的私有单行设备选择文件')
     init.add_argument('--sdk',type=Path,required=True)
@@ -266,7 +269,8 @@ def main(argv=None):
             try:
                 profile,_=load(args.guest_read_config,PACKAGE)
                 reason=inspect_quarantine(DeviceLease(profile['serial']),
-                                          read_installed_identity=args.read_installed_identity)
+                                          read_installed_identity=args.read_installed_identity,
+                                          attended_serial=profile['serial'] if args.attended_installed_identity else None)
                 print('quarantine_retained: '+reason,file=sys.stderr)
             except LeaseBlocked as exc:print(str(exc),file=sys.stderr)
             except (OSError,ValueError,TypeError,KeyError):print('lease_recovery_input_unavailable',file=sys.stderr)

@@ -16,7 +16,7 @@ def stamp(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def inspect_quarantine(lease, *, read_installed_identity=False):
+def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -71,11 +71,12 @@ def inspect_quarantine(lease, *, read_installed_identity=False):
                            'appium_sessions':'unobserved','transport_forwards':'unobserved',
                            'helper_owners':'unobserved','baseline_restorable':'unverified'},
                 'decision':'quarantine_retained','reason':'current_handoff_baseline_unverified'}
-        if read_installed_identity:
+        if read_installed_identity or attended_serial is not None:
             # Synchronous, inside the original flock. The selector names only
             # the lock; it cannot authenticate the resource or select a sender.
             stable()
-            observation=identity_snapshot(lease.key,secrets.token_hex(32),stable)
+            observation=identity_snapshot(lease.key,secrets.token_hex(32),stable,
+                                          attended_serial=attended_serial)
             stable()
             record['current']['installed_identity']=observation
         audit=lease.key+'.reconcile.'+secrets.token_hex(12)
@@ -88,6 +89,6 @@ def inspect_quarantine(lease, *, read_installed_identity=False):
             os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
             os.fsync(directory)
         finally:os.unlink(tmp,dir_fd=directory)
-        if read_installed_identity and observation['status']!='observed':
+        if (read_installed_identity or attended_serial is not None) and observation['status']!='observed':
             return observation['reason']
         return record['reason']

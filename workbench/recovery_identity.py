@@ -16,11 +16,11 @@ def _installed_dispatcher():
     return None
 
 
-def identity_snapshot(resource, generation, stable):
+def identity_snapshot(resource, generation, stable, *, attended_serial=None):
     dispatcher=_installed_dispatcher()
     if dispatcher is None:
         return {'status':'not_dispatched','reason':'identity_dispatcher_unavailable'}
-    deadline=time.monotonic()+5
+    deadline=time.monotonic()+(25 if attended_serial is not None else 5)
     def check():
         stable()
         if time.monotonic()>=deadline:
@@ -38,7 +38,11 @@ def identity_snapshot(resource, generation, stable):
             def read(expected):
                 check()
                 return channel.read_fixed_identity(expected,deadline)
-            fields=collect_identity(binding,current_binding=current,fixed_reader=read)
+            if attended_serial is None:
+                fields=collect_identity(binding,current_binding=current,fixed_reader=read)
+            else:
+                from .attended_identity import attend
+                fields=attend(attended_serial,binding,channel,stable,deadline)
         check()
         return {'status':'observed','fields':fields}
     except (ValueError,OSError,TimeoutError) as exc:
@@ -46,6 +50,8 @@ def identity_snapshot(resource, generation, stable):
         # arbitrary provider messages, partial fields or caller credentials.
         known={'identity_binding_invalid','identity_binding_changed','identity_target_or_fields',
                'identity_component','identity_text_unconfirmed','identity_version_code',
-               'identity_deadline','identity_handoff_mismatch'}
+               'identity_deadline','identity_handoff_mismatch','attended_not_authorized',
+               'attended_console_unavailable','attended_console_changed','attended_policy_unavailable',
+               'attended_already_consumed','attended_native_reader_unavailable'}
         reason=str(exc)
         return {'status':'unconfirmed','reason':reason if reason in known else 'identity_reader_unconfirmed'}
