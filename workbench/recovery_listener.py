@@ -61,12 +61,19 @@ def automation_listener_snapshot():
     return status
 
 
+def _image_argv(pid):
+    # The installed module path is absolute. No filesystem resolution under flock.
+    if not os.path.isabs(__file__):raise ValueError('image_worker_location')
+    return [sys.executable,'-I','-S',os.path.join(os.path.dirname(__file__),'_darwin_image_worker.py'),str(pid)]
+
+
 def _process_image(pid,deadline):
     """The potentially blocking kernel call never inherits the recovery flock."""
-    from pathlib import Path
+    import threading
     if time.monotonic()>=deadline:raise TimeoutError
-    worker=Path(__file__).resolve().with_name('_darwin_image_worker.py')
-    child=subprocess.Popen([sys.executable,'-I','-S',str(worker),str(pid)],
+    argv=_image_argv(pid)
+    if time.monotonic()>=deadline:raise TimeoutError
+    child=subprocess.Popen(argv,
                            close_fds=True,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL,env={})
     try:
@@ -76,9 +83,14 @@ def _process_image(pid,deadline):
             return os.fsdecode(out)
         return None
     finally:
-        if child.poll() is None:child.kill()
-        child.wait()
         child.stdout.close()
+        if child.poll() is None:
+            try:child.kill()
+            finally:
+                # No late data channel; this waiter owns only the child, never
+                # the recovery lock. On parent exit the OS adopts/reaps it.
+                if child.poll() is None:
+                    threading.Thread(target=child.wait,name='workbench-image-reaper',daemon=True).start()
 
 
 def _parse_start(raw):

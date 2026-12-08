@@ -91,7 +91,7 @@ time.sleep(30)
                     self.assertLess(time.monotonic()-start,6)
                     self.assertTrue((Path(tmp)/'busy').exists())
                     self.assertEqual(len(children),1)
-                    self.assertLess(children[0].returncode,0)
+                    self.assertLess(children[0].wait(timeout=2),0)
                     with next(lease.directory.glob('*.lock')).open('rb') as free:
                         fcntl.flock(free,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 rec=json.loads(next(lease.directory.glob('*.reconcile.*')).read_bytes())['current']['automation_process']
