@@ -12,6 +12,62 @@ from workbench.driver_entry import load_scope, ScopedLegacyDevice
 
 
 class EntryTests(unittest.TestCase):
+    def test_normal_routes_use_real_local_recovery_veto_before_runtime(self):
+        import os
+        from workbench.device_lease import DeviceLease
+        rule=dict(id='home',name='Home',steps=[{'expect':{'desc':'home'}}])
+        rules=self.root/'rules';rules.write_text(json.dumps({'rules':[rule]}))
+        old=self.root/'report';old.write_text(json.dumps(dict(schema=1,package=self.package,
+            issues=[dict(id='one',kind='business_assertion',rule_id='home')],rule_hashes={'home':fingerprint(rule)})))
+        for status in ('busy','abandoned','finished'):
+            home=self.root/status;home.mkdir()
+            with patch.dict(os.environ,HOME=str(home)):
+                lease=DeviceLease(self.profile['serial'])
+                lease.__enter__()
+                try:
+                    if status=='finished':
+                        lease.finish(cleanup_confirmed=True,transport_quarantined=False,server_stopped=True)
+                    if status!='busy':lease.release()
+                    state=next(lease.directory.glob('*.state'))
+                    before=state.stat().st_mtime_ns,state.read_bytes()
+                    for command in ('run','retest'):
+                        with self.subTest(status=status,command=command):
+                            args=self.args(command,extra=['--rules',str(rules)]+(
+                                ['--issue','one','--report',str(old)] if command=='retest' else []))
+                            with patch('workbench.driver_session.verify_code') as codecheck,patch(
+                                    'workbench.driver_session.verify_toolchain'),patch(
+                                    'workbench.driver_session.ManagedAppium') as appium,patch(
+                                    'workbench.driver_session.DeadlineHTTP') as http,patch(
+                                    'workbench.driver_session.DeviceLease') as normal_lease:
+                                code,folder=execute(args)
+                            self.assertEqual(code,2)
+                            errors=json.loads((folder/'report.json').read_bytes())['errors']
+                            expected={'busy':'device_busy','abandoned':'device_quarantined',
+                                      'finished':'helper_live_verifier_unavailable: no session created'}[status]
+                            self.assertEqual(errors,[expected])
+                            self.assertEqual(codecheck.called,status=='finished')
+                            for obj in (normal_lease,appium,http):obj.assert_not_called()
+                            # Unpatched production CLI in a fresh process. Only the
+                            # local handoff can pass: the fixture has no Appium runtime.
+                            dest=self.root/('child-'+status+'-'+command)
+                            cmd=[sys.executable,'-B','-m','workbench',command,
+                                 '--device-profile',str(self.p),'--task-config',str(self.t),
+                                 '--rules',str(rules),'--output',str(dest)]
+                            cmd+=['--package',self.package] if command=='run' else ['--report',str(old),'--issue','one']
+                            p=subprocess.run(cmd,capture_output=True,timeout=5)
+                            self.assertEqual(p.returncode,2)
+                            report,=dest.glob('*/report.json')
+                            child=json.loads(report.read_bytes())
+                            if status=='finished':
+                                ledger,=dest.glob('*-driver-private/journal.jsonl')
+                                events=[json.loads(line) for line in ledger.read_bytes().splitlines()]
+                                self.assertIn({'status':'prior_clean_record','evidence_kind':'host_observation_only'},
+                                              [x['data'] for x in events if x['kind']=='prior_lease'])
+                                self.assertIn('package.json',child['errors'][0])
+                            else:self.assertEqual(child['errors'],[expected])
+                            self.assertEqual(before,(state.stat().st_mtime_ns,state.read_bytes()))
+                finally:lease.release()
+
     def setUp(self):
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.package='com.example.fixture'

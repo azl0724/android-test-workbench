@@ -97,6 +97,42 @@ class DeviceLease:
             except FileNotFoundError:
                 pass
 
+    def inspect_prior_state(self):
+        """Read-only veto for normal session entry. Never a grant or reservation.
+
+        The later mandatory __enter__ rechecks under its *own* exclusive lock
+        before creating intent. A clean/missing local record says nothing about
+        guest ownership, external users, or independent device authority.
+        """
+        from contextlib import ExitStack
+        flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
+        with ExitStack() as stack:
+            def opened(path,flags,**kw):
+                fd=os.open(path,flags,**kw);stack.callback(os.close,fd);return fd
+            try:d=opened(self.directory,flags|os.O_DIRECTORY)
+            except FileNotFoundError:return 'no_prior_record'
+            self.private(os.fstat(d),directory=True)
+            try:lock=opened(self.key+'.lock',flags,dir_fd=d)
+            except FileNotFoundError:
+                try:os.stat(self.key+'.state',dir_fd=d,follow_symlinks=False)
+                except FileNotFoundError:return 'no_prior_record'
+                raise LeaseBlocked('lease_state_without_lock') from None
+            self.private(os.fstat(lock))
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:raise LeaseBlocked('device_busy') from None
+            try:fd=opened(self.key+'.state',flags,dir_fd=d)
+            except FileNotFoundError:raise LeaseBlocked('lease_state_missing') from None
+            self.private(os.fstat(fd))
+            raw=os.pread(fd,4097,0)
+            if raw!=(json.dumps({'schema':'device-lease/1','status':'clean'})+'\n').encode():
+                raise LeaseBlocked('device_quarantined')
+            if not all(os.path.samestat(os.fstat(f),s) for f,s in (
+                    (d,os.stat(self.directory,follow_symlinks=False)),
+                    (lock,os.stat(self.key+'.lock',dir_fd=d,follow_symlinks=False)),
+                    (fd,os.stat(self.key+'.state',dir_fd=d,follow_symlinks=False)))):
+                raise LeaseBlocked('lease_recovery_generation_changed')
+            return 'prior_clean_record'
+
     def __enter__(self):
         if self.fd is not None or self.acquired:
             raise LeaseBlocked("lease_reentered")

@@ -120,9 +120,14 @@ class ScopedLegacyDevice:
         self.directory.mkdir(parents=True,mode=0o700,exist_ok=False)
         self.journal = TransportLedger(self.directory)
         self.journal.append('start',package=self.package,evidence_kind='transport_only')
-        self.context = owned_session(self.profile,self.limits,self.directory,self.journal)
         entered = False
         try:
+            from .device_lease import DeviceLease
+            try:prior=DeviceLease(self.profile['serial']).inspect_prior_state()
+            except OSError as exc:
+                raise ValueError('driver_prior_lease_unreadable') from exc
+            self.journal.append('prior_lease',evidence_kind='host_observation_only',status=prior)
+            self.context = owned_session(self.profile,self.limits,self.directory,self.journal)
             self.http, session, self.state = self.context.__enter__(); entered = True
             self.session = '/session/'+quote(session,safe='')
             self.observer = ScopedObserver(self.http,session,self.package,
