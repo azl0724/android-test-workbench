@@ -1,12 +1,72 @@
 """Private component audit. A directory entry is a locator, never a write capability."""
 import json
 import os
+import hashlib
+import re
+import secrets
+from dataclasses import dataclass
 
 from .device_lease import LeaseBlocked
 
 
 def _line(value):
-    return json.dumps(value,ensure_ascii=True,separators=(',',':')).encode()+b'\n'
+    return json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode()+b'\n'
+
+
+def _hash(data):return hashlib.sha256(data).hexdigest()
+
+
+@dataclass(frozen=True)
+class ComponentDecision:
+    outcome: dict
+    receipt: bytes
+
+
+def interpret(raw,receipt=None):
+    """Interpret private journal bytes and the original CLI receipt. No I/O.
+
+    A journal alone can report uncertainty/failure, never a positive result.
+    Receipt is result evidence from the trusted caller, not authorization.
+    """
+    phases=('not_sent','possibly_sent','committed_unconfirmed')
+    phase='possibly_sent'
+    def no(reason):return dict(status='unconfirmed',send_phase=phase,reason=reason)
+    if type(receipt) is bytes and len(receipt)<=4096:
+        try:
+            parsed=json.loads(receipt)
+            receipt=parsed if _line(parsed)==receipt else None
+        except (UnicodeError,ValueError,RecursionError):receipt=None
+    else:receipt=None
+    if type(raw) is not bytes or len(raw)>16384:return no('component_audit_unverified')
+    rows=[]
+    for line in raw.split(b'\n')[:-1]:
+        try:r=json.loads(line)
+        except (UnicodeError,ValueError,RecursionError):break
+        if type(r) is not dict or _line(r)!=line+b'\n':break
+        rows.append(r)
+    if not rows or rows[0].get('schema')!='workbench-component-journal/2' or rows[0].get('event')!='intent':
+        return no('component_audit_unverified')
+    header=_hash(_line(rows[0]))
+    events=[r.get('event') for r in rows]
+    if events[1:2]==['received']:phase='committed_unconfirmed'
+    def negative(v):
+        return (type(v) is dict and set(v)=={'status','reason','send_phase'}
+                and v['status']=='unconfirmed' and v['send_phase'] in phases and type(v['reason']) is str)
+    bound=(type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/1'
+           and receipt.get('intent_sha256')==header)
+    if bound and negative(receipt.get('failure')):return dict(receipt['failure'])
+    exact=raw==b''.join(_line(r) for r in rows)
+    if exact and events[-1]=='final' and negative(rows[-1].get('launcher_component_query')):
+        return dict(rows[-1]['launcher_component_query'])
+    if (exact and events==['intent','received','candidate'] and bound
+            and rows[1]=={'event':'received','send_phase':'committed_unconfirmed'}
+            and set(receipt)=={'schema','intent_sha256','nonce','component'}
+            and type(receipt['nonce']) is str and re.fullmatch('[a-f0-9]{64}',receipt['nonce'])
+            and type(receipt['component']) is str
+            and re.fullmatch(r'com\.pengyou\.cloneapp/\.?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*',receipt['component'])
+            and rows[-1]=={'event':'candidate','commitment':_hash(_line(receipt))}):
+        return dict(status='observed',send_phase='confirmed',fields={'launcher_component':receipt['component']})
+    return no('component_audit_unverified')
 
 
 def observe(lease,directory,name,opened,defer,serial,stable,record):
@@ -14,6 +74,9 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
     # O_EXCL is the only namespace mutation. Never reopen, truncate, rename,
     # link, or unlink this name, even to recover from cancellation.
     fd=None
+    opening=None
+    phase='possibly_sent'
+    known_failure=None
     def append(data):
         if os.write(fd,data)!=len(data):raise LeaseBlocked('component_audit_short_write')
         os.fsync(fd)
@@ -27,8 +90,17 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         stable()
         attached()
     def save(value,last_check):
+        nonlocal opening,phase,known_failure
         success=value['status']=='observed'
-        data=_line({'event':'final','launcher_component_query':value})
+        phase='committed_unconfirmed' if success else value['send_phase']
+        opening=None
+        if success:
+            candidate=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),
+                           nonce=secrets.token_hex(32),component=value['fields']['launcher_component'])
+            data=_line({'event':'candidate','commitment':_hash(_line(candidate))})
+        else:
+            known_failure=dict(value)
+            data=_line({'event':'final','launcher_component_query':value})
         offset=None
         try:
             if success:
@@ -39,30 +111,57 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
             offset=os.fstat(fd).st_size
             append(data)
         except KeyboardInterrupt as exc:
-            # The single complete LF-terminated append publishes. Resolve an
-            # ambiguous return only by reading back this same owned FD.
+            # Even a complete candidate is not a result. Only an interrupted
+            # failure record needs a read-back to avoid a duplicate append.
+            if success:raise _InvalidPublication from exc
             actual=b'' if offset is None else os.pread(fd,len(data)+1,offset)
             if actual==data:os.fsync(fd)
             elif actual:raise LeaseBlocked('component_audit_partial_terminal') from exc
-            elif success:raise _InvalidPublication from exc
             else:append(data)  # persist the prior failure; no device operation
         except LeaseBlocked as exc:
             if not success or str(exc)!='component_audit_detached':raise
             raise _InvalidPublication from exc
-        attached()
+        if success:
+            try:
+                attached()
+                last_check()
+                guard()
+            except (LeaseBlocked,KeyboardInterrupt) as exc:raise _InvalidPublication from exc
+            opening=candidate
+        else:attached()
 
     try:
         with defer():
             fd=opened(name,os.O_RDWR|os.O_APPEND|os.O_CREAT|os.O_EXCL,mode=0o600,dir_fd=directory)
             st=os.fstat(fd);lease.private(st)
-            append(_line({'schema':'workbench-component-journal/1','event':'intent',
+            intent=_line({'schema':'workbench-component-journal/2','event':'intent',
                           'inode':[st.st_dev,st.st_ino],'send_phase':'possibly_sent',
-                          'observation':record}))
+                          'attempt':secrets.token_hex(16),'observation':record})
+            append(intent)
             os.fsync(directory)
     except KeyboardInterrupt:
         if fd is None:raise
         failure={'status':'unconfirmed','reason':'component_cancelled','send_phase':'not_sent'}
         save(failure,lambda:None)
-        return failure['reason']
-    result=observe_and_publish(serial,lease.key,guard,save)
-    return result.get('reason','launcher_component_observed')
+    else:
+        try:
+            live=observe_and_publish(serial,lease.key,guard,save)
+            if live.get('status')!='observed':opening=None
+        except (OSError,ValueError,KeyboardInterrupt) as exc:
+            opening=None
+            why=('component_audit_detached' if str(exc)=='component_audit_detached' else
+                 'component_cancelled' if isinstance(exc,KeyboardInterrupt) else 'component_audit_unverified')
+            if known_failure is None:known_failure=dict(status='unconfirmed',reason=why,send_phase=phase)
+    receipt=opening or dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),
+                            failure=known_failure or dict(status='unconfirmed',reason='component_audit_unverified',send_phase=phase))
+    try:
+        raw=os.pread(fd,16385,0)
+        outcome=interpret(raw,_line(receipt))
+        if outcome['status']=='observed':guard()
+    except (OSError,ValueError,KeyboardInterrupt) as exc:
+        outcome=dict(status='unconfirmed',send_phase=phase,reason=(
+            'component_audit_detached' if str(exc)=='component_audit_detached' else
+            'component_cancelled' if isinstance(exc,KeyboardInterrupt) else 'component_audit_unverified'))
+    if outcome['status']!='observed':
+        receipt=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),failure=outcome)
+    return ComponentDecision(outcome,_line(receipt))

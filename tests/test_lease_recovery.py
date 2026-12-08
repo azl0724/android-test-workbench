@@ -68,7 +68,7 @@ class RecoveryTests(unittest.TestCase):
         held=self.locks/'held'
         original_write=os.write
         def swap_on_terminal(fd,data):
-            if json.loads(data)['event']=='final':
+            if json.loads(data)['event']=='candidate':
                 named,=self.locks.glob('*.reconcile.*')
                 os.rename(named,held)
                 os.rename(other,named)
@@ -78,20 +78,24 @@ class RecoveryTests(unittest.TestCase):
             intent=json.loads(journal.read_bytes())
             self.assertEqual(intent['send_phase'],'possibly_sent')
             value={'status':'observed','send_phase':'confirmed','fields':{'launcher_component':'fixture'}}
-            save(value,lambda:None)
+            from workbench.component_commit import _InvalidPublication
+            try:save(value,lambda:None)
+            except _InvalidPublication as exc:
+                raise exc.__cause__
             return value
         with patch('workbench.component_commit.observe_and_publish',publish), \
                 patch('workbench.component_journal.os.write',swap_on_terminal), \
                 patch('workbench.lease_recovery.os.link',side_effect=AssertionError('unexpected link')), \
                 patch('workbench.lease_recovery.os.unlink',side_effect=AssertionError('unexpected unlink')):
-            with self.assertRaisesRegex(LeaseBlocked,'component_audit_detached'):
-                inspect_quarantine(self.lease,component_serial='fixture-A')
+            result=inspect_quarantine(self.lease,component_serial='fixture-A')
+            self.assertEqual(result.outcome['status'],'unconfirmed')
+            self.assertNotIn('component',json.loads(result.receipt))
         replacement,=self.locks.glob('*.reconcile.*')
         self.assertTrue(os.path.samestat(identity,replacement.stat()))
         self.assertEqual(replacement.read_bytes(),b'external fixture')
         own=[json.loads(line) for line in held.read_bytes().splitlines()]
         self.assertEqual(own[0]['inode'],[held.stat().st_dev,held.stat().st_ino])
-        self.assertEqual([e['event'] for e in own],['intent','received','final'])
+        self.assertEqual([e['event'] for e in own],['intent','received','candidate'])
         self.assertEqual(state.read_bytes(),before)
 
     def test_collision_preserves_existing_evidence_before_dispatch(self):
@@ -120,13 +124,14 @@ class RecoveryTests(unittest.TestCase):
         with self.lease:pass
         write=os.write
         def short(fd,data):
-            return write(fd,data[:1]) if json.loads(data)['event']=='final' else write(fd,data)
+            return write(fd,data[:1]) if json.loads(data)['event']=='candidate' else write(fd,data)
         def publish(serial,resource,stable,save):
-            save({'status':'observed','send_phase':'confirmed'},lambda:None)
+            save({'status':'observed','send_phase':'confirmed','fields':{'launcher_component':'com.pengyou.cloneapp/.Main'}},lambda:None)
         with patch('workbench.component_journal.os.write',short), \
                 patch('workbench.component_commit.observe_and_publish',side_effect=publish) as dispatch:
-            with self.assertRaisesRegex(LeaseBlocked,'short_write'):
-                inspect_quarantine(self.lease,component_serial='fixture-A')
+            result=inspect_quarantine(self.lease,component_serial='fixture-A')
+            self.assertEqual(result.outcome['send_phase'],'committed_unconfirmed')
+            self.assertNotIn('component',json.loads(result.receipt))
             dispatch.assert_called_once()
         p,=self.locks.glob('*.reconcile.*')
         complete,partial=p.read_bytes().rsplit(b'\n',1)

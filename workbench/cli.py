@@ -277,6 +277,19 @@ def main(argv=None):
                                           component_serial=profile['serial'] if args.attended_launcher_component else None,
                                           selection_serial=profile['serial'] if args.observe_selected_transport else None,
                                           attended_serial=profile['serial'] if args.attended_installed_identity else None)
+                if args.attended_launcher_component:
+                    from .component_journal import ComponentDecision
+                    if not isinstance(reason,ComponentDecision):raise ValueError('component_decision_missing')
+                    # Separate private result stream. No positive opening
+                    # is printed until the journal decision has succeeded.
+                    line=reason.receipt.decode('ascii')
+                    try:
+                        if sys.stdout.write(line)!=len(line):raise OSError('short receipt')
+                        sys.stdout.flush()
+                    except OSError:
+                        print('quarantine_retained: component_receipt_delivery_unknown',file=sys.stderr)
+                        return 2
+                    reason=reason.outcome.get('reason','launcher_component_observed')
                 summary='；部分观察：包名、入口、版本已获取；桌面标签未获取' if reason=='identity_partial_launcher_label_unavailable' else ''
                 print('quarantine_retained: '+reason+summary,file=sys.stderr)
             except LeaseBlocked as exc:print(str(exc),file=sys.stderr)

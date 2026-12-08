@@ -24,15 +24,30 @@ an older module missing `perform_component` does not trigger a prompt or query.
 The older identity option stays separately fail-closed with stock ADB.
 
 **Component audit format:** only this option creates a private, exclusive
-append-only JSONL journal (`workbench-component-journal/1`). Before selection
+append-only JSONL journal (`workbench-component-journal/2`). Before selection
 or authentication, the intent record and directory entry are synced. Intent
 means “may send; unconfirmed”, not that a request was sent. A `received`
-checkpoint has no component field. A final result is a complete LF-terminated
-`final` record; an incomplete tail, missing final record or I/O error never
-confirms a component and is not a reason to retry. The terminal append to the
-registered FD is publication; fsync handles durability. Cancellation before
-that append suppresses the value. Cancellation after complete publication does
-not retroactively revoke it.
+checkpoint proves only that the query was committed. A positive journal
+candidate contains a salted SHA-256 commitment, **no component and no positive
+decision**. Appending or syncing it is not publication. Only after sync,
+binding/attachment checks and read-back may the CLI release its matching
+private result receipt on stdout. Failure receipts contain no component or
+opening nonce. Even loss or tearing of a negative appendix cannot turn the
+earlier candidate into an observation. Stderr is a human summary; exit 2
+continues to mean quarantine retained.
+
+Keep the original CLI stdout in the private task, including its terminating LF.
+The supported offline interpretation is exactly the function used by the CLI:
+
+    from workbench.component_journal import interpret
+    outcome = interpret(journal_bytes, original_stdout_bytes)
+
+A journal alone, a v1 record, a truncated or foreign receipt, malformed
+journal tail, or unmatched candidate is never proof of success. With no
+receipt a complete `received` checkpoint still yields `committed_unconfirmed`.
+A matching negative receipt can preserve the more precise live failure even
+if its journal appendix is lost. The pair is private evidence from the original
+trusted process, not a signature, new credential or permission to query again.
 
 Neither publication nor cleanup uses a source pathname, rename, hard link or
 unlink. Only the original exclusively created inode is written and closed.

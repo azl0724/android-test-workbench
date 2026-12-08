@@ -10,11 +10,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import contextmanager, redirect_stderr, ExitStack
+from contextlib import contextmanager, redirect_stderr, redirect_stdout, ExitStack
 from pathlib import Path
 from unittest.mock import Mock,patch
 
 from workbench import component_commit as cc
+from workbench.component_journal import interpret
 from workbench import transport_selection as ts
 from workbench.cli import main
 from workbench.reader_config import SCOPE
@@ -115,8 +116,18 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     original_sigint=signal.getsignal(signal.SIGINT)
                     write=os.write
                     def terminal_write(fd,data):
+                        event=json.loads(data)['event']
+                        if fault.startswith('swapped') and event=='candidate':
+                            path,=dev.directory.glob('*.reconcile.*')
+                            os.rename(path,Path(d)/'owned')
+                            other=Path(d)/'other';other.write_bytes(b'second fixture')
+                            state['foreign']=other.stat();os.rename(other,path)
+                        if fault=='swapped_no_invalidation' and event=='final':
+                            raise OSError('fixture failure during invalidation')
+                        if fault=='swapped_torn_invalidation' and event=='final':
+                            return write(fd,data[:1])
                         if fault in ('sigint_success_append','sigint_failure_append') and not interrupts:
-                            if json.loads(data)['event']=='final':
+                            if event in ('final','candidate'):
                                 interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
                         return write(fd,data)
                     def sender():
@@ -145,6 +156,9 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                         return answer
                     def sync(fd):
                         fsync(fd)
+                        if fault=='candidate_sync_error' and stat.S_ISREG(os.fstat(fd).st_mode):
+                            if json.loads(os.pread(fd,8192,0).splitlines()[-1])['event']=='candidate':
+                                raise OSError('injected durability uncertainty')
                         if not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
                             tail=json.loads(os.pread(fd,8192,0).splitlines()[-1])['event']
                             if ((fault=='sigint_before_link' and tail=='received') or
@@ -158,7 +172,8 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                             patch('workbench.lease_recovery.os.open',before_open), \
                             patch('workbench.component_journal.os.write',terminal_write), \
                             patch.object(ExitStack,'callback',registered), \
-                            patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr:
+                            patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr, \
+                            redirect_stdout(io.StringIO()) as stdout:
                         code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
                     self.assertEqual(code,2)
                     self.assertIs(signal.getsignal(signal.SIGINT),original_sigint)
@@ -166,12 +181,27 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     self.assertEqual(st.read_bytes(),before)
                     audit,=dev.directory.glob('*.reconcile.*')
                     self.assertFalse(audit.name.endswith('.tmp'))
-                    events=[json.loads(line) for line in audit.read_bytes().splitlines()]
+                    receipt=stdout.getvalue().encode('ascii')
+                    if fault.startswith('swapped'):
+                        self.assertTrue(os.path.samestat(audit.stat(),state['foreign']))
+                        self.assertEqual(audit.read_bytes(),b'second fixture')
+                        audit=Path(d)/'owned'
+                        self.assertNotIn('component',json.loads(receipt))
+                    raw=audit.read_bytes()
+                    self.journal_receipt=(raw,receipt)
+                    self.assertNotIn(GOOD.strip(),raw)
+                    events=[json.loads(line) for line in raw.split(b'\n')[:-1]]
                     self.assertEqual(events[0]['event'],'intent')
                     self.assertEqual(events[0]['inode'],[audit.stat().st_dev,audit.stat().st_ino])
-                    final,=[e for e in events if e['event']=='final']
-                    self.assertEqual(events[-1],final)
-                    r=final['launcher_component_query']
+                    self.assertNotIn('fields',interpret(raw))
+                    r=interpret(raw,receipt)
+                    if r['status']=='observed':
+                        self.assertEqual([e['event'] for e in events],['intent','received','candidate'])
+                        for bad in (receipt[:-1],receipt+receipt,receipt.replace(GOOD.strip(),b'wrong/.Main')):
+                            self.assertNotIn('fields',interpret(raw,bad))
+                        self.assertNotIn('fields',interpret(raw+b'{',receipt))
+                    if fault.startswith('swapped'):
+                        self.assertEqual(interpret(raw)['send_phase'],'committed_unconfirmed')
                     self.assertIn(r.get('reason','launcher_component_observed'),stderr.getvalue())
             else:
                 r=cc.observe_and_publish('fixture',hashlib.sha256(b'fixture').hexdigest(),lambda:None,save)
@@ -184,6 +214,23 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
             self.assertEqual(sent,[cc._FRAME])
             self.assertEqual(r,{'status':'observed','send_phase':'confirmed',
                                 'fields':{'launcher_component':GOOD.decode().strip()}})
+
+    def test_detached_candidate_and_failed_invalidation_are_never_results(self):
+        self.run_case(lease=True)
+        healthy_raw,healthy_receipt=self.journal_receipt
+        for fault in ('swapped','swapped_no_invalidation','swapped_torn_invalidation'):
+            with self.subTest(fault=fault):
+                r,sent=self.run_case(fault=fault,lease=True)
+                self.assertEqual(sent,[cc._FRAME])
+                self.assertEqual(r,dict(status='unconfirmed',reason='component_audit_detached',
+                                        send_phase='committed_unconfirmed'))
+                detached_raw,failure_receipt=self.journal_receipt
+                self.assertNotIn('fields',interpret(detached_raw,healthy_receipt))
+                self.assertNotIn('fields',interpret(healthy_raw,failure_receipt))
+        r,sent=self.run_case(fault='candidate_sync_error',lease=True)
+        self.assertEqual(sent,[cc._FRAME])
+        self.assertEqual(r,dict(status='unconfirmed',reason='component_audit_unverified',
+                                send_phase='committed_unconfirmed'))
 
     def test_cancel_and_precommit_failures(self):
         for fault in ('cancel','revoked','expired','before_timeout'):
