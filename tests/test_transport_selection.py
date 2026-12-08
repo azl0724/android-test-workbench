@@ -2,6 +2,10 @@ import socket
 import struct
 import time
 import unittest
+from unittest.mock import patch
+from contextlib import contextmanager
+import os
+import select
 from contextlib import ExitStack
 
 from workbench.transport_selection import _exchange, observe
@@ -9,6 +13,22 @@ from workbench.guest_baseline import GuestBaselineError
 
 
 class HostSelection(unittest.TestCase):
+    @unittest.skipUnless(hasattr(select,'kqueue'),'requires kqueue')
+    def test_real_kqueue_closes_on_preconnect_error(self):
+        from workbench import transport_selection as t
+        @contextmanager
+        def image():
+            with open(__file__,'rb') as fd:
+                yield fd,lambda:None
+        events=select.kqueue()
+        with patch.object(t,'official_qt_adb',image), \
+                patch.object(t,'_listener',return_value=('loopback_visible',(os.getpid(),os.getuid(),1))), \
+                patch.object(t.select,'kqueue',return_value=events), \
+                patch.object(t.socket,'create_connection',side_effect=ConnectionRefusedError):
+            with self.assertRaises(ConnectionRefusedError):
+                t._observe('fixture',lambda:None,lambda stage:None)
+        self.assertTrue(events.closed)
+
     def exchange(self, reply, guard=lambda:None):
         with ExitStack() as stack:
             client, server = [stack.enter_context(s) for s in socket.socketpair()]

@@ -1,5 +1,6 @@
 """One host selection on an already running server. Never request a guest service."""
 import hashlib
+from contextlib import closing
 import os
 import re
 import select
@@ -64,7 +65,7 @@ def _observe(serial, lock_stable, stage):
             raise GuestBaselineError('guest_selection_listener_unverified')
         lock_stable()
         stage('watching_owner')
-        with select.kqueue() as events:
+        with closing(select.kqueue()) as events:
             events.control([select.kevent(listener[0], filter=select.KQ_FILTER_PROC,
                 flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
             stage('opening_loopback')
