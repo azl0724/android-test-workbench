@@ -16,7 +16,8 @@ def stamp(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None):
+def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
+                       component_serial=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -60,13 +61,15 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:pass
         else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
+        if sum((bool(read_installed_identity),attended_serial is not None,selection_serial is not None,
+                component_serial is not None))>1:raise LeaseBlocked('mixed_observation')
         record={'schema':'workbench-quarantine-observation/1','resource_key':lease.key,
                 'lock_inode':os.fstat(lock).st_ino,'state_stamp':stamp(before),
                 'original_b64':base64.b64encode(raw).decode('ascii'),
                 'original_sha256':hashlib.sha256(raw).hexdigest(),
                 'historical_writer':'unknown',
-                'current':{'workbench_flock':'exclusion_confirmed','host_reader':host_reader_snapshot(),
-                           'default_ipv4_automation_listener':automation_listener_snapshot(),
+                'current':{'workbench_flock':'exclusion_confirmed','host_reader':host_reader_snapshot() if component_serial is None else 'not_sampled',
+                           'default_ipv4_automation_listener':automation_listener_snapshot() if component_serial is None else 'not_sampled',
                            'rev1_dispatch_binding':'unverified',
                            'appium_sessions':'unobserved','transport_forwards':'unobserved',
                            'helper_owners':'unobserved','baseline_restorable':'unverified'},
@@ -87,14 +90,22 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
             record['current']['installed_identity']=observation
         audit=lease.key+'.reconcile.'+secrets.token_hex(12)
         tmp=audit+'.tmp'
-        out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
-        try:
-            with os.fdopen(os.dup(out),'wb') as f:
-                f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
-            stable()
-            os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
-            os.fsync(directory)
-        finally:os.unlink(tmp,dir_fd=directory)
+        def save(component,last_check):
+            if component is not None:record['current']['launcher_component_query']=component
+            out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
+            try:
+                with os.fdopen(os.dup(out),'wb') as f:
+                    f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
+                stable()
+                last_check()
+                os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
+                os.fsync(directory)
+            finally:os.unlink(tmp,dir_fd=directory)
+        if component_serial is not None:
+            from .component_commit import observe_and_publish
+            result=observe_and_publish(component_serial,lease.key,stable,save)
+            return result.get('reason','launcher_component_observed')
+        save(None,lambda:None)
         if (read_installed_identity or attended_serial is not None) and observation['status']!='observed':
             return observation['reason']
         return record['reason']

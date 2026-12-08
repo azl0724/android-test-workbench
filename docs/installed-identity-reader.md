@@ -1,5 +1,28 @@
 # Installed launcher identity: read scope, not session admission
 
+### Attended component-only commit (separate candidate)
+
+`inspect-quarantine --guest-read-config PRIVATE --attended-launcher-component`
+uses the existing recovery flock, pinned server and retained selected socket.
+Its dedicated native confirmation authorizes one MAIN/LAUNCHER component query
+for the fixed package, only for user 0 when sampled current before and after.
+The package filter, numeric user and component-only output mode are arguments
+to Android PackageManager itself. There is no package inventory, dumpsys,
+version/label lookup, launch, alternative reader or Appium fallback.
+An exact positive component is evidence for that lookup, not a successful
+launch. Empty/ambiguous/error output does not establish package absence.
+
+Approval does not commit. The local decision mutex orders accepted cancellation,
+single-use consumption and one nonblocking send. The send is not retried even
+on a short write. The audit distinguishes `not_sent`, `possibly_sent`,
+`committed_unconfirmed` and `confirmed`; these describe the guest query, not
+the host transport selection. After commit, local cancellation closes the
+local socket and suppresses unconfirmed fields; it does not revoke device I/O.
+External owner, console and Android user checks are observations, not a
+distributed lock. The native extension must be built for this exact candidate;
+an older module missing `perform_component` does not trigger a prompt or query.
+The older identity option stays separately fail-closed with stock ADB.
+
 The operator needs the current user's launcher label and component, package,
 version name and long version code. These fields do not require a clean
 transition, starting the activity, instrumenting the app or claiming helper
