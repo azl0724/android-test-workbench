@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import struct
 import sys
@@ -96,13 +97,21 @@ def observe(serial,resource,stable):
             native.perform_helpers(attempt)
             with attempt.lock:
                 attempt.validate_publication()
-                data=(json.dumps(dict(schema='helper-signals/1',signals=attempt.value,
+                positive=sum(signal=='pid_signal' for signal in attempt.value.values())
+                unknown=len(NAMES)-positive
+                data=(json.dumps(dict(schema='helper-signals/2',kind='candidate',attempt=secrets.token_hex(16),
+                                      positive_count=positive,unknown_count=unknown,signals=attempt.value,
                                       ownership='unknown',quarantine='retained'),sort_keys=True)+'\n').encode()
+                terminal=(f'helper_signals_observed positive={positive} unknown={unknown} '
+                          f'candidate_sha256={hashlib.sha256(data).hexdigest()}')
                 output_ready()
                 attempt.validate_publication()
                 if os.write(fd,data)!=len(data):raise OSError('short output')
                 os.fsync(fd)
-            return 'helper_signals_observed'
+                # The synced bytes are only a candidate. Release the matching
+                # terminal decision only after the original bindings survive I/O.
+                attempt.validate_publication()
+                return terminal
     except (ImportError,*_FAIL) as exc:
         why=str(exc) if str(exc) in {'helper_private_output_required','helper_service_failure',
                                      'helper_invalid_reply'} else _reason(exc)
