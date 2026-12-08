@@ -1,0 +1,50 @@
+"""Recipient contract for an already authenticated, read-only Android adapter.
+
+No CLI/provider registration, transport discovery, app launch, lease transition
+or grant issuance. Never call this on profile JSON. A caller must first verify
+authority for *identity* (not the older presence-only grant), and hold the
+original recovery lock across collection. Revalidation is not a send gate:
+the authenticated adapter owns transport revocation at dispatch.
+"""
+from dataclasses import dataclass
+import re
+
+from .reader_config import PACKAGE
+
+
+@dataclass(frozen=True)
+class ReadBinding:
+    resource: str
+    recovery_generation: str
+    service_generation: str
+    transport: int
+    user: int
+
+
+def collect_identity(binding, *, current_binding, fixed_reader):
+    """Consume exactly one fixed-field sample; never publish a partial result."""
+    if (type(binding) is not ReadBinding or
+            not all(type(v) is str and re.fullmatch('[a-f0-9]{64}',v)
+                    for v in (binding.resource,binding.recovery_generation,binding.service_generation)) or
+            type(binding.transport) is not int or binding.transport <= 0 or
+            type(binding.user) is not int or binding.user < 0):
+        raise ValueError('identity_binding_invalid')
+    if current_binding()!=binding:
+        raise ValueError('identity_binding_changed')
+    result=fixed_reader(binding)
+    if current_binding()!=binding:
+        raise ValueError('identity_binding_changed')
+    fields={'package','activity','launcher_label','version_name','version_code'}
+    if type(result) is not dict or set(result)!=fields or result['package']!=PACKAGE:
+        raise ValueError('identity_target_or_fields')
+    activity=result['activity']
+    if type(activity) is not str or len(activity)>512 or not re.fullmatch(
+            r'(?:\.?[A-Za-z_$][A-Za-z0-9_$]*)(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*', activity):
+        raise ValueError('identity_component')
+    for field in ('launcher_label','version_name'):
+        value=result[field]
+        if type(value) is not str or not value.strip() or len(value)>256 or not value.isprintable():
+            raise ValueError('identity_text_unconfirmed')
+    if type(result['version_code']) is not int or not 0 <= result['version_code'] < 2**63:
+        raise ValueError('identity_version_code')
+    return dict(result)
