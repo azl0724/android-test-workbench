@@ -59,6 +59,26 @@ class RecoveryTests(unittest.TestCase):
                 inspect_quarantine(self.lease)
         self.assertFalse(list(self.locks.glob('*.reconcile.*')))
 
+    def test_foreign_replacement_is_neither_published_nor_unlinked(self):
+        with self.lease:pass
+        state=next(self.locks.glob('*.state'));before=state.read_bytes()
+        other=self.locks/'other'
+        other.write_bytes(b'external fixture')
+        identity=other.stat()
+        def publish(serial,resource,stable,save):
+            def replace():
+                tmp,=self.locks.glob('*.reconcile.*.tmp')
+                os.replace(other,tmp)
+            save({'status':'observed'},replace)
+        with patch('workbench.component_commit.observe_and_publish',publish):
+            with self.assertRaisesRegex(LeaseBlocked,'generation_changed'):
+                inspect_quarantine(self.lease,component_serial='fixture-A')
+        remaining,=self.locks.glob('*.reconcile.*')
+        self.assertTrue(remaining.name.endswith('.tmp'))
+        self.assertTrue(os.path.samestat(identity,remaining.stat()))
+        self.assertEqual(remaining.read_bytes(),b'external fixture')
+        self.assertEqual(state.read_bytes(),before)
+
     def test_observer_executes_under_the_original_exclusive_lock(self):
         with self.lease:pass
         def observe():

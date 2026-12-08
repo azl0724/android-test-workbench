@@ -1,12 +1,13 @@
 """Quarantine reconciliation, evidence collection only. No clean transition."""
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
 import os
 import secrets
 import signal
+import threading
 
 from .device_lease import DeviceLease, LeaseBlocked
 from .recovery_listener import automation_listener_snapshot, host_reader_snapshot
@@ -15,6 +16,36 @@ from .recovery_identity import identity_snapshot
 
 def stamp(st):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+@contextmanager
+def _audit_fd_handoff():
+    """Defer the normal CLI interrupt only until the owner holds its FD.
+
+    CPython runs process signal handlers on the main thread even when a
+    background thread receives SIGINT. A per-thread signal mask isn't a
+    critical section for this handoff. Do not mask any worker or change the
+    caller's long-lived signal disposition.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield  # Python's SIGINT handler cannot interrupt this thread.
+        return
+    prior=signal.getsignal(signal.SIGINT)
+    if not callable(prior):
+        yield  # Preserve ignored/default OS dispositions.
+        return
+    pending=None
+    def remember(signum,frame):
+        nonlocal pending
+        pending=(signum,frame)
+    try:
+        signal.signal(signal.SIGINT,remember)
+        yield
+    finally:
+        signal.signal(signal.SIGINT,prior)
+        if pending is not None:
+            args,pending=pending,None
+            prior(*args)  # Deliver once; do not generate another OS signal.
 
 
 def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
@@ -94,19 +125,23 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         def stage(component,last_check):
             if component is not None:record['current']['launcher_component_query']=component
             out=None
+            def verify_temp():
+                named=os.stat(tmp,dir_fd=directory,follow_symlinks=False)
+                if not os.path.samestat(named,os.fstat(out)):
+                    raise LeaseBlocked('lease_recovery_generation_changed')
             try:
                 try:
-                    # Retain ownership of the created inode even if SIGINT
-                    # arrives during open. Restore the caller's signal mask
-                    # before writing/syncing or checking any result.
-                    oldmask=None if component is None else signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGINT})
-                    try:out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
-                    finally:
-                        if oldmask is not None:signal.pthread_sigmask(signal.SIG_SETMASK,oldmask)
+                    flags=os.O_WRONLY|os.O_EXCL|os.O_CREAT
+                    if component is None:
+                        out=opened(tmp,flags,mode=0o600,dir_fd=directory)
+                    else:
+                        with _audit_fd_handoff():
+                            out=opened(tmp,flags,mode=0o600,dir_fd=directory)
                     with os.fdopen(os.dup(out),'wb') as f:
                         f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
                     stable()
                     last_check()
+                    if component is not None:verify_temp()
                     os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
                 except KeyboardInterrupt as exc:
                     if component is None:raise
@@ -120,7 +155,9 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
                         raise LeaseBlocked('lease_recovery_generation_changed') from exc
                 os.fsync(directory)
             finally:
-                if out is not None:os.unlink(tmp,dir_fd=directory)
+                if out is not None:
+                    if component is not None:verify_temp()
+                    os.unlink(tmp,dir_fd=directory)
         def save(component,last_check):
             if component is None or component.get('status')=='observed':
                 return stage(component,last_check)

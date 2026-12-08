@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, ExitStack
 from pathlib import Path
 from unittest.mock import Mock,patch
 
@@ -108,11 +108,34 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     cfg=Path(d)/'config'
                     cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=d)));cfg.chmod(0o600)
                     fsync=os.fsync;open_file=os.open;interrupts=[]
+                    handoff=fault in ('sigint_fd_success','sigint_fd_failure')
+                    ready=threading.Event();go=threading.Event();sent_signal=threading.Event()
+                    scratch=[];register=ExitStack.callback
+                    original_sigint=signal.getsignal(signal.SIGINT)
+                    def sender():
+                        signal.pthread_sigmask(signal.SIG_UNBLOCK,{signal.SIGINT})
+                        ready.set()
+                        if go.wait(5):
+                            os.kill(os.getpid(),signal.SIGINT)
+                            sent_signal.set()
+                    if handoff:
+                        worker=threading.Thread(target=sender)
+                        worker.start();self.addCleanup(worker.join,6)
+                        self.assertTrue(ready.wait(2))
                     def before_open(path,flags,*args,**kwargs):
                         if (fault=='sigint_before_create' and not interrupts and flags & os.O_CREAT
                                 and str(path).endswith('.tmp')):
                             interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
-                        return open_file(path,flags,*args,**kwargs)
+                        fd=open_file(path,flags,*args,**kwargs)
+                        if handoff and flags & os.O_CREAT and str(path).endswith('.tmp'):
+                            scratch.append(fd)
+                        return fd
+                    def registered(stack,fn,*args,**kwargs):
+                        answer=register(stack,fn,*args,**kwargs)
+                        if handoff and not interrupts and fn is os.close and args==tuple(scratch):
+                            interrupts.append(True);go.set()
+                            self.assertTrue(sent_signal.wait(2))
+                        return answer
                     def sync(fd):
                         fsync(fd)
                         if fault in ('sigint_before_link','sigint_failure_sync','sigint_unsent_failure_sync') and not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
@@ -120,9 +143,11 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     with patch('workbench.lease_recovery.identity_snapshot',side_effect=AssertionError), \
                             patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=AssertionError), \
                             patch('workbench.lease_recovery.os.open',before_open), \
+                            patch.object(ExitStack,'callback',registered), \
                             patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr:
                         code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
                     self.assertEqual(code,2)
+                    self.assertIs(signal.getsignal(signal.SIGINT),original_sigint)
                     self.assertEqual(bool(interrupts),fault.startswith('sigint_'))
                     self.assertEqual(st.read_bytes(),before)
                     audit,=dev.directory.glob('*.reconcile.*')
@@ -197,6 +222,14 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
         r,sent=self.run_case(fault='sigint_unsent_failure_sync',lease=True)
         self.assertEqual(sent,[])
         self.assertEqual(r,dict(status='unconfirmed',send_phase='not_sent',reason='component_deadline'))
+
+    def test_process_sigint_after_registration_before_fd_handoff(self):
+        for fault,wire,reason in [('sigint_fd_success',None,'component_cancelled'),
+                                  ('sigint_fd_failure',reply(GOOD,51),'component_wrong_user')]:
+            with self.subTest(fault=fault):
+                r,sent=self.run_case(fault=fault,wire=wire,lease=True)
+                self.assertEqual(sent,[cc._FRAME])
+                self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
 
     def test_listener_deadline_or_peer_change(self):
         for fault,phase,reason,n in [('pre_listener_timeout','not_sent','component_deadline',0),
