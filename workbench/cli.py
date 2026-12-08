@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+from os import write as _write_receipt_bytes
 from pathlib import Path
 import re
 import subprocess
@@ -282,12 +283,18 @@ def main(argv=None):
                     if not isinstance(reason,ComponentDecision):raise ValueError('component_decision_missing')
                     # Separate private result stream. No positive opening
                     # is printed until the journal decision has succeeded.
-                    line=reason.receipt.decode('ascii')
                     try:
-                        if sys.stdout.write(line)!=len(line):raise OSError('short receipt')
+                        # Drain prior buffered I/O before releasing anything.
+                        # One unbuffered fd write of the very bytes interpreted
+                        # by the journal: no text codec, BOM, or later flush.
                         sys.stdout.flush()
-                    except OSError:
-                        print('quarantine_retained: component_receipt_delivery_unknown',file=sys.stderr)
+                        data=reason.receipt
+                        if _write_receipt_bytes(sys.stdout.fileno(),data)!=len(data):
+                            raise OSError('short binary receipt')
+                    except (OSError,ValueError,KeyboardInterrupt):
+                        phase=reason.outcome['send_phase']
+                        if phase=='confirmed':phase='committed_unconfirmed'
+                        print('quarantine_retained: component_receipt_delivery_unknown; send_phase='+phase,file=sys.stderr)
                         return 2
                     reason=reason.outcome.get('reason','launcher_component_observed')
                 summary='；部分观察：包名、入口、版本已获取；桌面标签未获取' if reason=='identity_partial_launcher_label_unavailable' else ''

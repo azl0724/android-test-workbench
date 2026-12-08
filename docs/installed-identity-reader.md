@@ -37,6 +37,12 @@ earlier candidate into an observation. Stderr is a human summary; exit 2
 continues to mean quarantine retained.
 
 Keep the original CLI stdout in the private task, including its terminating LF.
+The receipt is canonical ASCII JSON plus one LF, written as binary bytes,
+independent of `PYTHONIOENCODING`. Capture a dedicated stdout pipe/file
+without text decoding or re-encoding. The CLI flushes any prior buffering
+before one unbuffered write; it checks the byte count and never retries.
+If delivery fails, stderr reports the proven guest-send phase, not a positive
+result. Never repair a partial receipt by appending a newline.
 The supported offline interpretation is exactly the function used by the CLI:
 
     from workbench.component_journal import interpret

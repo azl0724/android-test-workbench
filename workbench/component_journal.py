@@ -154,14 +154,27 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
             if known_failure is None:known_failure=dict(status='unconfirmed',reason=why,send_phase=phase)
     receipt=opening or dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),
                             failure=known_failure or dict(status='unconfirmed',reason='component_audit_unverified',send_phase=phase))
+    wire=_line(receipt)
     try:
+        size=os.fstat(fd).st_size
         raw=os.pread(fd,16385,0)
-        outcome=interpret(raw,_line(receipt))
-        if outcome['status']=='observed':guard()
+        if size>16384 or len(raw)!=size or os.fstat(fd).st_size!=size:
+            raise ValueError('component_audit_unverified')
+        outcome=interpret(raw,wire)
+        if outcome['status']=='observed':
+            guard()
+            return ComponentDecision(outcome,wire)
+        # A malformed/unreadable journal is never positive. Do not replace
+        # independent live evidence of zero sends or a completed frame with
+        # the offline reader's fallback for an unrecognizable intent.
+        if outcome['reason']=='component_audit_unverified':
+            outcome=known_failure or dict(status='unconfirmed',send_phase=phase,reason=outcome['reason'])
     except (OSError,ValueError,KeyboardInterrupt) as exc:
-        outcome=dict(status='unconfirmed',send_phase=phase,reason=(
+        outcome=known_failure or dict(status='unconfirmed',send_phase=phase,reason=(
             'component_audit_detached' if str(exc)=='component_audit_detached' else
             'component_cancelled' if isinstance(exc,KeyboardInterrupt) else 'component_audit_unverified'))
-    if outcome['status']!='observed':
-        receipt=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),failure=outcome)
-    return ComponentDecision(outcome,_line(receipt))
+    receipt=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),failure=outcome)
+    wire=_line(receipt)
+    # A negative receipt binds to our original durable intent even when
+    # re-reading the file failed. Use the same interpreter on the final bytes.
+    return ComponentDecision(interpret(intent,wire),wire)

@@ -173,15 +173,15 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                             patch('workbench.component_journal.os.write',terminal_write), \
                             patch.object(ExitStack,'callback',registered), \
                             patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr, \
-                            redirect_stdout(io.StringIO()) as stdout:
+                            tempfile.TemporaryFile('w+b') as binary,redirect_stdout(binary):
                         code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
+                        binary.seek(0);receipt=binary.read()
                     self.assertEqual(code,2)
                     self.assertIs(signal.getsignal(signal.SIGINT),original_sigint)
                     self.assertEqual(bool(interrupts),fault.startswith('sigint_'))
                     self.assertEqual(st.read_bytes(),before)
                     audit,=dev.directory.glob('*.reconcile.*')
                     self.assertFalse(audit.name.endswith('.tmp'))
-                    receipt=stdout.getvalue().encode('ascii')
                     if fault.startswith('swapped'):
                         self.assertTrue(os.path.samestat(audit.stat(),state['foreign']))
                         self.assertEqual(audit.read_bytes(),b'second fixture')
