@@ -54,7 +54,12 @@ the earlier multi-helper baseline is not the authorized operation.
 The internal `owned_session(..., guest_transport=broker)` branch acquires a
 real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
 must return the authorized serial, current lease key, positive numeric ADB
-transport ID and a deadline-aware factory for fresh connected sockets to the
+transport ID, a deadline-aware factory and the service owner's single-use
+lifetime object (one ServiceGeneration for all sockets of that generation).
+The owner revokes it before replacing its service. Each nonblocking send and
+revocation use the same lock. A kqueue sample alone has no such authority:
+without a participating owner the macOS reader stops before opening a socket.
+The factory must produce fresh connections to the
 **same authenticated, already running server instance**. A server restart must
 invalidate that factory. Serial/transport IDs alone do not authenticate a peer.
 There is no profile/CLI option for supplying a socket, command or broker.

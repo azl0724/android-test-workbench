@@ -67,7 +67,12 @@ def consume(lease, challenge, signature, *, issuer_public_pem):
                          stderr=subprocess.DEVNULL,timeout=fresh(),env={'LC_ALL':'C'})
         if p.returncode:
             raise ValueError('guest_grant_signature')
-    fresh()
-    with lease.verification_claim('rev1:'+challenge.nonce,hashlib.sha256(message).hexdigest(),
-                                  challenge.expires_ns/1e9,time.monotonic):
+    lock=lease._verification_lock
+    if not lock.acquire(timeout=fresh()):
+        raise ValueError('guest_grant_expired')
+    try:
         fresh()
+        with lease.verification_claim('rev1:'+challenge.nonce,hashlib.sha256(message).hexdigest(),
+                                      challenge.expires_ns/1e9,time.monotonic):
+            fresh()
+    finally:lock.release()

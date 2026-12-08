@@ -9,6 +9,7 @@ import re
 import struct
 import time
 import threading
+from contextlib import contextmanager, nullcontext
 from typing import NamedTuple
 
 from .helper_admission import PACKAGES
@@ -63,7 +64,28 @@ def bounded_claim(broker, lease, deadline):
     return result[0]
 
 
-def wire_guard(lease,key,extra=None):
+class ServiceGeneration:
+    """One broker-owned service lifetime. Never reactivate after revoke."""
+    def __init__(self):
+        self._lock=threading.Lock()
+        self._revoked=False
+
+    def revoke(self):
+        with self._lock:
+            self._revoked=True
+
+    @contextmanager
+    def sending(self,deadline):
+        if not self._lock.acquire(timeout=_remaining(deadline)):
+            raise GuestBaselineError('guest_read_deadline')
+        try:
+            if self._revoked:
+                raise GuestBaselineError('guest_service_changed')
+            yield
+        finally:self._lock.release()
+
+
+def wire_guard(lease,key,extra=None,*,generation=None):
     def send(sock,frame,deadline):
         sock.setblocking(False)
         lock=lease._verification_lock  # same serialization as release/finish
@@ -73,9 +95,10 @@ def wire_guard(lease,key,extra=None):
             if extra:extra()
             if not key or not lease.acquired or lease.finished or key!=lease.verification_key:
                 raise GuestBaselineError('guest_lease_changed')
-            _remaining(deadline)
-            if sock.send(frame)!=len(frame):
-                raise GuestBaselineError('guest_short_write')
+            with generation.sending(deadline) if generation is not None else nullcontext():
+                _remaining(deadline)
+                if sock.send(frame)!=len(frame):
+                    raise GuestBaselineError('guest_short_write')
         finally:lock.release()
     return send
 
@@ -112,13 +135,15 @@ def _query(open_socket, serial, transport, command, deadline, guard):
 
 class LockedGuestBaseline:
     """Read only snapshots, never an admission/idle/terminal receipt."""
-    def __init__(self, lease, serial, transport_id, open_socket, live=None):
+    def __init__(self, lease, serial, transport_id, open_socket, live=None,*,generation):
         if (type(transport_id) is not int or transport_id <= 0 or not callable(open_socket)
                 or lease.key != hashlib.sha256(serial.encode()).hexdigest()):
             raise GuestBaselineError('guest_transport_binding')
         self.lease, self.key = lease, lease.verification_key
         self.serial=serial
-        self.guard=wire_guard(lease,self.key,live)
+        if type(generation) is not ServiceGeneration:
+            raise GuestBaselineError('guest_generation_required')
+        self.guard=wire_guard(lease,self.key,live,generation=generation)
         self.transport, self.open_socket = transport_id, open_socket
         self.used = False
         self._active()

@@ -105,10 +105,12 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
         if guest_transport is not None:
             # Internal resource coordinator only, never a profile capability.
             # Claim must supply the transport of this serial under this lock.
-            serial, claim_key, transport_id, open_socket = bounded_claim(guest_transport,lease,baseline_deadline)
+            claim=bounded_claim(guest_transport,lease,baseline_deadline)
+            require(isinstance(claim,tuple) and len(claim)==5,'guest_generation_required')
+            serial, claim_key, transport_id, open_socket, generation = claim
             require(serial == profile['serial'] and claim_key == lease.verification_key,
                     'guest_transport_binding')
-            baseline = LockedGuestBaseline(lease, serial, transport_id, open_socket)
+            baseline = LockedGuestBaseline(lease, serial, transport_id, open_socket,generation=generation)
             facts = baseline.read(baseline_deadline)
             journal.append('guest_baseline', evidence_kind='observation_only', packages=facts)
             require('present_owner_unknown' not in facts.values(), 'guest_preexisting_owner_unknown')

@@ -49,3 +49,13 @@ class ReceiptTests(unittest.TestCase):
                 consume(lease,c,sig,issuer_public_pem=self.pub)
         with self.assertRaisesRegex(ValueError,'signature'):
             consume(self.lease,self.c,b'invented',issuer_public_pem=self.pub)
+
+    def test_contended_consumption_expires_while_lock_still_held(self):
+        c=replace(self.c,expires_ns=time.monotonic_ns()+500_000_000)
+        sig=self.sign(c)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            with self.lease._verification_lock:
+                future=pool.submit(consume,self.lease,c,sig,issuer_public_pem=self.pub)
+                with self.assertRaisesRegex(ValueError,'guest_grant_expired'):
+                    future.result(timeout=1.5)
+                self.assertEqual(list(self.lease.directory.glob('*.verification.*')),[])

@@ -10,7 +10,7 @@ from unittest.mock import Mock,patch
 
 from workbench.device_lease import DeviceLease
 from workbench.guest_baseline import (GuestBaselineError, _service, bounded_claim,
-                                      wire_guard, LockedGuestBaseline)
+                                      wire_guard, LockedGuestBaseline, ServiceGeneration)
 from workbench.helper_admission import PACKAGES
 
 
@@ -55,6 +55,27 @@ class WireTests(unittest.TestCase):
                         _service(proxy,command,deadline,wire_guard(lease,key))
                     client.shutdown(socket.SHUT_WR)
                     self.assertEqual(peer.recv(100),b'')
+
+    def test_open_socket_service_generation_controls_real_frame(self):
+        for revoked in (False,True):
+            generation=ServiceGeneration()
+            guard=wire_guard(self.lease,self.lease.verification_key,generation=generation)
+            with self.pair() as (client,peer):
+                if revoked:
+                    generation.revoke()
+                    with self.assertRaisesRegex(GuestBaselineError,'guest_service_changed'):
+                        guard(client,b'frame',time.monotonic()+1)
+                else:guard(client,b'frame',time.monotonic()+1)
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(peer.recv(100),b'' if revoked else b'frame')
+
+    def test_passive_mac_peer_observer_alone_never_sends(self):
+        from workbench.mac_guest_preflight import read_preflight
+        with patch('workbench.mac_guest_preflight.sys.platform','darwin'),patch(
+                'workbench.mac_guest_preflight._open_peer') as opened:
+            with self.assertRaisesRegex(GuestBaselineError,'service_owner_generation_unavailable'):
+                read_preflight({}, {})
+            opened.assert_not_called()
 
     @staticmethod
     @contextmanager
@@ -103,7 +124,7 @@ class WireTests(unittest.TestCase):
             t=threading.Thread(target=serve,daemon=True);workers.append(t);t.start()
             return client
         with self.assertRaisesRegex(GuestBaselineError,'transport_binding'):
-            LockedGuestBaseline(self.lease,'fixture',17,connect).read(time.monotonic()+2)
+            LockedGuestBaseline(self.lease,'fixture',17,connect,generation=ServiceGeneration()).read(time.monotonic()+2)
         for t in workers:t.join(2)
         self.assertEqual(errs,[])
         self.assertEqual([len(v) for v in traces],[2,2,1])

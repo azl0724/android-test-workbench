@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 from .device_lease import DeviceLease
 from .driver_runtime import tree_digest, _tree_digest
-from .guest_baseline import GuestBaselineError, LockedGuestBaseline, _remaining, _recv, _service, wire_guard
+from .guest_baseline import GuestBaselineError, LockedGuestBaseline, ServiceGeneration, _remaining, _recv, _service, wire_guard
 
 
 def check(condition, reason):
@@ -135,8 +135,17 @@ def _open_peer(lease,key,deadline,live):
         raise
 
 
+def _service_owner_generation():
+    # EVFILT_PROC is retrospective. Even a fresh sample cannot serialize
+    # another process's exec/exit with a send on an already-open socket.
+    # No production service owner currently supplies a cooperative send gate.
+    raise GuestBaselineError('guest_service_owner_generation_unavailable')
+
+
 def read_preflight(profile, limits, *, qt_release=False):
     check(sys.platform=='darwin','guest_mac_peer_verifier_unavailable')
+    generation=_service_owner_generation()
+    check(type(generation) is ServiceGeneration,'guest_generation_required')
     serial=profile['serial']
     check(serial.isascii() and serial.isprintable() and not any(c.isspace() for c in serial),
           'guest_serial_binding')
@@ -164,6 +173,7 @@ def read_preflight(profile, limits, *, qt_release=False):
                       'guest_lease_changed')
                 image_stable()
                 revoked=bool(watch.control(None,1,0))
+                if revoked:generation.revoke()
                 check(not revoked,'guest_service_changed')
             def connect(_timeout):
                 nonlocal owner
@@ -181,7 +191,7 @@ def read_preflight(profile, limits, *, qt_release=False):
                 except BaseException:
                     sock.close()
                     raise
-            guard=wire_guard(lease,key,live)
+            guard=wire_guard(lease,key,live,generation=generation)
             with connect(None) as sock:
                 _service(sock,'host:tport:serial:'+serial,deadline,guard)
                 transport=struct.unpack('=Q',_recv(sock,8,deadline))[0]
@@ -192,7 +202,7 @@ def read_preflight(profile, limits, *, qt_release=False):
                 check(all(c in b'0123456789abcdefABCDEF' for c in header) and
                       int(header,16)==len(serial),'guest_transport_binding')
                 check(_recv(sock,len(serial),deadline)==serial.encode('ascii'),'guest_transport_binding')
-            facts=LockedGuestBaseline(lease,serial,transport,connect,live).read(deadline)
+            facts=LockedGuestBaseline(lease,serial,transport,connect,live,generation=generation).read(deadline)
             live()
             _remaining(deadline)
             # This phase dispatched only reads; never call session finish with
