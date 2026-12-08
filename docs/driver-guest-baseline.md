@@ -16,7 +16,16 @@ operation log. Its modification time can corroborate an operator transcript,
 but cannot authenticate the last writer or establish no session/helper
 side effects. No transition to clean is implemented from this evidence.
 Do not replace the state, change the selector, or treat an absent process
-as a recovery decision.
+as a recovery decision. An unknown historical writer is not a permanent veto:
+the alternative is a verified current handoff. The audit now records the
+kernel exclusion check separately from current facts it did not establish.
+It never polls shared services. A cooperative flock does not cover clients
+outside Workbench. An Appium session list pertains only to the responding
+server; an ADB forward listing does not identify its owner or whether another
+client can replace it. The current helper reader returns presence (owner
+unknown), not a restorable baseline. Until the original operator has trusted,
+generation-bound observations covering the authorized resource, relevant
+session/forwards and helper ownership under the same lock, retain quarantine.
 
 **Current CLI status:** both configuration formats stop before the local
 lease and connection with `guest_original_resource_authority_unavailable`.

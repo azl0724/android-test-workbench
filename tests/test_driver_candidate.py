@@ -15,6 +15,16 @@ spec.loader.exec_module(builder)
 
 
 class CandidateTests(unittest.TestCase):
+    def test_route_a_pinned_typescript_has_no_blanket_cleanup(self):
+        name='lib/uiautomator2-server/core.ts'
+        raw=(ROOT/'references/appium-uiautomator2-driver'/name).read_bytes()
+        self.assertEqual(builder.digest(raw),builder.CORE_INPUTS[name])
+        core=builder.guarded_core(name,raw.decode())
+        for forbidden in ('this.adb.forceStop(', 'this.adb.killProcessesByName(', 'axios.delete('):
+            self.assertNotIn(forbidden,core)
+        self.assertIn("route_a_guest_start_claim_unavailable",core)
+        self.assertIn("route_a_terminal_owner_unverified",core)
+
     def test_unrecognized_source_never_creates_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, output = Path(tmp) / "source", Path(tmp) / "candidate"

@@ -50,11 +50,23 @@ def inspect_quarantine(lease):
                 or os.pread(fd,4097,0)!=raw):
                 raise LeaseBlocked('lease_recovery_generation_changed')
         stable()
+        # Check exclusion on a second independent open description of the same
+        # inode; do not mistake an empty process listing for an acquired lock.
+        probe=opened(lname,os.O_RDWR,dir_fd=directory)
+        if not os.path.samestat(os.fstat(lock),os.fstat(probe)):
+            raise LeaseBlocked('lease_recovery_generation_changed')
+        try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:pass
+        else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
         record={'schema':'workbench-quarantine-observation/1','resource_key':lease.key,
                 'lock_inode':os.fstat(lock).st_ino,'state_stamp':stamp(before),
                 'original_b64':base64.b64encode(raw).decode('ascii'),
                 'original_sha256':hashlib.sha256(raw).hexdigest(),
-                'decision':'quarantine_retained','reason':'historical_execution_binding_unverified'}
+                'historical_writer':'unknown',
+                'current':{'workbench_flock':'exclusion_confirmed','rev1_dispatch_binding':'unverified',
+                           'appium_sessions':'unobserved','transport_forwards':'unobserved',
+                           'helper_owners':'unobserved','baseline_restorable':'unverified'},
+                'decision':'quarantine_retained','reason':'current_handoff_baseline_unverified'}
         audit=lease.key+'.reconcile.'+secrets.token_hex(12)
         tmp=audit+'.tmp'
         out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)

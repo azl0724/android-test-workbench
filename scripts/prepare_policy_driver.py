@@ -56,7 +56,45 @@ def transform(name, text):
         "\n    this.terminateApp = boundTerminateApp(policyCaps['appium:appPackage']);")
 
 
-def build(source, destination):
+CORE_INPUTS = {
+    "lib/uiautomator2-server/core.ts": "df482f9b70af098372a883a10aa68d78c8c62ae244b516f26fcb3bfb86b4d6ce",
+    "build/lib/uiautomator2-server/core.js": "9beb2228a89d02d78c5f92622a47a30b45d95c26ad7967550396281f4a21ba47",
+}
+
+
+def guarded_core(name,text):
+    # Only on the exact separately hashed core. Replace whole methods, not a
+    # swallowed exception inside a try/catch that might continue a retry.
+    ts=name.endswith(".ts")
+    indent="  " if ts else "    "
+    def body(start,end,lines):
+        nonlocal text
+        left="\n"+indent+start
+        right="\n"+indent+end
+        if text.count(left)!=1:
+            raise ValueError("core method mismatch")
+        i=text.index(left)+len(left)
+        j=text.index(right,i)
+        text=text[:i]+"\n"+"\n".join(indent*2+s for s in lines)+"\n"+indent+"}\n"+text[j:]
+    body("async deleteSession()"+(": Promise<void>" if ts else "")+" {",
+         ("private " if ts else "")+"async prepareServerPackage",[
+        "// No authenticated peer-session DELETE or guest instance handle here.",
+        "// Leave the peer, instrumentation and helpers untouched, including on partial create.",
+        "throw new Error('route_a_terminal_owner_unverified');"])
+    body(("private " if ts else "")+"async cleanupAutomationLeftovers("+
+         ("strictCleanup: boolean = false): Promise<void> {" if ts else "strictCleanup = false) {"),
+         "/**",[
+        "if (strictCleanup) throw new Error('route_a_retry_not_owned');",
+        "for (const pkg of [SERVER_PACKAGE_ID, SERVER_TEST_PACKAGE_ID]) {",
+        "  const present = await this.adb.processExists(pkg);",
+        "  if (present !== false) throw new Error('route_a_helper_not_idle');",
+        "}",
+        "// Two negative lookups are snapshots, not a claim on the next guest start.",
+        "throw new Error('route_a_guest_start_claim_unavailable');"])
+    return text
+
+
+def build(source, destination, *, route_a=False):
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if destination.exists() or destination.is_relative_to(source):
         raise ValueError("use a new destination outside the input package")
@@ -64,11 +102,12 @@ def build(source, destination):
     if (package.get("name"), package.get("version")) != ("appium-uiautomator2-driver", "8.7.3"):
         raise ValueError("unexpected package identity")
     transformed = {}
-    for name, expected in INPUTS.items():
+    inputs=INPUTS | (CORE_INPUTS if route_a else {})
+    for name, expected in inputs.items():
         data = (source / name).read_bytes()
         if digest(data) != expected:
             raise ValueError("upstream input hash mismatch: " + name)
-        transformed[name] = transform(name, data.decode()).encode()
+        transformed[name] = (guarded_core if name in CORE_INPUTS else transform)(name,data.decode()).encode()
     # Do not patch, replace or duplicate the previously installed dependency tree.
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns("node_modules"))
     (destination / "node_modules").symlink_to(source / "node_modules", target_is_directory=True)
@@ -83,8 +122,9 @@ def build(source, destination):
     manifest = dict(schema="uia2-policy-candidate/1", upstream_version="8.7.3",
                     profile="preservePlatformPolicy", device_validation="not_run",
                     admission="not_granted", guard_sha256=digest(guard),
-                    edits={name:dict(before=INPUTS[name], after=digest(data))
+                    edits={name:dict(before=inputs[name], after=digest(data))
                                                       for name, data in transformed.items()})
+    if route_a:manifest["variant"]="route-a-no-unowned-cleanup"
     (destination / "workbench-policy-build.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 
@@ -93,5 +133,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--route-a-candidate",action="store_true",help="Build the separate non-admitted lifecycle review variant")
     args = parser.parse_args()
-    print(json.dumps(build(args.source, args.output), indent=2))
+    print(json.dumps(build(args.source, args.output,route_a=args.route_a_candidate), indent=2))

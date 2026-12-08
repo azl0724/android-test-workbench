@@ -1,5 +1,24 @@
 # Driver cleanup: outer acknowledgement versus a releasable lease
 
+**Separate Route A experiment (not admitted).** Build with
+`python scripts/prepare_policy_driver.py --route-a-candidate --source UPSTREAM --output NEW_DIRECTORY`
+from the pinned UiAutomator2 8.7.3 package. In the isolated runtime's
+normal Node dependency layout, run
+`node scripts/check_route_a_cleanup.mjs NEW_DIRECTORY`. The isolated variant
+replaces the shallow/strict leftover cleanup and guest deletion methods in
+both TS and shipped JS. It neither stops packages by name, kills by process
+name, nor deletes sessions it discovers on a forwarded port. Helper presence
+or an indeterminate probe stops startup; even two negative probes do not
+grant the next launch. Unknown DELETE throws rather than returning a false
+terminal confirmation. This change is deliberately not a deployment pin.
+
+The ordinary ScopedLegacyDevice path still enters owned_session only under its
+existing checks. There is no trusted lock-to-guest start capability or
+independent peer DELETE/exit observation to hand this variant there. Keep the
+Route A CLI guard. No APK input, install, clear, permission grant, or device
+command was used to exercise the generated core; the host test invokes its
+methods with synthetic process observations.
+
 This is host protocol evidence, not a device admission. The byte-pinned
 policy candidate is unchanged (`candidate_sha256` from
 `workbench/driver_runtime_pin.json`). No new observer, installation, or

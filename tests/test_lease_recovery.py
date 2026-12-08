@@ -33,11 +33,14 @@ class RecoveryTests(unittest.TestCase):
         r=subprocess.run([sys.executable,'-m','workbench','inspect-quarantine','--guest-read-config',str(config)],
                          capture_output=True,text=True,env=dict(os.environ,HOME=str(self.root)))
         self.assertEqual(r.returncode,2)
-        self.assertIn('historical_execution_binding_unverified',r.stderr)
+        self.assertIn('current_handoff_baseline_unverified',r.stderr)
         self.assertNotIn('fixture-A',r.stderr+r.stdout)
         record=json.loads(next(self.locks.glob('*.reconcile.*')).read_text())
         self.assertEqual(base64.b64decode(record['original_b64']),before)
         self.assertEqual(record['decision'],'quarantine_retained')
+        self.assertEqual(record['historical_writer'],'unknown')
+        self.assertEqual(record['current']['workbench_flock'],'exclusion_confirmed')
+        self.assertEqual(record['current']['transport_forwards'],'unobserved')
         self.assertEqual((state.read_bytes(),state.stat().st_ino),(before,inode))
         with self.assertRaisesRegex(LeaseBlocked,'device_quarantined'):
             with self.lease:self.fail()
