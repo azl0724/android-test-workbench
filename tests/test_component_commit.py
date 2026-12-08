@@ -1,16 +1,23 @@
 import hashlib
+import io
 import json
+import os
+import signal
+import stat
 import socket
 import struct
 import subprocess
 import tempfile
 import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock,patch
 
 from workbench import component_commit as cc
+from workbench import transport_selection as ts
+from workbench.cli import main
+from workbench.reader_config import SCOPE
 from workbench.device_lease import DeviceLease,LeaseBlocked
 from workbench.lease_recovery import inspect_quarantine
 
@@ -31,18 +38,38 @@ class CommitTests(unittest.TestCase):
             sent.append(raw)
             n=client.send(raw[:5] if fault=='short' else raw)
             self.assertEqual(peer.recv(len(raw)),raw[:n])
-            peer.sendall(reply() if wire is None else wire)
+            response=reply() if wire is None else wire
+            if fault.startswith('source_'):
+                with tempfile.TemporaryDirectory() as directory:
+                    count=Path(directory)/'count'
+                    fixture="""am(){ echo 0; }; cmd(){
+echo q >> "$COUNT"
+case "$MODE" in source_truncated) printf %s "$C";; source_extra_lf) printf '%s\\n\\n' "$C";;
+source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
+}; """
+                    proc=subprocess.run(['/bin/bash','-c',fixture+cc._COMMAND],capture_output=True,
+                        env=dict(PATH='/usr/bin:/bin',COUNT=str(count),C=GOOD.decode().rstrip(),MODE=fault))
+                    self.assertEqual(count.read_text(),'q\n')
+                    self.assertEqual(proc.stderr,b'')
+                    if fault!='source_ok':self.assertEqual(proc.stdout,b'')
+                    response=reply(proc.stdout,proc.returncode)
+            peer.sendall(response)
             peer.shutdown(socket.SHUT_WR)
             return n
         sock.send.side_effect=send
         def guard():
             if fault=='before_timeout':raise subprocess.TimeoutExpired('fixture',1)
+            if fault=='pre_listener_timeout':
+                with patch.object(ts,'_listener',return_value=('timeout',None)):ts._listener_sample(1)
             if state['invalid']:raise ValueError('component_binding')
             if lease:
                 with self.assertRaisesRegex(LeaseBlocked,'device_busy'):
                     inspect_quarantine(dev)
         def owner():
             if fault=='after_timeout':raise subprocess.TimeoutExpired('fixture',1)
+            if fault=='post_listener_timeout':
+                with patch.object(ts,'_listener',return_value=('timeout',None)):ts._listener_sample(1)
+            if fault=='peer_changed':raise ValueError('guest_selection_peer_changed')
             guard()
         @contextmanager
         def selected(*args):
@@ -68,16 +95,28 @@ class CommitTests(unittest.TestCase):
         with patch.object(cc,'retained_selection',selected), \
                 patch('workbench._mac_attended',Mock(console_session=console,perform_component=perform),create=True):
             if lease:
-                with tempfile.TemporaryDirectory() as d:
-                    dev=DeviceLease('fixture',Path(d)/'leases')
+                with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HOME=d):
+                    dev=DeviceLease('fixture')
                     with dev:pass
                     st=next(dev.directory.glob('*.state'));before=st.read_bytes()
+                    cfg=Path(d)/'config'
+                    cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=d)));cfg.chmod(0o600)
+                    fsync=os.fsync;interrupts=[]
+                    def sync(fd):
+                        fsync(fd)
+                        if fault=='sigint_before_link' and not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
+                            interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
                     with patch('workbench.lease_recovery.identity_snapshot',side_effect=AssertionError), \
-                            patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=AssertionError):
-                        reason=inspect_quarantine(dev,component_serial='fixture')
-                    self.assertEqual(reason,'launcher_component_observed')
+                            patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=AssertionError), \
+                            patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr:
+                        code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
+                    self.assertEqual(code,2)
+                    self.assertEqual(bool(interrupts),fault=='sigint_before_link')
                     self.assertEqual(st.read_bytes(),before)
-                    r=json.loads(next(dev.directory.glob('*.reconcile.*')).read_text())['current']['launcher_component_query']
+                    audit,=dev.directory.glob('*.reconcile.*')
+                    self.assertFalse(audit.name.endswith('.tmp'))
+                    r=json.loads(audit.read_text())['current']['launcher_component_query']
+                    self.assertIn(r.get('reason','launcher_component_observed'),stderr.getvalue())
             else:
                 r=cc.observe_and_publish('fixture',hashlib.sha256(b'fixture').hexdigest(),lambda:None,save)
                 self.assertEqual(reports,[r])
@@ -113,6 +152,26 @@ class CommitTests(unittest.TestCase):
                 r,sent=self.run_case(wire=data)
                 self.assertEqual((r['send_phase'],len(sent)),('committed_unconfirmed',1))
                 self.assertNotIn('fields',r)
+
+    def test_cli_original_source_boundaries_and_query_count(self):
+        for fault in ('source_ok','source_truncated','source_stderr','source_extra_lf'):
+            with self.subTest(fault=fault):
+                r,sent=self.run_case(fault=fault,lease=True)
+                self.assertEqual(sent,[cc._FRAME])
+                self.assertEqual('fields' in r,fault=='source_ok')
+                self.assertEqual(r['send_phase'],'confirmed' if fault=='source_ok' else 'committed_unconfirmed')
+
+    def test_cli_sigint_after_temp_sync_discards_success(self):
+        r,sent=self.run_case(fault='sigint_before_link',lease=True)
+        self.assertEqual(sent,[cc._FRAME])
+        self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason='component_cancelled'))
+
+    def test_listener_deadline_or_peer_change(self):
+        for fault,phase,reason,n in [('pre_listener_timeout','not_sent','component_deadline',0),
+                                     ('post_listener_timeout','committed_unconfirmed','component_deadline',1),
+                                     ('peer_changed','committed_unconfirmed','guest_selection_peer_changed',1)]:
+            r,sent=self.run_case(fault=fault,lease=True)
+            self.assertEqual((r['send_phase'],r['reason'],len(sent)),(phase,reason,n))
 
     def test_source_scope_and_wrong_user(self):
         fixture="""am(){ echo "$U"; }; cmd(){ [ "$*" = "package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.pengyou.cloneapp" ] || exit 66; echo "$C"; }; """

@@ -94,11 +94,22 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
             if component is not None:record['current']['launcher_component_query']=component
             out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
             try:
-                with os.fdopen(os.dup(out),'wb') as f:
-                    f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
-                stable()
-                last_check()
-                os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
+                try:
+                    with os.fdopen(os.dup(out),'wb') as f:
+                        f.write((json.dumps(record)+'\n').encode());f.flush();os.fsync(f.fileno())
+                    stable()
+                    last_check()
+                    os.link(tmp,audit,src_dir_fd=directory,dst_dir_fd=directory,follow_symlinks=False)
+                except KeyboardInterrupt as exc:
+                    if component is None or component.get('status')!='observed':raise
+                    # SIGINT can also arrive on either side of link(2).
+                    # Only re-stage if the publication definitely did not occur.
+                    try:published=os.stat(audit,dir_fd=directory,follow_symlinks=False)
+                    except FileNotFoundError:
+                        from .component_commit import _InvalidPublication
+                        raise _InvalidPublication from exc
+                    if not os.path.samestat(published,os.fstat(out)):
+                        raise LeaseBlocked('lease_recovery_generation_changed') from exc
                 os.fsync(directory)
             finally:os.unlink(tmp,dir_fd=directory)
         if component_serial is not None:

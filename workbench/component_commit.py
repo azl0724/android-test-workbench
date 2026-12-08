@@ -15,9 +15,19 @@ from .transport_selection import retained_selection
 
 
 _COMMAND = """exec 2>/dev/null
+set -o pipefail || exit 52
 current(){ u=$(am get-current-user) && [ "$u" = 0 ]; }
+query(){
+    { n=$(cmd package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.pengyou.cloneapp 2>&1 >&3 3>&- | wc -c) || return 1
+      [ "$n" -eq 0 ]
+    } 3>&1
+}
 current || exit 51
-c=$(cmd package query-activities --components --user 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.pengyou.cloneapp) || exit 52
+raw=$(query | base64) || exit 52
+[ "${#raw}" -le 1024 ] || exit 53
+c=$(printf '%s' "$raw" | base64 -d) || exit 53
+canonical=$(printf '%s\\n' "$c" | base64) || exit 53
+[ "$raw" = "$canonical" ] || exit 53
 case "$c" in com.pengyou.cloneapp/*) ;; *) exit 53;; esac
 case "${c#*/}" in ''|*[!a-zA-Z0-9_.$]*) exit 53;; esac
 current || exit 51

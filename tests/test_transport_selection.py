@@ -2,7 +2,7 @@ import socket
 import struct
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch,Mock
 from contextlib import contextmanager
 import os
 import select
@@ -13,6 +13,31 @@ from workbench.guest_baseline import GuestBaselineError
 
 
 class HostSelection(unittest.TestCase):
+    def test_retained_listener_expiry_not_conflated_with_generation_change(self):
+        from workbench import transport_selection as t
+        listener=('loopback_visible',(123,os.getuid(),'7'))
+        @contextmanager
+        def image():
+            with open(__file__,'rb') as fd:yield fd,lambda:None
+        for initial,post,error in [
+                (('timeout',None),None,'guest_read_deadline'),
+                (listener,('timeout',None),'guest_read_deadline'),
+                (listener,('loopback_visible',(456,os.getuid(),'9')),'guest_selection_peer_changed')]:
+            with ExitStack() as s:
+                s.enter_context(patch.object(t,'official_qt_adb',image))
+                s.enter_context(patch.object(t,'_listener',side_effect=[initial,post]))
+                for key in ('KQ_FILTER_PROC','KQ_EV_ADD','KQ_NOTE_EXEC','KQ_NOTE_EXIT'):
+                    s.enter_context(patch.object(t.select,key,1,create=True))
+                s.enter_context(patch.object(t.select,'kevent',Mock(),create=True))
+                s.enter_context(patch.object(t.select,'kqueue',Mock(),create=True))
+                peer,server=socket.socketpair();s.callback(server.close);s.callback(peer.close)
+                connect=s.enter_context(patch.object(t.socket,'create_connection',return_value=peer))
+                s.enter_context(patch.object(t,'_exchange',return_value={'reply':'OKAY','transport_id':1}))
+                with self.assertRaisesRegex(GuestBaselineError,error):
+                    with t.retained_selection('fixture',lambda:None,lambda _:None,time.monotonic()+5) as channel:
+                        channel[3]()
+                self.assertEqual(connect.call_count,int(post is not None))
+
     @unittest.skipUnless(hasattr(select,'kqueue'),'requires kqueue')
     def test_real_kqueue_closes_on_preconnect_error(self):
         from workbench import transport_selection as t

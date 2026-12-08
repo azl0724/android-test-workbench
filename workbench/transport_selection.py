@@ -55,6 +55,12 @@ def observe(serial, resource, lock_stable):
         return dict(trace,reply='unverified',error_type=type(exc).__name__,private_error=str(exc))
 
 
+def _listener_sample(deadline):
+    status,listener=_listener(deadline)
+    if status=='timeout':raise GuestBaselineError('guest_read_deadline')
+    return status,listener
+
+
 def _observe(serial, lock_stable, stage):
     deadline = time.monotonic() + 10
     with retained_selection(serial,lock_stable,stage,deadline) as (_,reply,_guard,_owner):
@@ -66,7 +72,7 @@ def retained_selection(serial,lock_stable,stage,deadline):
     with official_qt_adb() as (binary, image_stable):
         identity = os.fstat(binary.fileno())
         stage('checking_listener')
-        status, listener = _listener(deadline)
+        status, listener = _listener_sample(deadline)
         if status != 'loopback_visible':
             raise GuestBaselineError('guest_selection_listener_unverified')
         lock_stable()
@@ -79,7 +85,7 @@ def retained_selection(serial,lock_stable,stage,deadline):
                 def owner():
                     lock_stable()
                     image_stable()
-                    if (_listener(deadline)!=('loopback_visible',listener)
+                    if (_listener_sample(deadline)!=('loopback_visible',listener)
                             or events.control(None,1,0)):
                         raise GuestBaselineError('guest_selection_peer_changed')
                     _remaining(deadline)
