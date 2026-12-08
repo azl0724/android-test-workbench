@@ -1,5 +1,9 @@
 """Keep the production lookup/guard/click code; vary the W3C peer's timing."""
 import unittest
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 from test_explore import tree, PKG
 from workbench.android import AndroidDevice, _ELEMENT
@@ -47,6 +51,43 @@ class Peer(AndroidDevice):
 
 
 class GuardTest(unittest.TestCase):
+    def test_cli_reports_last_observation_on_blocked_home_lookup(self):
+        from workbench.cli import main, execute
+        from workbench.explore import _screen
+        from workbench.report import _literal
+
+        class DriftPeer(Peer):
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+
+            def _request(self, method, suffix, body=None):
+                if suffix == "/elements" and self.lookups == 1:
+                    self.here = self.timing
+                return super()._request(method, suffix, body)
+
+        for destination in ("Home", "Other"):
+            with self.subTest(destination=destination), tempfile.TemporaryDirectory() as tmp:
+                peer = DriftPeer(destination)
+                with patch("workbench.cli.execute", side_effect=lambda args:
+                           execute(args, lambda *a, **kw: peer)):
+                    rc = main(["run", "--package", PKG, "--output", tmp,
+                               "--page-evidence", "--max-actions", "2"])
+                folder, = Path(tmp).iterdir()
+                data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+                md = (folder / "coverage.md").read_text(encoding="utf-8")
+                self.assertEqual(rc, data["exit_code"])
+                blocked, = [r for r in data["exploration"]["coverage"]
+                            if "navigation_source_or_entry_changed" in r["reason"]]
+                key = _screen(tree("Page "+destination, ("Home", {})), PKG).key
+                self.assertEqual(blocked["last_observed_page"], key)
+                self.assertIn(_literal(blocked["reason"])+"\n  - 最近观测　"+_literal(key), md)
+                self.assertIn("没有“点击获确认后再次观察到首页”的页面记录", md)
+                self.assertNotIn("未记录再次观察到首页", md)
+                self.assertEqual(peer.clicks, ["Home"])
+                self.assertEqual([r["number"] for r in data["navigation_dispatches"]], [1, 2])
+                self.assertEqual([r["phase"] for r in data["page_evidence"]],
+                                 ["home", "different_page_observed"])
+
     def test_identical_wire_observations_do_not_prove_a_transition(self):
         class Twin(Peer):
             def _request(self, method, suffix, body=None):

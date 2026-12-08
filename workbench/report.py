@@ -135,7 +135,7 @@ def _coverage(folder, data):
                          f" · {_literal(item['target'])} · " +
                          " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
         if not any(x["phase"] in ("home_observed_again","return") for x in data["page_evidence"]):
-            lines.append("- 未记录再次观察到首页。")
+            lines.append("- 没有“点击获确认后再次观察到首页”的页面记录。")
         lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")
@@ -149,6 +149,8 @@ def _coverage(folder, data):
         lines += [f"- {_literal(STATUS.get(row['status'], row['status']))}　{_literal(row['label'])}",
                   f"  - 起点　{_literal(title)}；路径　{_path(row.get('path', []))}",
                   "  - 结果　" + _literal(row.get("reason", "未记录原因"))]
+        if row["status"] == "blocked" and "last_observed_page" in row:
+            lines.append("  - 最近观测　" + _literal(row["last_observed_page"] or "未知"))
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("  - " + _attempt_line(i, attempt))
     if not rows:
