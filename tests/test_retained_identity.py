@@ -16,9 +16,9 @@ from workbench.retained_identity import _FRAME, _parse, _Selected
 
 class RetainedTests(unittest.TestCase):
     resource=hashlib.sha256(b'fixture').hexdigest()
-    sample=b'name=.Main\npackageName=com.pengyou.cloneapp\nlabelRes=0x0 nonLocalizedLabel=Fixture icon=0x0\n--VERSION--\nversionCode=7 minSdk=23 targetSdk=30\nversionName=one\n--END--\n'
+    sample=b'name=.Main\npackageName=com.pengyou.cloneapp\nlabel=Fixture\n--VERSION--\nversionCode=7\nversionName=one\n--END--\n'
 
-    def test_production_dispatch_on_same_stream_only(self):
+    def test_synthetic_dispatch_on_same_stream_only(self):
         result=self.dispatch(self.sample)
         self.assertEqual(result['status'],'observed')
         self.assertEqual(result['fields']['launcher_label'],'Fixture')
@@ -30,7 +30,7 @@ class RetainedTests(unittest.TestCase):
             def selected(*args):
                 def owner():
                     if post_change:raise ValueError('identity_binding_changed')
-                yield sock,{'reply':'OKAY','transport_id':7},lambda:None,owner
+                yield _Selected(sock,ReadBinding(self.resource,args[2],'b'*64,7,0),lambda:None,args[4],owner)
             def answer():
                 peer.settimeout(2)
                 raw=b''
@@ -46,7 +46,7 @@ class RetainedTests(unittest.TestCase):
                 self.assertFalse(requests)
                 return op._consume()
             worker=threading.Thread(target=answer);worker.start()
-            with patch('workbench.retained_identity.retained_selection',selected), \
+            with patch('workbench.retained_identity.open_attended',selected), \
                     patch('workbench._mac_attended',Mock(perform=authorize,console_session=lambda:42),create=True):
                 result=identity_snapshot(self.resource,'a'*64,lambda:None,attended_serial='fixture')
             worker.join(3)
@@ -78,8 +78,8 @@ class RetainedTests(unittest.TestCase):
                 if fault!='absent':ch.read_fixed_identity.assert_not_called()
 
     def test_no_resource_label_guess(self):
-        row=b'labelRes=0x0 nonLocalizedLabel=Fixture icon=0x0\n'
-        for replacement in (b'',row.replace(b'Fixture',b'null'),row.replace(b'0x0 ',b'0x123 ')):
+        row=b'label=Fixture\n'
+        for replacement in (b'',):
             r=self.dispatch(self.sample.replace(row,replacement))
             self.assertEqual(r['status'],'partially_observed')
             self.assertEqual(r['reason'],'identity_partial_launcher_label_unavailable')
@@ -91,7 +91,7 @@ class RetainedTests(unittest.TestCase):
         for old,new in [(b'packageName=com.pengyou.cloneapp',b'packageName=wrong'),
                         (b'name=.Main',b'name=.Main\nname=.Other'),
                         (b'--END--\n',b''),(b'--VERSION--',b'unexpected\n--VERSION--'),
-                        (b'labelRes=0x0',b'labelRes=bad'),(b'versionCode=7',b'versionCode=7evil')]:
+                        (b'label=Fixture',b'label=null'),(b'versionCode=7',b'versionCode=7evil')]:
             self.assertNotIn('fields',self.dispatch(self.sample.replace(old,new)))
         for kw in (dict(code=51),dict(code=52),dict(extra=b'X'),dict(post_change=True)):
             self.assertNotIn('fields',self.dispatch(self.sample,**kw))
@@ -117,3 +117,49 @@ class RetainedTests(unittest.TestCase):
                 ch.read_fixed_identity(b,deadline,lambda:None)
             p.setblocking(False)
             with self.assertRaises(BlockingIOError):p.recv(1)
+
+    def test_revocation_during_final_check_no_bytes(self):
+        for revoked in ('service','recovery'):
+            live={'service':True,'recovery':True}
+            def guard():
+                if not all(live.values()):raise ValueError('identity_binding_changed')
+            b=ReadBinding(self.resource,'a'*64,'b'*64,7,0)
+            deadline=time.monotonic()+1
+            with self.pair() as (s,p):
+                ch=_Selected(s,b,guard,deadline,guard)
+                with self.assertRaisesRegex(ValueError,'binding_changed'):
+                    ch.read_fixed_identity(b,deadline,lambda:live.update({revoked:False}))
+                self.assertEqual(ch.send_phase,'not_sent')
+                p.setblocking(False)
+                with self.assertRaises(BlockingIOError):p.recv(1)
+
+    def test_stock_gate_and_old_reader_before_confirmation(self):
+        native=Mock()
+        with patch('workbench._mac_attended',native,create=True):
+            r=identity_snapshot(self.resource,'a'*64,lambda:None,attended_serial='fixture')
+            self.assertEqual((r['reason'],r['guest_sends']),('identity_atomic_dispatch_unavailable',0))
+            @contextmanager
+            def legacy(*args):yield Mock(read_fixed_identity=lambda expected,deadline:None)
+            with patch('workbench.retained_identity.open_attended',legacy):
+                r=identity_snapshot(self.resource,'a'*64,lambda:None,attended_serial='fixture')
+            self.assertEqual((r['reason'],r['confirmation_requests']),('identity_fixed_reader_unavailable',0))
+            native.perform.assert_not_called()
+
+    def test_timeout_phase_at_actual_write_boundary(self):
+        for fault,want in [('guard','not_sent'),('send','possibly_sent'),('reply','frame_sent')]:
+            b=ReadBinding(self.resource,'a'*64,'b'*64,7,0)
+            @contextmanager
+            def selected(*args):
+                with self.pair() as (s,p):
+                    sock=Mock(wraps=s)
+                    sock.fileno.side_effect=s.fileno
+                    if fault=='send':sock.send.side_effect=TimeoutError()
+                    sock.recv.side_effect=TimeoutError()
+                    def guard():
+                        if fault=='guard':raise TimeoutError()
+                    yield _Selected(sock,b,guard,args[4],guard)
+            native=Mock(perform=lambda op:op._consume(),console_session=lambda:1)
+            with patch('workbench.retained_identity.open_attended',selected), \
+                    patch('workbench._mac_attended',native,create=True):
+                r=identity_snapshot(self.resource,'a'*64,lambda:None,attended_serial='fixture')
+            self.assertEqual((r['reason'],r['send_phase']),('identity_deadline',want))

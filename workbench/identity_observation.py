@@ -58,13 +58,13 @@ def collect_identity(binding, *, current_binding, fixed_reader):
     if type(result) is not dict or set(result)!=fields or result['package']!=PACKAGE:
         raise ValueError('identity_target_or_fields')
     activity=result['activity']
-    if type(activity) is not str or len(activity)>512 or not re.fullmatch(
+    if type(activity) is not str or activity=='null' or len(activity)>512 or not re.fullmatch(
             r'(?:\.?[A-Za-z_$][A-Za-z0-9_$]*)(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*', activity):
         raise ValueError('identity_component')
     for field in ('launcher_label','version_name'):
         if missing and field=='launcher_label':continue
         value=result[field]
-        if type(value) is not str or not value.strip() or len(value)>256 or not value.isprintable():
+        if type(value) is not str or value.strip() in ('','null') or len(value)>256 or not value.isprintable():
             raise ValueError('identity_text_unconfirmed')
     if type(result['version_code']) is not int or not 0 <= result['version_code'] < 2**63:
         raise ValueError('identity_version_code')

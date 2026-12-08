@@ -25,6 +25,7 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
         stable()
         if time.monotonic()>=deadline:
             raise ValueError('identity_deadline')
+    channel=None
     try:
         check()
         if dispatcher is None:
@@ -40,6 +41,12 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
             if not callable(getattr(channel,'read_fixed_identity',None)):
                 return {'status':'not_dispatched','reason':'identity_fixed_reader_unavailable',
                         'confirmation_requests':0,'guest_sends':0}
+            if attended_serial is not None:
+                from .attended_identity import require_attended_reader
+                try:require_attended_reader(channel)
+                except ValueError:
+                    return {'status':'not_dispatched','reason':'identity_fixed_reader_unavailable',
+                            'confirmation_requests':0,'guest_sends':0}
             def current():
                 check()
                 return channel.binding()
@@ -69,4 +76,12 @@ def identity_snapshot(resource, generation, stable, *, attended_serial=None):
                'attended_console_unavailable','attended_console_changed','attended_policy_unavailable',
                'attended_already_consumed','attended_native_reader_unavailable','identity_fixed_reader_unavailable'}
         reason=str(exc)
+        if reason=='identity_atomic_dispatch_unavailable' and channel is None:
+            return {'status':'not_dispatched','reason':reason,'send_phase':'not_sent',
+                    'confirmation_requests':0,'guest_sends':0}
+        if isinstance(exc,TimeoutError) or reason in ('identity_deadline','guest_read_deadline'):
+            phase='not_sent' if channel is None else getattr(channel,'send_phase',None)
+            if type(phase) is not str or phase not in ('not_sent','possibly_sent','frame_sent'):
+                phase='possibly_sent'
+            return {'status':'unconfirmed','reason':'identity_deadline','send_phase':phase}
         return {'status':'unconfirmed','reason':reason if reason in known else 'identity_reader_unconfirmed'}

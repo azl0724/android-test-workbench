@@ -1,11 +1,18 @@
 """In-process candidate. No external authenticator process or receipt file."""
 import hashlib
+import inspect
 from dataclasses import dataclass,field
 import re
 import threading
 import time
 
 from .identity_observation import ReadBinding,collect_identity,validate_binding
+
+
+def require_attended_reader(channel):
+    reader=getattr(channel,'read_fixed_identity',None)
+    try:inspect.signature(reader).bind(None,0,None)
+    except (ValueError,TypeError):raise ValueError('identity_fixed_reader_unavailable') from None
 
 
 @dataclass(frozen=True,slots=True)
@@ -23,8 +30,7 @@ class _Prepared:
     def __post_init__(self):
         validate_binding(self.binding)
         if self.binding.user!=0:raise ValueError('identity_handoff_mismatch')
-        if not callable(getattr(self.channel,'read_fixed_identity',None)):
-            raise ValueError('identity_fixed_reader_unavailable')
+        require_attended_reader(self.channel)
         if (not isinstance(self.serial,str) or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',self.serial)
                 or type(self.binding) is not ReadBinding
                 or not all(type(k) is str and re.fullmatch('[a-f0-9]{64}',k)
@@ -36,8 +42,7 @@ class _Prepared:
 
     def check(self):
         if self.owner!=threading.get_ident():raise ValueError('identity_binding_changed')
-        if not callable(getattr(self.channel,'read_fixed_identity',None)):
-            raise ValueError('identity_fixed_reader_unavailable')
+        require_attended_reader(self.channel)
         self.stable()
         if time.monotonic()>=self.deadline:raise ValueError('identity_deadline')
         if validate_binding(self.channel.binding())!=self.binding:raise ValueError('identity_binding_changed')
@@ -64,8 +69,7 @@ class _Prepared:
 
 
 def attend(serial,binding,channel,stable,deadline):
-    if not callable(getattr(channel,'read_fixed_identity',None)):
-        raise ValueError('identity_fixed_reader_unavailable')
+    require_attended_reader(channel)
     try:
         from . import _mac_attended
     except ImportError:

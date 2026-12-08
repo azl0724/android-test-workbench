@@ -15,15 +15,20 @@ from workbench.retained_identity import _SCRIPT, _parse
 
 
 class PartialPipelineTests(unittest.TestCase):
-    def script(self,*,user='0',count='1',rc='0'):
+    def script(self,*,user='0',count='1',rc='0',last_user=None,last_version='one',label='',timeout=''):
         # All Android commands are shell functions; no ADB, Android or network.
         fixture="""
-am(){ echo "$U"; }
-cmd(){ printf '%s\\n' "$N activities found:" '  ActivityInfo:' '    name=.Main' '    packageName=com.pengyou.cloneapp'; return "$RC"; }
-dumpsys(){ printf '%s\\n' 'Packages:' '  Package [com.pengyou.cloneapp] (fixture):' '    versionCode=7 minSdk=21 targetSdk=30' '    versionName=one'; }
+am(){ if test -e "$D/u"; then echo "$LAST"; else touch "$D/u"; echo "$U"; fi; }
+cmd(){ printf '%s\\n' "$N activities found:" '  ActivityInfo:' '    name=.Main' '    packageName=com.pengyou.cloneapp' "$LABEL"; return "$RC"; }
+dumpsys(){ if test -e "$D/v"; then v="$VERSION"; pass=second; else touch "$D/v"; v=one; pass=first; fi
+ printf '%s\\n' 'Packages:' '  Package [com.pengyou.cloneapp] (fixture):' '    versionCode=7 minSdk=21 targetSdk=30' "    versionName=$v"
+ case "$TIMEOUT" in "$pass-out") echo '*** SERVICE package DUMP TIMEOUT ***';; "$pass-err") echo '*** SERVICE package DUMP TIMEOUT ***' >&2;; esac
+ return 0; }
 """
-        return subprocess.run(['/bin/bash','-c',fixture+_SCRIPT],capture_output=True,
-                              env=dict(PATH='/usr/bin:/bin',U=user,N=count,RC=rc))
+        with tempfile.TemporaryDirectory() as d:
+            return subprocess.run(['/bin/bash','-c',fixture+_SCRIPT],capture_output=True,
+                                  env=dict(PATH='/usr/bin:/bin',U=user,N=count,RC=rc,D=d,
+                                           LAST=last_user or user,VERSION=last_version,LABEL=label,TIMEOUT=timeout))
 
     def test_user_candidate_and_upstream_failure(self):
         result=self.script()
@@ -33,6 +38,31 @@ dumpsys(){ printf '%s\\n' 'Packages:' '  Package [com.pengyou.cloneapp] (fixture
             result=self.script(**kwargs)
             self.assertEqual(result.returncode,code)
             self.assertNotIn(b'--END--',result.stdout)
+
+    def test_final_user_or_version_change_returns_zero_output(self):
+        for args,expected in [(dict(last_user='1'),51),(dict(last_version='two'),53),
+                              (dict(last_version='null'),53)]:
+            r=self.script(**args)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(expected,b'',b''))
+
+    def test_projection_never_exports_resource_id_icon_or_sdk(self):
+        for res,label,want in [('0','Fixture','Fixture'),('0','null',None),('0x123','Fixture',None)]:
+            r=self.script(label=f'    labelRes={res} nonLocalizedLabel={label} icon=0xff banner=0x12 logo=0')
+            self.assertEqual(r.returncode,0)
+            got=_parse(r.stdout)
+            self.assertEqual(got['launcher_label'] if isinstance(got,dict) else None,want)
+            for denied in (b'icon=',b'labelRes=',b'0xff',b'Sdk=',b'banner=',b'logo='):
+                self.assertNotIn(denied,r.stdout)
+
+    def test_zero_exit_dump_timeout_is_not_a_snapshot(self):
+        for t in ('first-out','first-err','second-out','second-err'):
+            r=self.script(timeout=t)
+            self.assertEqual((r.returncode,r.stdout,r.stderr),(53,b'',b''))
+
+    def test_duplicate_or_unknown_label_trailer_is_not_missing_label(self):
+        for tail in ('banner=0 banner=0','newField=0','icon=0'):
+            r=self.script(label='labelRes=0 nonLocalizedLabel=Fixture icon=0 '+tail)
+            self.assertEqual((r.returncode,r.stdout),(52,b''))
 
     def test_private_audit_and_cli_share_reason(self):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,HOME=d):

@@ -30,6 +30,17 @@ components are not wired to a live device pending those inputs.
 
 ### macOS attended mode (review candidate, not device admission)
 
+**Local defensive revision:** the stock ADB attended dispatch path stops
+before transport selection and authentication. A retained stream binds the
+destination, but the host has no compare-and-send operation serialized with
+both service-generation and recovery-state revocation. The flow below
+describes the candidate protocol tested on synthetic peers, not a live route.
+Its extra final guard detects revocations during console verification; it
+does not close the later guard-to-send race. Timeouts after entering the
+write are reported as possibly sent (or frame sent after a complete write).
+The fixed shell projection buffers results on the guest until the final
+current-user and matching version samples; these are not continuous monitors.
+
 `inspect-quarantine --guest-read-config PRIVATE --attended-installed-identity`
 uses the existing recovery flock and independently bound fixed-package channel.
 The file names a selector, not an authority. The selected transport comes from
