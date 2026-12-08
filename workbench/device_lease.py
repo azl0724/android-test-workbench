@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 import threading
 import math
 from contextlib import contextmanager
@@ -76,14 +77,16 @@ class DeviceLease:
                 info.st_mode & 0o077 or not directory and info.st_nlink != 1):
             raise LeaseBlocked("lease_storage_not_private")
 
-    def write_state(self, status):
+    def write_state(self, status, *, phase=None):
         name = self.key + ".state"
         temporary = name + "." + secrets.token_hex(12)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      0o600, dir_fd=self.dirfd)
         try:
             with os.fdopen(fd, "wb") as stream:
-                stream.write((json.dumps({"schema": "device-lease/1", "status": status}) + "\n").encode())
+                state={"schema": "device-lease/1", "status": status}
+                if phase is not None:state["phase"]=phase
+                stream.write((json.dumps(state) + "\n").encode())
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, name, src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
@@ -141,6 +144,13 @@ class DeviceLease:
             raise LeaseBlocked("lease_not_active")
         if cleanup_confirmed is not True or transport_quarantined is not False or server_stopped is not True:
             raise LeaseBlocked("cleanup_unverified")
+        if sys.exc_info()[0] is not None:
+            # A finally block is unwinding, not normal verified finalization.
+            # Never expose an intermediate clean file, even if killed here.
+            self.write_state("active",phase="finish_with_pending_exception")
+            self.finished=True
+            self.verification_key=None
+            return
         self.write_state("clean")
         self.finished = True
 
@@ -160,7 +170,7 @@ class DeviceLease:
 
     def __exit__(self, exc_type, *args):
         try:
-            if exc_type is not None and self.finished:
-                self.write_state("active")
+            if exc_type is not None and self.finished and self.verification_key is not None:
+                self.write_state("active",phase="exception_after_finish")
         finally:
             self.release()

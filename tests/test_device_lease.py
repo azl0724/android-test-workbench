@@ -71,6 +71,18 @@ with DeviceLease('synthetic-device', sys.argv[1]):
             with self.lease(): pass
         self.assertEqual(state.read_text(), "{")
 
+    def test_finally_during_failed_work_never_publishes_clean(self):
+        with self.assertRaisesRegex(RuntimeError,'work_failed'):
+            with self.lease() as lease:
+                try:raise RuntimeError('work_failed')
+                finally:
+                    self.clean(lease)
+                    state=next(self.root.glob('*.state'))
+                    self.assertEqual(json.loads(state.read_text()),dict(
+                        schema='device-lease/1',status='active',phase='finish_with_pending_exception'))
+        with self.assertRaisesRegex(LeaseBlocked,'device_quarantined'):
+            with self.lease():self.fail('released an unverified attempt')
+
     def test_acceptance_entry_stops_before_device_work_on_busy_resource(self):
         from workbench.driver_session import owned_session
         from unittest.mock import Mock
