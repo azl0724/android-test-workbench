@@ -38,6 +38,8 @@ def _step(value):
 
 
 def _path(steps):
+    if steps is None:
+        return "路径未验证"
     return " → ".join(["启动首页", *(_step(step) for step in steps)])
 
 
@@ -120,6 +122,21 @@ def _coverage(folder, data):
                 lines.append("  - " + _literal(attempt["evidence_note"]))
         lines.append("")
     lines += ["## 可达页面", ""]
+    if "page_evidence" in data:
+        lines += ["### 本轮实际页面证据", ""]
+        for op in data.get("navigation_dispatches", []):
+            lines.append(f"- #{_literal(op['number'])} {_literal(str(op['step']))}："
+                         f"最近观测 {_literal(op['last_observed_page'] or '未知')}；"
+                         f"请求{'已确认' if op['receipt']=='acknowledged' else '已派发，结果未知'}；"
+                         f"随后观测 {_literal(op['subsequently_observed_page'] or '未知')}；变化原因未证。")
+        for item in data["page_evidence"]:
+            links = _links(folder, [item.get("png"), item.get("xml")])
+            lines.append(f"- {_literal(item['phase'])} · 操作 {_literal(item['navigation_operation'])}"
+                         f" · {_literal(item['target'])} · " +
+                         " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
+        if not any(x["phase"] in ("home_observed_again","return") for x in data["page_evidence"]):
+            lines.append("- 没有“点击获确认后再次观察到首页”的页面记录。")
+        lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")
     if not pages:
@@ -132,6 +149,8 @@ def _coverage(folder, data):
         lines += [f"- {_literal(STATUS.get(row['status'], row['status']))}　{_literal(row['label'])}",
                   f"  - 起点　{_literal(title)}；路径　{_path(row.get('path', []))}",
                   "  - 结果　" + _literal(row.get("reason", "未记录原因"))]
+        if row["status"] == "blocked" and "last_observed_page" in row:
+            lines.append("  - 最近观测　" + _literal(row["last_observed_page"] or "未知"))
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("  - " + _attempt_line(i, attempt))
     if not rows:
@@ -177,7 +196,7 @@ def _issues(folder, data):
     return lines
 
 
-def write_report(folder, data):
+def write_report(folder, data, *, html_report=False, rule_definitions=(), live_frames=None):
     """Write to an existing, fresh run directory and preserve earlier report sets."""
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir() or any(item.name != "evidence" for item in folder.iterdir()):
@@ -185,6 +204,9 @@ def write_report(folder, data):
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
+    if html_report:
+        from .business_html import render
+        contents["report.html"] = render(data, run_root=folder, rule_definitions=rule_definitions, live_frames=live_frames)
     created = []
     try:
         for name, body in contents.items():

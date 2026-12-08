@@ -234,7 +234,8 @@ def _screen(xml, package):
                   label_values=labels, replayable=replayable)
 
 
-def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None):
+def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None, page_event=None,
+            dispatches=None):
     """Map visible actions. max_actions counts new action attempts; restoration
     uses bounded, validated replays of paths no longer than max_depth. An optional
     evidence(name, xml) callback captures the current device while it is unchanged.
@@ -249,12 +250,49 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     actions = navigation = 0
     current = ""
     root_key = ""
+    first_destination = None
+    returned = False
+    operations = [] if dispatches is None else dispatches
+
+    def dispatch(step, source, send):
+        nonlocal navigation
+        navigation += 1
+        if not page_event:
+            return send()
+        op = dict(number=navigation, step=step, last_observed_page=source, receipt="unknown",
+                  subsequently_observed_page=None, transition_cause="unproven")
+        operations.append(op)
+        reply = send()
+        op["receipt"] = "acknowledged"
+        return reply
+
+    def observed(key):
+        if page_event and operations and operations[-1]["receipt"] == "acknowledged":
+            operations[-1]["subsequently_observed_page"] = key or None
 
     def record(page, label, path, status, reason, **extra):
         coverage.append(dict(page=page, label=label, path=path, status=status, reason=reason, **extra))
 
-    def perform(step):
+    def perform(step, source=None, observations=None):
         nonlocal navigation
+        if page_event and "tap" in step:
+            guarded = getattr(device, "tap_observed", None)
+            if guarded is None:
+                raise RuntimeError("navigation_dispatch_source_unverified")
+            session = device.session_fingerprint()
+            def verify(xml):
+                live = _screen(xml, package)
+                if observations is not None:
+                    observations["last_observed_page"] = live.key or None
+                if (live.barrier or not live.key or live.key != source or
+                        sum(e.step == step and not e.reason for e in live.entries) != 1):
+                    raise RuntimeError("navigation_source_or_entry_changed")
+            verify(device.source())
+            guarded(step["tap"], verify, session, lambda send: dispatch(step, source, send))
+            return session
+        if page_event and "scroll" in step:
+            device.scroll(step["scroll"], dispatch=lambda send: dispatch(step, source, send))
+            return
         navigation += 1
         _perform(device, step)
 
@@ -272,20 +310,21 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
         nonlocal navigation, current
         if current == (trail[-1][1] if trail else root_key):
             return
-        navigation += 1
         current = ""
-        device.restart()
+        dispatch({"restart":True}, None, device.restart)
         at = _screen(device.source(), package)
+        observed(at.key)
         if at.key != root_key:
             raise RuntimeError("重启后的首页已变化或被遮挡")
         for step, dest in trail:
             # Do not replay a tap if the safety classification changed.
             if not any(e.step == step and not e.reason for e in at.entries):
                 raise RuntimeError("复测路径中的入口不可安全定位")
-            perform(step)
+            session = perform(step, at.key)
             at = _screen(device.source(), package)
-            if at.key != dest:
+            if at.key != dest or (session and device.session_fingerprint() != session):
                 raise RuntimeError("复测路径上的中间页面已变化")
+            observed(at.key)
         current = at.key
 
     def result():
@@ -312,8 +351,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
 
     approved_paths = {json.dumps([], sort_keys=True)}
     try:
-        navigation += 1
-        first, xml = _observe(device, package, device.restart)
+        first, xml = _observe(device, package, lambda: dispatch({"restart":True}, None, device.restart))
+        observed(first.key)
         if first.barrier:
             if first.fault:
                 report_fault(first, xml, [])
@@ -324,6 +363,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
         return result()
     root_key = current = first.key
     add_page(first, [], [])
+    if page_event:
+        page_event("home", navigation, None, first.key, {"restart": True}, xml, [])
     while queue:
         page, path, trail = queue.popleft()
         if not page.entries:
@@ -348,10 +389,18 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("blocked", "无法恢复入口页面：" + str(exc))
                 continue
             current = ""
+            before_key = None
+            capture_session = None
+            observations = {}
+            def observed_action():
+                nonlocal before_key, capture_session
+                capture_session = perform(entry.step, page.key, observations)
+                if capture_session:
+                    before_key = page.key
             try:
-                dest, xml = _observe(device, package, lambda: perform(entry.step))
+                dest, xml = _observe(device, package, observed_action)
             except Exception as exc:
-                add("blocked", "操作或读取界面失败：" + str(exc))
+                add("blocked", "操作或读取界面失败：" + str(exc), **observations)
                 continue
             if dest.barrier:
                 if dest.fault:
@@ -359,10 +408,24 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("failed" if dest.fault else "blocked", dest.barrier)
                 continue
             current = dest.key
+            if before_key and device.session_fingerprint() != capture_session:
+                page_event("observation", navigation, None, dest.key, {}, xml, None)
+                add("blocked", "导航观察跨越会话，结果未验证")
+                current = ""
+                continue
+            observed(dest.key)
+            if page_event and before_key and dest.key != before_key:
+                actual_path = next_path
+                if first_destination is None:
+                    first_destination = dest.key
+                    page_event("different_page_observed", navigation, before_key, dest.key, entry.step, xml, actual_path)
+                elif not returned and dest.key == root_key:
+                    returned = True
+                    page_event("home_observed_again", navigation, before_key, dest.key, entry.step, xml, actual_path)
             if dest.key == page.key:
                 add("same_page", "操作后可访问界面没有变化", target=dest.key)
             elif dest.key in known:
-                add("explored", "到达已发现页面", target=dest.key)
+                add("explored", "动作确认后观察到已发现页面；变化原因未证" if page_event else "到达已发现页面", target=dest.key)
             elif len(pages) >= max_pages:
                 add("skipped", "已到达新页面，达到页面数量上限，未深入枚举")
             else:
@@ -370,7 +433,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                         json.dumps(entry.step, sort_keys=True) in page.replayable):
                     approved_paths.add(json.dumps(next_path, sort_keys=True))
                 add_page(dest, next_path, trail + [(entry.step, dest.key)])
-                add("explored", "到达新页面", target=dest.key)
+                add("explored", "动作确认后观察到新页面；变化原因未证" if page_event else "到达新页面", target=dest.key)
     return result()
 
 
@@ -488,7 +551,8 @@ def replay_fault(device, package, issue, *, repeats=1, evidence=None):
             or not isinstance(issue.get("id"), str) or not re.fullmatch(r"UI-[0-9a-f]{12}", issue["id"])
             or issue.get("package") != package or not isinstance(issue.get("path"), list)):
         raise ValueError("Expected a recorded system fault for the selected package")
-    attempts = [_replay_attempt(device, package, issue, n, evidence) for n in range(1, repeats + 1)]
+    attempts = [dict(_replay_attempt(device, package, issue, n, evidence), attempt=n)
+                for n in range(1, repeats + 1)]
     counts = Counter(a["status"] for a in attempts)
     status = next(iter(counts)) if len(counts) == 1 else "mixed"
     observed = repeats - counts["blocked"]

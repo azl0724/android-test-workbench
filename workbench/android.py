@@ -1,6 +1,7 @@
 """ADB and W3C WebDriver adapter for black-box Android test runs."""
 
 import base64
+from functools import partial
 import binascii
 import hashlib
 import os
@@ -84,10 +85,13 @@ def _selector(selector):
 
 
 class AndroidDevice:
-    def __init__(self, package, serial=None):
+    def __init__(self, package, serial=None, *, appium_port=4723):
         if not isinstance(package, str) or not _PACKAGE.fullmatch(package):
             raise ValueError("Invalid Android package name")
         self.package = package
+        if type(appium_port) is not int or not 1 <= appium_port <= 65535:
+            raise ValueError("Invalid local Appium port")
+        self._api = partial(api, port=appium_port) if appium_port != 4723 else api
         self.metadata = {"package": package}
         self._serial = serial
         self._active_serial = None
@@ -100,7 +104,9 @@ class AndroidDevice:
     def __enter__(self):
         if self._path is not None:
             raise RuntimeError("This device already has an active session")
-        serial = pick_device(adb("devices", "-l"), self._serial or os.environ.get("ANDROID_SERIAL"))
+        requested = self._serial or os.environ.get("ANDROID_SERIAL")
+        listing = adb("devices", "-l")
+        serial = pick_device(listing, requested)
         output = adb("-s", serial, "shell", "cmd", "package", "resolve-activity", "--brief",
                      "-a", _MAIN, "-c", _LAUNCHER, "-p", self.package)
         resolved = re.search(r"(?m)^([\w.]+)/([\w.$]+)\s*$", output)
@@ -123,7 +129,7 @@ class AndroidDevice:
             "appium:noReset": True,
             "appium:autoLaunch": False,
         }
-        session = api("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
+        session = self._api("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
         if not isinstance(session, dict) or not isinstance(session.get("sessionId"), str) or not session["sessionId"]:
             raise RuntimeError("Appium did not return a session ID")
         self._active_serial = serial
@@ -147,8 +153,8 @@ class AndroidDevice:
         if self._path is None:
             raise RuntimeError("Device session is closed")
         if body is None:
-            return api(method, self._path + suffix)
-        return api(method, self._path + suffix, body)
+            return self._api(method, self._path + suffix)
+        return self._api(method, self._path + suffix, body)
 
     def _mobile(self, name, **args):
         return self._request("POST", "/execute/sync", {"script": f"mobile: {name}", "args": [args]})
@@ -227,6 +233,23 @@ class AndroidDevice:
         self._request("POST", f"/element/{element}/click", {})
         self._dirty = True
 
+    def tap_observed(self, selector, validate_source, session, dispatch):
+        """Dispatch to the original W3C handle only; never relocate on failure."""
+        if self.session_fingerprint() != session:
+            raise RuntimeError("navigation_session_changed")
+        element = quote(self._one(_selector(selector)), safe="")
+        key, value = next(iter(selector.items()))
+        prefix = f"/element/{element}"
+        if (self._request("GET", prefix + "/attribute/" + _ATTRIBUTES[key]) != value
+                or self._request("GET", prefix + "/enabled") is not True):
+            raise RuntimeError("navigation_element_changed")
+        self._require_target()
+        validate_source(self.source())
+        if self.session_fingerprint() != session:
+            raise RuntimeError("navigation_session_changed")
+        dispatch(lambda: self._request("POST", prefix + "/click", {}))
+        self._dirty = True
+
     def input(self, selector, text):
         if not isinstance(text, str):
             raise ValueError("Input must be text")
@@ -241,12 +264,14 @@ class AndroidDevice:
             raise RuntimeError("Could not set text on the selected field") from None
         self._dirty = True
 
-    def scroll(self, direction):
+    def scroll(self, direction, *, dispatch=None):
         if direction not in ("up", "down", "left", "right"):
             raise ValueError("Invalid scroll direction")
         element = self._one("@scrollable='true'")
         self._require_target()
-        more = self._mobile("scrollGesture", elementId=element, direction=direction, percent=0.8)
+        def send():
+            return self._mobile("scrollGesture", elementId=element, direction=direction, percent=0.8)
+        more = dispatch(send) if dispatch is not None else send()
         self._dirty = True
         return more
 
@@ -256,7 +281,15 @@ class AndroidDevice:
         self._dirty = True
 
     def screenshot(self):
-        encoded = self._request("GET", "/screenshot")
+        return self._png(self._request("GET", "/screenshot"))
+
+    def session_fingerprint(self):
+        if not self._path:
+            raise RuntimeError("No active Appium session")
+        return hashlib.sha256(self._path.encode()).hexdigest()
+
+    @staticmethod
+    def _png(encoded):
         try:
             png = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError, binascii.Error) as exc:
