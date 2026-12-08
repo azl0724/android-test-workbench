@@ -36,6 +36,8 @@ def bounds(lo, hi):
 def parser():
     p = argparse.ArgumentParser(description="Android 黑盒功能探索、业务验证和问题复测")
     commands = p.add_subparsers(dest="command", required=True)
+    recover=commands.add_parser('inspect-quarantine',help='在原锁下保存私有隔离记录；不解除隔离、不连接设备')
+    recover.add_argument('--guest-read-config',type=Path,required=True)
     init = commands.add_parser('init-guest-read',help='初始化原机 Clone App 专用只读配置（不连接设备）')
     init.add_argument('--serial-file',type=Path,required=True,help='原操作者已核定的私有单行设备选择文件')
     init.add_argument('--sdk',type=Path,required=True)
@@ -255,6 +257,17 @@ def execute(args, device_factory=AndroidDevice):
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
+        if args.command=='inspect-quarantine':
+            from .reader_config import load,PACKAGE
+            from .device_lease import DeviceLease,LeaseBlocked
+            from .lease_recovery import inspect_quarantine
+            try:
+                profile,_=load(args.guest_read_config,PACKAGE)
+                reason=inspect_quarantine(DeviceLease(profile['serial']))
+                print('quarantine_retained: '+reason,file=sys.stderr)
+            except LeaseBlocked as exc:print(str(exc),file=sys.stderr)
+            except (OSError,ValueError,TypeError,KeyError):print('lease_recovery_input_unavailable',file=sys.stderr)
+            return 2
         if args.command=='init-guest-read':
             from .reader_config import initialize
             try:

@@ -1,5 +1,23 @@
 # Lease-bound guest baseline (read only; not session admission)
 
+### Reconcile an orphaned quarantine (original operator only)
+
+`python -m workbench inspect-quarantine --guest-read-config PRIVATE_CONFIG`
+has no ADB, service, session, clear, force or installation path. It acquires
+the *existing* device lock without creating a replacement, rechecks the state
+file identity and exact bytes under that lock, and saves a private sibling
+audit snapshot of the recognized active record. Exit 2 means the quarantine
+remains in force; it is not an application failure or a successful recovery.
+A busy resource is not inspected. The selector locates evidence; it grants
+no authority. Keep the snapshot private.
+
+The legacy active record contains no writer attempt, final event digest or
+operation log. Its modification time can corroborate an operator transcript,
+but cannot authenticate the last writer or establish no session/helper
+side effects. No transition to clean is implemented from this evidence.
+Do not replace the state, change the selector, or treat an absent process
+as a recovery decision.
+
 **Current CLI status:** both configuration formats stop before the local
 lease and connection with `guest_original_resource_authority_unavailable`.
 The operator-issued selection records intent, not an independently verified
