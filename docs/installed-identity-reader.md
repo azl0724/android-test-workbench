@@ -23,6 +23,26 @@ distributed lock. The native extension must be built for this exact candidate;
 an older module missing `perform_component` does not trigger a prompt or query.
 The older identity option stays separately fail-closed with stock ADB.
 
+**Component audit format:** only this option creates a private, exclusive
+append-only JSONL journal (`workbench-component-journal/1`). Before selection
+or authentication, the intent record and directory entry are synced. Intent
+means “may send; unconfirmed”, not that a request was sent. A `received`
+checkpoint has no component field. A final result is a complete LF-terminated
+`final` record; an incomplete tail, missing final record or I/O error never
+confirms a component and is not a reason to retry. The terminal append to the
+registered FD is publication; fsync handles durability. Cancellation before
+that append suppresses the value. Cancellation after complete publication does
+not retroactively revoke it.
+
+Neither publication nor cleanup uses a source pathname, rename, hard link or
+unlink. Only the original exclusively created inode is written and closed.
+A name lookup is a diagnostic association check, not a capability to edit
+anything. On detected replacement the CLI reports `component_audit_detached`;
+do not trust the replacement at the old name. The recorded device/inode identifies
+the live object for comparison, not a persistent authentication credential.
+An external actor can still move/delete its directory entry: the journal does
+not promise availability against an actor able to remove its evidence.
+
 The operator needs the current user's launcher label and component, package,
 version name and long version code. These fields do not require a clean
 transition, starting the activity, instrumenting the app or claiming helper

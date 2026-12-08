@@ -153,7 +153,8 @@ def _reason(exc):
         'component_invalid_reply','component_binding','component_console','component_cancelled',
         'component_consumed','component_short_write','attended_not_authorized',
         'attended_console_changed','attended_console_unavailable','attended_policy_unavailable',
-        'component_native_unavailable','guest_selection_peer_changed'} else 'component_unconfirmed'
+        'component_native_unavailable','guest_selection_peer_changed',
+        'component_audit_detached'} else 'component_unconfirmed'
 
 
 def observe_and_publish(serial,resource,stable,save):

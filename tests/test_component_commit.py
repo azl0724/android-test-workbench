@@ -109,25 +109,32 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     cfg.write_text(json.dumps(dict(SCOPE,serial='fixture',sdk=d)));cfg.chmod(0o600)
                     fsync=os.fsync;open_file=os.open;interrupts=[]
                     handoff=fault in ('sigint_fd_success','sigint_fd_failure')
+                    background_sync=fault in ('sigint_bg_received','sigint_bg_failure')
                     ready=threading.Event();go=threading.Event();sent_signal=threading.Event()
                     scratch=[];register=ExitStack.callback
                     original_sigint=signal.getsignal(signal.SIGINT)
+                    write=os.write
+                    def terminal_write(fd,data):
+                        if fault in ('sigint_success_append','sigint_failure_append') and not interrupts:
+                            if json.loads(data)['event']=='final':
+                                interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
+                        return write(fd,data)
                     def sender():
                         signal.pthread_sigmask(signal.SIG_UNBLOCK,{signal.SIGINT})
                         ready.set()
                         if go.wait(5):
                             os.kill(os.getpid(),signal.SIGINT)
                             sent_signal.set()
-                    if handoff:
+                    if handoff or background_sync:
                         worker=threading.Thread(target=sender)
                         worker.start();self.addCleanup(worker.join,6)
                         self.assertTrue(ready.wait(2))
                     def before_open(path,flags,*args,**kwargs):
                         if (fault=='sigint_before_create' and not interrupts and flags & os.O_CREAT
-                                and str(path).endswith('.tmp')):
+                                and '.reconcile.' in str(path)):
                             interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
                         fd=open_file(path,flags,*args,**kwargs)
-                        if handoff and flags & os.O_CREAT and str(path).endswith('.tmp'):
+                        if handoff and flags & os.O_CREAT and '.reconcile.' in str(path):
                             scratch.append(fd)
                         return fd
                     def registered(stack,fn,*args,**kwargs):
@@ -138,11 +145,18 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                         return answer
                     def sync(fd):
                         fsync(fd)
-                        if fault in ('sigint_before_link','sigint_failure_sync','sigint_unsent_failure_sync') and not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
-                            interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
+                        if not interrupts and stat.S_ISREG(os.fstat(fd).st_mode):
+                            tail=json.loads(os.pread(fd,8192,0).splitlines()[-1])['event']
+                            if ((fault=='sigint_before_link' and tail=='received') or
+                                (fault in ('sigint_failure_sync','sigint_unsent_failure_sync') and tail=='final')):
+                                interrupts.append(True);os.kill(os.getpid(),signal.SIGINT)
+                            if ((fault=='sigint_bg_received' and tail=='received') or
+                                (fault=='sigint_bg_failure' and tail=='final')):
+                                interrupts.append(True);go.set();self.assertTrue(sent_signal.wait(2))
                     with patch('workbench.lease_recovery.identity_snapshot',side_effect=AssertionError), \
                             patch('workbench.lease_recovery.automation_listener_snapshot',side_effect=AssertionError), \
                             patch('workbench.lease_recovery.os.open',before_open), \
+                            patch('workbench.component_journal.os.write',terminal_write), \
                             patch.object(ExitStack,'callback',registered), \
                             patch('workbench.lease_recovery.os.fsync',sync),redirect_stderr(io.StringIO()) as stderr:
                         code=main(['inspect-quarantine','--guest-read-config',str(cfg),'--attended-launcher-component'])
@@ -152,7 +166,12 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     self.assertEqual(st.read_bytes(),before)
                     audit,=dev.directory.glob('*.reconcile.*')
                     self.assertFalse(audit.name.endswith('.tmp'))
-                    r=json.loads(audit.read_text())['current']['launcher_component_query']
+                    events=[json.loads(line) for line in audit.read_bytes().splitlines()]
+                    self.assertEqual(events[0]['event'],'intent')
+                    self.assertEqual(events[0]['inode'],[audit.stat().st_dev,audit.stat().st_ino])
+                    final,=[e for e in events if e['event']=='final']
+                    self.assertEqual(events[-1],final)
+                    r=final['launcher_component_query']
                     self.assertIn(r.get('reason','launcher_component_observed'),stderr.getvalue())
             else:
                 r=cc.observe_and_publish('fixture',hashlib.sha256(b'fixture').hexdigest(),lambda:None,save)
@@ -217,19 +236,34 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                                   ('sigint_failure_sync',reply(GOOD,51),'component_wrong_user')]:
             with self.subTest(fault=fault):
                 r,sent=self.run_case(fault=fault,wire=wire,lease=True)
-                self.assertEqual(sent,[cc._FRAME])
-                self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
+                early=fault=='sigint_before_create'
+                self.assertEqual(sent,[] if early else [cc._FRAME])
+                self.assertEqual(r,dict(status='unconfirmed',send_phase='not_sent' if early else 'committed_unconfirmed',reason=reason))
         r,sent=self.run_case(fault='sigint_unsent_failure_sync',lease=True)
         self.assertEqual(sent,[])
         self.assertEqual(r,dict(status='unconfirmed',send_phase='not_sent',reason='component_deadline'))
 
     def test_process_sigint_after_registration_before_fd_handoff(self):
         for fault,wire,reason in [('sigint_fd_success',None,'component_cancelled'),
-                                  ('sigint_fd_failure',reply(GOOD,51),'component_wrong_user')]:
+                                  ('sigint_fd_failure',reply(GOOD,51),'component_cancelled')]:
             with self.subTest(fault=fault):
                 r,sent=self.run_case(fault=fault,wire=wire,lease=True)
-                self.assertEqual(sent,[cc._FRAME])
-                self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
+                self.assertEqual(sent,[])
+                self.assertEqual(r,dict(status='unconfirmed',send_phase='not_sent',reason=reason))
+
+    def test_process_sigint_during_descriptor_only_publication(self):
+        for fault,wire,reason in [('sigint_bg_received',None,'component_cancelled'),
+                                  ('sigint_bg_failure',reply(GOOD,51),'component_wrong_user')]:
+            r,sent=self.run_case(fault=fault,wire=wire,lease=True)
+            self.assertEqual(sent,[cc._FRAME])
+            self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
+
+    def test_interrupt_before_terminal_append_never_duplicates_or_publishes_candidate(self):
+        for fault,wire,reason in [('sigint_success_append',None,'component_cancelled'),
+                                  ('sigint_failure_append',reply(GOOD,51),'component_wrong_user')]:
+            r,sent=self.run_case(fault=fault,wire=wire,lease=True)
+            self.assertEqual(sent,[cc._FRAME])
+            self.assertEqual(r,dict(status='unconfirmed',send_phase='committed_unconfirmed',reason=reason))
 
     def test_listener_deadline_or_peer_change(self):
         for fault,phase,reason,n in [('pre_listener_timeout','not_sent','component_deadline',0),
