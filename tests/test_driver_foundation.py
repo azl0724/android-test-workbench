@@ -117,4 +117,10 @@ class FoundationTests(unittest.TestCase):
             for node in ast.walk(tree):
                 if isinstance(node,ast.ImportFrom) and node.level:
                     self.assertEqual(node.level,1)
-                    todo.append(node.module)
+                    if node.module:
+                        todo.append(node.module)
+                    else:
+                        for item in node.names:
+                            if item.name=='_mac_attended':
+                                self.assertTrue((root.parent/'adapters/macos/mac_attended.m').is_file())
+                            else:todo.append(item.name)
