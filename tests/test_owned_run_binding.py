@@ -21,15 +21,17 @@ class OwnedBindingTests(unittest.TestCase):
             try:yield token,dict(reply='OKAY',transport_id=7),live,live
             finally:events.append('close')
         @contextmanager
-        def bind(actual,sock,tid):
-            self.assertIs(actual,lease);self.assertIs(sock,token);self.assertEqual(tid,7)
+        def bind(begin,fields,finish,end):
+            self.assertEqual((begin,fields['transport'],finish),('bind',7,'unbind'))
             events.append('bind')
-            try:yield Mock(check=live,terminal_receipt=lambda l,r,s,e:(l,r,s,e))
+            try:yield
             finally:events.append('unbind')
         with patch.object(rr,'retained_selection',selection):
-            with rr._selected_scope('fixture',lease,Mock(bind_selected=bind),live,time.monotonic()+10) as (check,terminal):
+            sources=Mock(phase=bind,exchange=lambda op,fields,end: fields if op=='terminal' else live())
+            with rr._selected_scope('fixture',lease,sources,live,time.monotonic()+10) as (check,terminal):
                 check();self.assertEqual(events,['open','bind'])
-                self.assertEqual(terminal('runtime','fixture','exchange'),(lease,'runtime','fixture','exchange'))
+                self.assertEqual(terminal(Mock(url='endpoint'),'fixture','exchange'),
+                                 dict(endpoint='endpoint',session='fixture',exchange='exchange'))
                 invalid.append(1)
                 with self.assertRaisesRegex(ValueError,'changed'):check()
                 invalid.clear();peer.close()

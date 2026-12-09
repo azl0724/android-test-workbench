@@ -123,19 +123,23 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             raise ValueError('guest_launch_ownership_unverified')
         check_resource=None
         run_terminal=None
-        if profile['package']=='com.pengyou.cloneapp':
-            from .run_resource import bound_run
-            check_resource,run_terminal=bindings.enter_context(bound_run(profile['serial'],lease,prepared,limits['max_seconds']))
         http = None
         session = None
         create_attempted = False
         cleanup_confirmed = False
         watchdog = None
         runtime = ManagedAppium(**paths, directory=root / "runtime-private")
+        if profile['package']=='com.pengyou.cloneapp':
+            from .run_resource import bound_run
+            check_resource,run_terminal=bindings.enter_context(bound_run(profile['serial'],lease,prepared,limits['max_seconds']))
+        binding_uncertain=False
         try:
             with runtime:
                 runtime.verify_live()
-                if check_resource:check_resource()
+                if check_resource:
+                    binding_uncertain=True
+                    check_resource()
+                    binding_uncertain=False
                 server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
                 http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
                 if check_resource:http.resource_guard=check_resource
@@ -182,7 +186,8 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             stopped = runtime.process is None or runtime.process.poll() is not None
             no_creation_sent = not create_attempted or (
                 session is None and http is not None and http.may_have_sent is False)
-            clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
+            clean = (not binding_uncertain and not cleanup_errors and stopped and not (http and http.quarantined)
+                     and (no_creation_sent or cleanup_confirmed))
             if clean and not no_creation_sent:
                 try:
                     if check_resource:check_resource()
@@ -196,6 +201,12 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
                 except BaseException as exc:
                     clean = False
                     cleanup_failure('helper_terminal', exc, 'driver_helper_terminal_unverified')
+            # Still under DeviceLease. All binding teardowns must finish before
+            # the first positive lifecycle/health/lease publication.
+            try:bindings.close()
+            except BaseException as exc:
+                clean=False
+                cleanup_failure('resource_binding_exit',exc,'driver_binding_exit_unverified')
             state["clean"] = clean
             try:
                 record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,

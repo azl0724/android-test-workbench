@@ -144,8 +144,21 @@ class DeadlineHTTP:
                         self.decisions[key] = "preparing"
                     connection.connect((self.host, self.port))
                     connection.setblocking(False)
+                    if self.resource_guard is not None:
+                        try:
+                            self.resource_guard(end)
+                            if time.monotonic()>=end:raise ValueError('driver_run_provider_deadline')
+                        except (ValueError,OSError,Halt) as exc:
+                            with self.lock:
+                                status='not_sent_binding_invalid'
+                                self.quarantined=True
+                                self.decisions[key]=status
+                                failure=(str(exc) if str(exc) in {
+                                    'driver_run_lease_changed','driver_run_selection_changed','resource_console_changed',
+                                    'driver_run_binding_expired','guest_selection_peer_changed','driver_run_binding_released',
+                                    'driver_run_provider_deadline'} else 'driver_run_binding_unverified')
+                                raise Halt(failure) from exc
                     with self.lock:
-                        if self.resource_guard is not None:self.resource_guard()
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
                         if time.monotonic() >= end or not cleanup and self.revoked:
@@ -181,7 +194,7 @@ class DeadlineHTTP:
                 interrupted = True
             except (OSError, ValueError, http.client.HTTPException, Halt):
                 # Connection/send uncertainty never becomes a successful action.
-                failure = "execution_unknown"
+                if status!='not_sent_binding_invalid':failure = "execution_unknown"
             finally:
                 with self.lock:
                     self.active, self.socket = None, None
@@ -195,6 +208,7 @@ class DeadlineHTTP:
             # A decision made in time is immutable even if persistence is slow.
             self.journal.append("terminal", dispatch_id=key, status=status,
                                 transport_sent=sent, http_status=response_code,
+                                **({'reason':failure} if status=='not_sent_binding_invalid' else {}),
                                 evidence=response_evidence(command, result) if status == "completed" else {},
                                 observation={"allowed": False})
             if interrupted:

@@ -65,3 +65,17 @@ separately trusted provider, not ownership signals. A host child exit or
 outer WebDriver acknowledgement is not the required device-side exit/peer
 receipt. A future coordinator must be reviewed at both ends before dispatch;
 these host hooks, fixture tests and the local prompt do not supply those facts.
+
+Provider waits are no longer arbitrary Python callbacks under the lease. The
+internal verifier would have to supply a preauthenticated, attempt-exclusive
+`RunProviderChannel` before lease acquisition. There is no path/FD/URL option,
+listener or issuer in this change. A Unix socket or a positive reply is not
+itself authentication. A provider must independently attest the kernel-selected
+connection, constrain downstream dispatch, maintain that constraint until
+release and revoke on EOF. Tuple/transport equality alone is insufficient.
+The host exchanges bounded, sequence-matched reserve/ready, bind/check,
+terminal/unbind and release messages on that one stream. Timeouts close it;
+no retry and no late result. Waiting for a witness is outside the HTTP send
+mutex; the last local deadline/revocation check and send remain serialized.
+Binding exits precede any clean decision. Absence of POST bytes alone does
+not release a quarantined transport or an unconfirmed binding exit.

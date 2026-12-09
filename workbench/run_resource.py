@@ -8,6 +8,7 @@ import threading
 import time
 from .resource_nomination import _Nomination
 from .transport_selection import retained_selection
+from .run_provider_channel import RunProviderChannel
 
 
 @dataclass(frozen=True,slots=True)
@@ -21,7 +22,8 @@ class _RunChoice(_Nomination):
 def bound_run(serial,lease,prepared,limit):
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
-    if not callable(getattr(prepared,'reserve_run',None)):
+    end=time.monotonic()+limit
+    if type(prepared) is not RunProviderChannel:
         raise ValueError('driver_run_coordinator_unavailable')
     key=lease.verification_key
     if (type(serial)!=str or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',serial)
@@ -33,16 +35,14 @@ def bound_run(serial,lease,prepared,limit):
             raise ValueError('driver_run_lease_changed')
     stable()
     with ExitStack() as stack:
-        sources=stack.enter_context(prepared.reserve_run(lease))
-        if not callable(getattr(sources,'bind_selected',None)) or not callable(getattr(sources,'check_ready',None)):
-            raise ValueError('driver_run_sources_unavailable')
-        sources.check_ready()
+        stack.callback(prepared.sock.close)
+        stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
+        prepared.exchange('ready',{},end)
         from . import _mac_attended as native
         if not callable(getattr(native,'perform_run_resource',None)):
             raise ValueError('driver_run_native_unavailable')
         sid=native.console_session()
         if type(sid)!=int or sid<0:raise ValueError('resource_console_unavailable')
-        end=time.monotonic()+limit
         choice=_RunChoice(serial,stable,native.console_session,sid,min(end,time.monotonic()+25),threading.get_ident())
         choice.pending()
         native.perform_run_resource(choice)
@@ -54,7 +54,7 @@ def bound_run(serial,lease,prepared,limit):
                 raise ValueError('driver_run_binding_expired')
             current=native.console_session()
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
-        with _selected_scope(serial,lease,sources,live,end) as check:
+        with _selected_scope(serial,lease,prepared,live,end) as check:
             yield check
 
 
@@ -69,20 +69,19 @@ def _selected_scope(serial,lease,sources,live,end):
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.
-        witness=stack.enter_context(sources.bind_selected(lease,sock,tid))
-        if not all(callable(getattr(witness,k,None)) for k in ('check','terminal_receipt')):
-            raise ValueError('driver_run_binding_unverified')
+        stack.enter_context(sources.phase('bind',dict(transport=tid,local=sock.getsockname(),
+                                                     peer=sock.getpeername()),'unbind',end))
         active=True
-        def check():
+        def check(send_end=None):
             if not active:raise ValueError('driver_run_binding_released')
-            live();guard();witness.check();guard();live()
+            live();guard();sources.exchange('check',{},end if send_end is None else min(end,send_end));guard();live()
             if select.select([sock],[],[sock],0)!= ([],[],[]):
                 raise ValueError('driver_run_selection_changed')
         try:
             check()
             def terminal(runtime,session,exchange):
                 check()
-                receipt=witness.terminal_receipt(lease,runtime,session,exchange)
+                receipt=sources.exchange('terminal',dict(endpoint=runtime.url,session=session,exchange=exchange),end)
                 check()
                 return receipt
             yield check,terminal
