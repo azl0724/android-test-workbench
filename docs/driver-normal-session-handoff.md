@@ -24,3 +24,22 @@ recheck the state before any session. No guest reads or reconciliation occur her
 
 No provider is selected from task JSON, environment or an import path. The
 read-only veto is not evidence that these three boundaries have been satisfied.
+
+### Original Mac: separate local nomination candidate (not session admission)
+
+`inspect-quarantine --guest-read-config PRIVATE --attended-resource-nomination`
+uses the existing private #7/rev1 selector solely as a proposal. Before any
+selection the in-process macOS prompt asks the console operator to compare the
+displayed target with their independently held private registration. An unlocked
+console, the file alone, historical approval and a successful transport lookup
+are not a nomination. No automatic retry or fallback to an older native scope.
+
+On approval only, one existing transport may be selected while the original
+recovery flock is held. The typed positive ID, selected socket's peer, target,
+console and deadline are checked during that call. No guest service is requested.
+The outcome describes a past observation; it is **not** a transferable token or
+evidence of Android device identity beyond the selected transport. In particular
+it does not establish that the logged-in account owns the handset. No scope may
+reuse it after the socket or flock closes. Business admission needs its own live
+binding and independent helper startup/terminal evidence. This option is not a
+workaround for quarantine, and never calls Appium.
