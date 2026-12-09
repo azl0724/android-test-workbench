@@ -43,3 +43,25 @@ it does not establish that the logged-in account owns the handset. No scope may
 reuse it after the socket or flock closes. Business admission needs its own live
 binding and independent helper startup/terminal evidence. This option is not a
 workaround for quarantine, and never calls Appium.
+
+### Ordinary protected Clone App run (candidate; no deployed coordinator)
+
+The ordinary owned session does not consume the recovery nomination. After both
+host pins and the internal helper verifier, it retains its own DeviceLease and
+uses a separate, in-process `perform_run_resource` scope. Before prompting, a
+production coordinator must reserve the independent sources for that run and
+confirm readiness. No CLI option, JSON object or environment value supplies it.
+After confirmation its binding must verify the selected transport **and** bind
+the driver's actual downstream ADB connection, verify installed helper
+identities, and arm an independent observer for start/exit and peer DELETE.
+Merely sampling a second ADB socket does not establish that relationship.
+The host selection remains open throughout the owned session; the live check
+runs at the HTTP final send boundary and around terminal validation. A stale
+binding may block even DELETE; the normal lifecycle then retains quarantine.
+
+This checkout has no deployed implementation of that coordinator. Android
+PackageManager signing/version APIs are potential identity sources for a
+separately trusted provider, not ownership signals. A host child exit or
+outer WebDriver acknowledgement is not the required device-side exit/peer
+receipt. A future coordinator must be reviewed at both ends before dispatch;
+these host hooks, fixture tests and the local prompt do not supply those facts.

@@ -33,13 +33,13 @@ static BOOL current(PyObject *op) {
     PyObject *r=PyObject_CallMethod(op,"pending",NULL);
     if(!r)return NO; Py_DECREF(r);return YES;
 }
-typedef enum { WBIdentity, WBComponent, WBHelpers, WBResource } Scope;
+typedef enum { WBIdentity, WBComponent, WBHelpers, WBResource, WBRunResource } Scope;
 static PyObject *performScoped(PyObject *op,Scope scope) {
     @autoreleasepool {
-        PyObject *m=PyImport_ImportModule(scope==WBResource?"workbench.resource_nomination":scope==WBHelpers?"workbench.recovery_helpers":
+        PyObject *m=PyImport_ImportModule(scope==WBRunResource?"workbench.run_resource":scope==WBResource?"workbench.resource_nomination":scope==WBHelpers?"workbench.recovery_helpers":
             scope==WBComponent?"workbench.component_commit":"workbench.attended_identity");
         if(!m)return NULL;
-        PyObject *cls=PyObject_GetAttrString(m,scope==WBResource?"_Nomination":scope==WBHelpers?"_HelperAttempt":scope==WBComponent?"_Attempt":"_Prepared");Py_DECREF(m);
+        PyObject *cls=PyObject_GetAttrString(m,scope==WBRunResource?"_RunChoice":scope==WBResource?"_Nomination":scope==WBHelpers?"_HelperAttempt":scope==WBComponent?"_Attempt":"_Prepared");Py_DECREF(m);
         if(!cls)return NULL;
         BOOL exact=((PyObject*)Py_TYPE(op)==cls);Py_DECREF(cls);
         if(!exact)return fail("attended_operation_invalid");
@@ -50,7 +50,8 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
         const char *s=PyUnicode_AsUTF8(v);
         NSString *target=s?[NSString stringWithUTF8String:s]:nil;Py_DECREF(v);
         if(!target)return NULL;
-        NSString *reason=scope==WBResource?[NSString stringWithFormat:
+        NSString *reason=scope==WBRunResource?[NSString stringWithFormat:
+            @"#7 / rev1：请对照您的独立设备登记。仅当 %@ 是本次指定手机时，确认将该传输绑定到当前排他租约中的 Clone App 正式会话。仅在既有助手及收尾保护均成立时继续；不解除隔离、不更改权限。",target]:scope==WBResource?[NSString stringWithFormat:
             @"#7 / rev1，Clone App：请对照您原有的私有设备登记。仅在 %@ 确为您本次指定的设备时确认。本次仅在当前恢复锁内选择一次已有传输；不查询手机、不启动应用、不解除隔离。",target]:scope==WBHelpers?[NSString stringWithFormat:
             @"设备 %@：仅在当前 Android 用户为 0 时，一次检查 io.appium.uiautomator2.server、io.appium.uiautomator2.server.test、io.appium.settings 三个精确进程名是否有 PID 信号。不确认任务归属，不启动、停止或清理，不解除隔离。",target]:scope==WBComponent?[NSString stringWithFormat:
             @"设备 %@：仅当 Android 当前用户为 0，查询 com.pengyou.cloneapp 的桌面启动组件一次。不会启动应用。提交后取消仅丢弃结果。",target]:[NSString stringWithFormat:
@@ -89,6 +90,7 @@ static PyObject *perform(PyObject *self,PyObject *op){return performScoped(op,WB
 static PyObject *performComponent(PyObject *self,PyObject *op){return performScoped(op,WBComponent);}
 static PyObject *performHelpers(PyObject *self,PyObject *op){return performScoped(op,WBHelpers);}
 static PyObject *performResource(PyObject *self,PyObject *op){return performScoped(op,WBResource);}
-static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},{"perform_helpers",performHelpers,METH_O,NULL},{"perform_resource",performResource,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
+static PyObject *performRunResource(PyObject *self,PyObject *op){return performScoped(op,WBRunResource);}
+static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},{"perform_helpers",performHelpers,METH_O,NULL},{"perform_resource",performResource,METH_O,NULL},{"perform_run_resource",performRunResource,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
 static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
 PyMODINIT_FUNC PyInit__mac_attended(void){ return PyModule_Create(&module); }

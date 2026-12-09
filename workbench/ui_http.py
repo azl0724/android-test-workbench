@@ -40,6 +40,7 @@ class DeadlineHTTP:
         self.revoked = self.quarantined = False
         self.cleanup_deadline = None
         self.cleanup_exchange = None
+        self.resource_guard = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
         self.cleanup_timer = None
@@ -144,6 +145,7 @@ class DeadlineHTTP:
                     connection.connect((self.host, self.port))
                     connection.setblocking(False)
                     with self.lock:
+                        if self.resource_guard is not None:self.resource_guard()
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
                         if time.monotonic() >= end or not cleanup and self.revoked:

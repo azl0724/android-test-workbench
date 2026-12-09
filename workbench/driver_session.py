@@ -2,7 +2,7 @@
 
 Not a public CLI admission path. See docs/driver-foundation-contract.md.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager,ExitStack
 from pathlib import Path
 import threading
 import time
@@ -91,9 +91,10 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
     verify_toolchain(paths["sdk"], paths["java"])
+    prepared=None
     if guest_transport is None:
         # No broker/transport configured: preserve the pre-lease failure path.
-        verify_preinstalled_helpers(profile)
+        prepared=verify_preinstalled_helpers(profile)
     error = None
     cleanup_errors = []
     def cleanup_failure(phase, exc, reason=None):
@@ -101,7 +102,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     state = {"clean": False}
     if guest_transport is not None:
         baseline_deadline=time.monotonic()+min(5,limits['max_seconds'])
-    with DeviceLease(profile["serial"]) as lease:
+    with DeviceLease(profile["serial"]) as lease, ExitStack() as bindings:
         if guest_transport is not None:
             # Internal resource coordinator only, never a profile capability.
             # Claim must supply the transport of this serial under this lock.
@@ -120,6 +121,11 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             # This read-only integration supplies no causal launch/exit token.
             # Keep it read-only even if the separate identity gate later opens.
             raise ValueError('guest_launch_ownership_unverified')
+        check_resource=None
+        run_terminal=None
+        if profile['package']=='com.pengyou.cloneapp':
+            from .run_resource import bound_run
+            check_resource,run_terminal=bindings.enter_context(bound_run(profile['serial'],lease,prepared,limits['max_seconds']))
         http = None
         session = None
         create_attempted = False
@@ -129,8 +135,10 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
         try:
             with runtime:
                 runtime.verify_live()
+                if check_resource:check_resource()
                 server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
                 http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
+                if check_resource:http.resource_guard=check_resource
                 watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
                     create_attempted = True
@@ -177,10 +185,14 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             clean = not cleanup_errors and stopped and (no_creation_sent or cleanup_confirmed and not (http and http.quarantined))
             if clean and not no_creation_sent:
                 try:
+                    if check_resource:check_resource()
                     binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session,
                                    exchange=http.cleanup_exchange)
-                    require(terminal_confirmed(trusted_receipt(runtime, lease, session), **binding),
+                    receipt=(run_terminal(runtime,session,http.cleanup_exchange) if run_terminal
+                             else trusted_receipt(runtime,lease,session))
+                    require(terminal_confirmed(receipt, **binding),
                             'driver_helper_terminal_unverified')
+                    if check_resource:check_resource()
                 except BaseException as exc:
                     clean = False
                     cleanup_failure('helper_terminal', exc, 'driver_helper_terminal_unverified')

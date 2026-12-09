@@ -16,6 +16,12 @@ class Sink:
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_resource_guard_revoked_before_wire(self):
+        c=self.client(Sink(),2)
+        def revoke():raise ValueError('driver_run_lease_changed')
+        c.resource_guard=revoke
+        with self.assertRaises(Halt):c.request('POST','/session',{},category='recovery')
+        self.assertFalse(c.may_have_sent);self.assertEqual(self.received,[])
     def setUp(self):
         self.received=[]; self.delay=0; test=self
         class Handler(BaseHTTPRequestHandler):
