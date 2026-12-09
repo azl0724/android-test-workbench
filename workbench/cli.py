@@ -222,15 +222,19 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     pages = None
+    entered = False
+    context = None
+    unstarted = {}
+    port = getattr(args, "appium_port", 4723)
     try:
-        opts = {"appium_port": args.appium_port} if args.appium_port != 4723 else {}
-        entered = False
+        opts = {"appium_port": port} if port != 4723 else {}
         if required_by_parent and (not args.serial or any(c.isspace() for c in args.serial)):
             raise ValueError('复跑须显式重填 --serial')
         for field in ('serial', 'rules', 'report', 'issue', 'check_saved_item'):
             if retry is not None and str(getattr(args, field, None)) == 'REENTER_' + field.upper():
                 raise ValueError('复跑参数尚未重填：--' + field.replace('_', '-'))
-        with device_factory(package, serial=selected, **opts) as device:
+        context = device_factory(package, serial=selected, **opts)
+        with context as device:
             entered = True
             result["environment"] = dict(device.metadata)
             capture = Evidence(root, device, bound_only=getattr(args, "page_evidence", False))
@@ -244,7 +248,9 @@ def execute(args, device_factory=AndroidDevice):
                 result["exploration"] = explore(device, package, max_pages=args.max_pages,
                                                 max_depth=args.max_depth, max_actions=args.max_actions,
                                                 evidence=capture, page_event=pages,
-                                                dispatches=result.get("navigation_dispatches"))
+                                                dispatches=result.get("navigation_dispatches"),
+                                                partial=result["exploration"], unstarted=unstarted)
+                unstarted.clear()
                 if args.check_saved_item:
                     from .probes import library_probe
                     rule, reason = library_probe(result["exploration"], args.check_saved_item)
@@ -271,12 +277,17 @@ def execute(args, device_factory=AndroidDevice):
                 checked = run_rules(device, package, rules, repeats=args.repeats, evidence=capture, progress=retain)
                 retain(checked)
     except (Exception, KeyboardInterrupt) as error:
+        if unstarted:
+            result["exploration"]["coverage"].extend(unstarted.values())
         if not entered:
             result["startup_failure_stage"] = "device_context_entry"
             result["retry_input_rule_hashes"] = handwritten
             result["retry_input_order"] = order
             result["retry_requires_serial"] = explicit
-            if args.appium_port == 4723 and not getattr(args, "page_evidence", False):
+            if getattr(context, "session_creation", None) == "unknown":
+                result["session_creation"] = "unknown"
+                result["evidence_notes"].append("会话创建结果未知，原会话待核实；未生成复跑命令")
+            elif port == 4723 and not getattr(args, "page_evidence", False):
                 result["retry_recipe"] = recipe
                 result["retry_recipe_digest"] = fingerprint(recipe)
         interrupted = any(a.get('interrupted') for r in result['validation']['coverage']
@@ -296,6 +307,11 @@ def execute(args, device_factory=AndroidDevice):
                     if any(v and str(v) in message for v in private):
                         message = type(error).__name__ + ': device initialization failed (private details omitted)'
             result["errors"].append(message)
+    cleanup = getattr(context, "cleanup_result", None)
+    if cleanup:
+        result["session_cleanup"] = cleanup
+        if cleanup != "delete_acknowledged" and cleanup not in result["errors"]:
+            result["errors"].append(cleanup)
     if (any(a.get('interrupted') for r in result['validation']['coverage'] for a in r.get('attempts', []))
             and 'KeyboardInterrupt' not in result['errors']):
         result['errors'].append('KeyboardInterrupt')

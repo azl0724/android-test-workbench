@@ -94,6 +94,12 @@ def _coverage(folder, data):
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
     rules = data["validation"].get("coverage", [])
+    groups = {}
+    if "rule_classifications" in data:
+        from .business_html import projected_rules
+        for r in projected_rules(data):
+            groups.setdefault(r["assertion_kind"], []).append(r)
+        rules = [r for r in groups.get("business", []) if r.get("attempts")]
     lines = _header("功能覆盖清单", data)
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]
@@ -108,8 +114,17 @@ def _coverage(folder, data):
     lines += ["", "## 业务功能验证", ""]
     if not rules:
         lines.append("暂无业务规则结果。")
-    for row in rules:
-        lines += [f"### {_literal(row['name'])}", "",
+    def detail_rows():
+        yield from rules
+        for kind, heading in (("navigation_reachability", "自动导航回放"), ("unknown", "分类待定")):
+            group = groups.get(kind, [])
+            if group:
+                count = sum(len(r.get("attempts", [])) for r in group)
+                lines.extend(["", f"## {heading}（不计业务判定）", "", f"尝试次数：{count}。"])
+                yield from group
+
+    for row in detail_rows():
+        lines += [f"### {_literal(row.get('name', row['rule_id']))}", "",
                   f"规则 {_literal(row['rule_id'])} · {_literal(STATUS.get(row['status'], row['status']))}", ""]
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("- " + _attempt_line(i, attempt))

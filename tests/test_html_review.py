@@ -48,7 +48,10 @@ class HTMLReviewTests(unittest.TestCase):
             _, first, _, _ = self.run_cli(root)
             rules = json.loads((first / "suggested-rules.json").read_text())["rules"]
             self.assertEqual(len(rules), 1)
-            code, _, data, html = self.run_cli(root, "--rules", str(first / "suggested-rules.json"), "--repeats", "2")
+            code, folder, data, html = self.run_cli(root, "--rules", str(first / "suggested-rules.json"), "--repeats", "2")
+            md = (folder / "coverage.md").read_text()
+            self.assertIn("执行 0 条业务规则", md)
+            self.assertIn("尝试次数：2", md)
             self.assertEqual(code, 0)
             self.assertEqual([a["status"] for a in data["validation"]["coverage"][0]["attempts"]], ["passed"] * 2)
             self.assertIn("无可判定用例", html)
@@ -68,7 +71,8 @@ class HTMLReviewTests(unittest.TestCase):
             rules[0]["steps"][-1] = {"expect_absent": {"text": "Missing"}}
             custom = root / "manual.json"
             custom.write_text(json.dumps({"rules": rules}))
-            code, _, _, html = self.run_cli(root, "--rules", str(custom), "--repeats", "2")
+            code, folder, _, html = self.run_cli(root, "--rules", str(custom), "--repeats", "2")
+            self.assertIn("执行 1 条业务规则", (folder/"coverage.md").read_text())
             self.assertEqual(code, 0)
             self.assertIn("1/1 (100.0%)", html)
             self.assertIn("导航尝试 0", html)

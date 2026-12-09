@@ -100,6 +100,8 @@ class AndroidDevice:
         self._path = None
         self._activity = None
         self._dirty = True
+        self.session_creation = "not_sent"
+        self.cleanup_result = None
 
     def __enter__(self):
         if self._path is not None:
@@ -129,6 +131,7 @@ class AndroidDevice:
             "appium:noReset": True,
             "appium:autoLaunch": False,
         }
+        self.session_creation = "unknown"
         session = self._api("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
         if not isinstance(session, dict) or not isinstance(session.get("sessionId"), str) or not session["sessionId"]:
             raise RuntimeError("Appium did not return a session ID")
@@ -137,14 +140,21 @@ class AndroidDevice:
         self._exit_unavailable = False
         self._path = "/session/" + quote(session["sessionId"], safe="")
         self._dirty = True
+        self.session_creation = "confirmed"
         return self
 
     def __exit__(self, exc_type, exc, traceback):
         try:
-            self._request("DELETE", "")
-        except Exception as cleanup_error:
+            self.cleanup_result = "delete_unconfirmed"
+            if self._request("DELETE", "") is not None:
+                self.cleanup_result = "delete_invalid_receipt"
+                raise RuntimeError(self.cleanup_result)
+            self.cleanup_result = "delete_acknowledged"
+        except (Exception, KeyboardInterrupt) as cleanup_error:
+            if isinstance(cleanup_error, TimeoutError):
+                self.cleanup_result = "delete_timeout"
             if exc is None:
-                raise
+                raise RuntimeError(self.cleanup_result) from cleanup_error
             exc.add_note(f"Session cleanup also failed: {cleanup_error}")
         finally:
             self._path = None

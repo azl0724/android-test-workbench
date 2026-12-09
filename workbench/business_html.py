@@ -168,6 +168,8 @@ def fault_attempt_counts(data, exp, total):
 
 def validated_recipe(data):
     """Never echo untrusted argv until every slot has a permitted meaning."""
+    if data.get("session_creation") == "unknown":
+        return None
     recipe = data.get('retry_recipe')
     if not isinstance(recipe, dict):
         return None
@@ -406,7 +408,9 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
                        "工作台设备初始化未完成；尚未进入 UI 测试。用户动作 0，业务断言 0。")
         startup = (f"<p>{status_text}"
                    f"失败点：{cell(data.get('errors', []))}。</p>"
-                   "<p>修复环境后以原参数重试；运行参数说明：<code>python -m workbench "
+                   + ("<p>原会话待核实；未取得收尾依据。参数说明：<code>python -m workbench "
+                      if data.get("session_creation") == "unknown" else
+                      "<p>修复环境后以原参数重试；运行参数说明：<code>python -m workbench ")
                    + ("retest" if data.get("mode") == "retest" else "run")
                    + " --help</code>。仅复核报告：在归档副本中执行 "
                    "<code>python -m workbench report report.json</code>（需无同名 HTML）。</p>")

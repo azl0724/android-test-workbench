@@ -235,7 +235,7 @@ def _screen(xml, package):
 
 
 def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None, page_event=None,
-            dispatches=None):
+            dispatches=None, partial=None, unstarted=None):
     """Map visible actions. max_actions counts new action attempts; restoration
     uses bounded, validated replays of paths no longer than max_depth. An optional
     evidence(name, xml) callback captures the current device while it is unchanged.
@@ -245,6 +245,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     if max_pages < 1 or min(max_depth, max_actions) < 0:
         raise ValueError("expected max_pages >= 1 and nonnegative depth and actions")
     pages, coverage, issues = [], [], []
+    if partial is not None:
+        partial.update(pages=pages, coverage=coverage, issues=issues)
     known = {}
     queue = deque()
     actions = navigation = 0
@@ -298,13 +300,17 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
 
     def report_fault(screen, xml, path):
         event = _issue_record(screen, package, path)
-        _capture(event, event["id"], evidence, xml, package)
         issues.append(event)
+        _capture(event, event["id"], evidence, xml, package)
 
     def add_page(screen, path, trail):
         pages.append(dict(id=screen.key, title=screen.title, path=path))
         known[screen.key] = screen
         queue.append((screen, path, trail))
+        if unstarted is not None:
+            for e in screen.entries:
+                unstarted[id(e)] = dict(page=screen.key, label=e.label,
+                    path=path + ([e.step] if e.step else []), status="skipped", reason="中断时尚未操作")
 
     def restore(trail):
         nonlocal navigation, current
@@ -378,15 +384,18 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 record(page.key, entry.label, next_path, status, reason, **extra)
             if entry.reason:
                 add("blocked", entry.reason)
+                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             if len(path) >= max_depth or actions >= max_actions:
                 add("skipped", "达到探索深度上限" if len(path) >= max_depth else "达到操作次数上限")
+                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             actions += 1
             try:
                 restore(trail)
             except Exception as exc:
                 add("blocked", "无法恢复入口页面：" + str(exc))
+                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             current = ""
             before_key = None
@@ -398,6 +407,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 if capture_session:
                     before_key = page.key
             try:
+                if unstarted is not None: unstarted.pop(id(entry), None)
                 dest, xml = _observe(device, package, observed_action)
             except Exception as exc:
                 add("blocked", "操作或读取界面失败：" + str(exc), **observations)
@@ -414,14 +424,6 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 current = ""
                 continue
             observed(dest.key)
-            if page_event and before_key and dest.key != before_key:
-                actual_path = next_path
-                if first_destination is None:
-                    first_destination = dest.key
-                    page_event("different_page_observed", navigation, before_key, dest.key, entry.step, xml, actual_path)
-                elif not returned and dest.key == root_key:
-                    returned = True
-                    page_event("home_observed_again", navigation, before_key, dest.key, entry.step, xml, actual_path)
             if dest.key == page.key:
                 add("same_page", "操作后可访问界面没有变化", target=dest.key)
             elif dest.key in known:
@@ -434,6 +436,13 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                     approved_paths.add(json.dumps(next_path, sort_keys=True))
                 add_page(dest, next_path, trail + [(entry.step, dest.key)])
                 add("explored", "动作确认后观察到新页面；变化原因未证" if page_event else "到达新页面", target=dest.key)
+            if page_event and before_key and dest.key != before_key:
+                if first_destination is None:
+                    first_destination = dest.key
+                    page_event("different_page_observed", navigation, before_key, dest.key, entry.step, xml, next_path)
+                elif not returned and dest.key == root_key:
+                    returned = True
+                    page_event("home_observed_again", navigation, before_key, dest.key, entry.step, xml, next_path)
     return result()
 
 
