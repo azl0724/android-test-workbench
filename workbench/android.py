@@ -11,7 +11,7 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
-from smoke_settings import adb, api, pick_device
+from smoke_settings import ConnectRefusedBeforeSend, DeleteHTTPUnconfirmed, adb, api, pick_device
 
 
 _ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
@@ -132,7 +132,11 @@ class AndroidDevice:
             "appium:autoLaunch": False,
         }
         self.session_creation = "unknown"
-        session = self._api("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
+        try:
+            session = self._api("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
+        except ConnectRefusedBeforeSend:
+            self.session_creation = "not_sent"
+            raise
         if not isinstance(session, dict) or not isinstance(session.get("sessionId"), str) or not session["sessionId"]:
             raise RuntimeError("Appium did not return a session ID")
         self._active_serial = serial
@@ -153,6 +157,12 @@ class AndroidDevice:
         except (Exception, KeyboardInterrupt) as cleanup_error:
             if isinstance(cleanup_error, TimeoutError):
                 self.cleanup_result = "delete_timeout"
+            elif isinstance(cleanup_error, DeleteHTTPUnconfirmed):
+                self.cleanup_result = str(cleanup_error)
+            elif isinstance(cleanup_error, KeyboardInterrupt):
+                self.cleanup_result = "delete_interrupted_KeyboardInterrupt"
+                if exc is None:
+                    raise
             if exc is None:
                 raise RuntimeError(self.cleanup_result) from cleanup_error
             exc.add_note(f"Session cleanup also failed: {cleanup_error}")
@@ -238,9 +248,12 @@ class AndroidDevice:
         return key
 
     def tap(self, selector):
+        return self.tap_dispatched(selector, lambda send: send())
+
+    def tap_dispatched(self, selector, dispatch):
         element = quote(self._one(_selector(selector)), safe="")
         self._require_target()
-        self._request("POST", f"/element/{element}/click", {})
+        dispatch(lambda: self._request("POST", f"/element/{element}/click", {}))
         self._dirty = True
 
     def tap_observed(self, selector, validate_source, session, dispatch):

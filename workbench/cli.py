@@ -11,7 +11,7 @@ from uuid import uuid4
 import xml.etree.ElementTree as ET
 
 from .android import AndroidDevice
-from smoke_settings import DeviceSelectionError
+from smoke_settings import ConnectRefusedBeforeSend, DeviceSelectionError
 from .explore import explore
 from .rules import load_rules, run_rules, rule_kind
 from . import retry_contract
@@ -267,7 +267,8 @@ def execute(args, device_factory=AndroidDevice):
                                                             "steps":[], "actual":reason}]})
             elif issue["kind"] != "business_assertion":
                 from .explore import replay_fault
-                result["exploration"] = replay_fault(device, package, issue, repeats=args.repeats, evidence=capture)
+                result["exploration"] = replay_fault(device, package, issue, repeats=args.repeats,
+                    evidence=capture, progress=lambda snapshot: result.update(exploration=snapshot))
             if rules and (issue is None or issue["kind"] == "business_assertion"):
                 result['validation']['execution_started'] = True
                 prior = {field: list(result['validation'][field]) for field in ('coverage', 'issues')}
@@ -281,6 +282,8 @@ def execute(args, device_factory=AndroidDevice):
             result["exploration"]["coverage"].extend(unstarted.values())
         if not entered:
             result["startup_failure_stage"] = "device_context_entry"
+            if isinstance(error, ConnectRefusedBeforeSend):
+                result.update(session_creation="not_sent", connection_failure_stage="tcp_connect")
             result["retry_input_rule_hashes"] = handwritten
             result["retry_input_order"] = order
             result["retry_requires_serial"] = explicit

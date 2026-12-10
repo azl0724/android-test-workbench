@@ -93,13 +93,11 @@ def _coverage(folder, data):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
-    rules = data["validation"].get("coverage", [])
+    from .business_html import projected_rules
     groups = {}
-    if "rule_classifications" in data:
-        from .business_html import projected_rules
-        for r in projected_rules(data):
-            groups.setdefault(r["assertion_kind"], []).append(r)
-        rules = [r for r in groups.get("business", []) if r.get("attempts")]
+    for r in projected_rules(data):
+        groups.setdefault(r["assertion_kind"], []).append(r)
+    rules = [r for r in groups.get("business", []) if r.get("attempts")]
     lines = _header("功能覆盖清单", data)
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]

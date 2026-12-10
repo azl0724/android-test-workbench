@@ -56,6 +56,22 @@ class HTMLReviewTests(unittest.TestCase):
             self.assertEqual([a["status"] for a in data["validation"]["coverage"][0]["attempts"]], ["passed"] * 2)
             self.assertIn("无可判定用例", html)
             self.assertIn("导航尝试 2", html)
+            incomplete = copy.deepcopy(data)
+            del incomplete["rule_classifications"]
+            old_nav = copy.deepcopy(incomplete)
+            old_nav.pop("rule_hashes")
+            old_nav["exploration"].pop("suggested_rules",None)
+            old_nav["validation"].pop("execution_started")
+            old_nav["validation"]["coverage"][0].pop("rule_hash")
+            for subset, heading in ((incomplete,"分类待定"),(old_nav,"自动导航回放")):
+                out=root/heading
+                out.mkdir()
+                write_report(out,subset,html_report=True)
+                md=(out/"coverage.md").read_text()
+                self.assertIn("执行 0 条业务规则",md)
+                self.assertIn("## "+heading,md)
+                self.assertIn("尝试次数：2",md)
+                self.assertIn("无可判定用例",(out/"report.html").read_text())
             before = copy.deepcopy(data)
             self.assertIn("无可判定用例", render(data))
             bad = copy.deepcopy(data)
@@ -76,6 +92,21 @@ class HTMLReviewTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("1/1 (100.0%)", html)
             self.assertIn("导航尝试 0", html)
+
+            generated = json.loads((first / "suggested-rules.json").read_text())["rules"]
+            rules[0]["id"] = "manual.control"
+            custom.write_text(json.dumps({"rules": generated + rules}))
+            _, folder, both, html = self.run_cli(root,"--rules",str(custom),"--repeats","2")
+            self.assertIn("导航尝试 2",html)
+            self.assertIn("1/1 (100.0%)",html)
+            self.assertIn("执行 1 条业务规则",(folder/"coverage.md").read_text())
+            del both["rule_classifications"]
+            out=root/"both-incomplete"; out.mkdir()
+            write_report(out,both,html_report=True)
+            md=(out/"coverage.md").read_text()
+            self.assertIn("执行 0 条业务规则",md)
+            self.assertIn("尝试次数：4",md)
+            self.assertIn("无可判定用例",(out/"report.html").read_text())
 
     def test_configured_difference_does_not_duplicate_coverage_or_change_input(self):
         data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"execution_started": False, "coverage": [

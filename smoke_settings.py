@@ -1,6 +1,7 @@
 """Launch Android Settings or an installed app and check its visible labels."""
 
 import argparse
+from http.client import HTTPConnection
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 def adb(*args):
@@ -49,6 +50,27 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class ConnectRefusedBeforeSend(RuntimeError):
+    """Only produced at TCP connect, never for a lost HTTP response."""
+
+
+class _LoopbackConnection(HTTPConnection):
+    def connect(self):
+        try:
+            super().connect()
+        except ConnectionRefusedError as exc:
+            raise ConnectRefusedBeforeSend("loopback_connect_refused_before_send") from exc
+
+
+class _LoopbackHandler(HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_LoopbackConnection, request)
+
+
+class DeleteHTTPUnconfirmed(RuntimeError):
+    pass
+
+
 def api(method, path, body=None, *, port=4723):
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("Invalid local Appium port")
@@ -56,7 +78,9 @@ def api(method, path, body=None, *, port=4723):
     request = Request(f"http://127.0.0.1:{port}" + path, data=data, method=method,
                       headers={"Content-Type": "application/json"})
     try:
-        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=120) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect(), _LoopbackHandler()).open(request, timeout=120) as response:
+            if method == "DELETE" and response.status != 200:
+                raise DeleteHTTPUnconfirmed(f"delete_http_{response.status}")
             return json.load(response)["value"]
     except HTTPError as exc:
         raise RuntimeError(f"{method} {path}: {exc.read().decode(errors='replace')}") from exc

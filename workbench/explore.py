@@ -256,16 +256,20 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     returned = False
     operations = [] if dispatches is None else dispatches
 
-    def dispatch(step, source, send):
+    def dispatch(step, source, send, pending=None):
         nonlocal navigation
         navigation += 1
-        if not page_event:
-            return send()
-        op = dict(number=navigation, step=step, last_observed_page=source, receipt="unknown",
-                  subsequently_observed_page=None, transition_cause="unproven")
-        operations.append(op)
+        if pending is not None:
+            pending.update(status="blocked", dispatch_state="unknown", reason="请求已派发，结果未知")
+        if page_event:
+            op = dict(number=navigation, step=step, last_observed_page=source, receipt="unknown",
+                      subsequently_observed_page=None, transition_cause="unproven")
+            operations.append(op)
         reply = send()
-        op["receipt"] = "acknowledged"
+        if page_event:
+            op["receipt"] = "acknowledged"
+        if pending is not None:
+            pending.update(dispatch_state="acknowledged", reason="操作获确认，目的页待观察")
         return reply
 
     def observed(key):
@@ -275,7 +279,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     def record(page, label, path, status, reason, **extra):
         coverage.append(dict(page=page, label=label, path=path, status=status, reason=reason, **extra))
 
-    def perform(step, source=None, observations=None):
+    def perform(step, source=None, observations=None, pending=None):
         nonlocal navigation
         if page_event and "tap" in step:
             guarded = getattr(device, "tap_observed", None)
@@ -290,13 +294,20 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                         sum(e.step == step and not e.reason for e in live.entries) != 1):
                     raise RuntimeError("navigation_source_or_entry_changed")
             verify(device.source())
-            guarded(step["tap"], verify, session, lambda send: dispatch(step, source, send))
+            guarded(step["tap"], verify, session, lambda send: dispatch(step, source, send, pending))
             return session
         if page_event and "scroll" in step:
-            device.scroll(step["scroll"], dispatch=lambda send: dispatch(step, source, send))
+            device.scroll(step["scroll"], dispatch=lambda send: dispatch(step, source, send, pending))
+            return
+        if pending is not None and "tap" in step and hasattr(device, "tap_dispatched"):
+            device.tap_dispatched(step["tap"], lambda send: dispatch(step, source, send, pending))
             return
         navigation += 1
+        if pending is not None:
+            pending.update(status="blocked", dispatch_state="unknown", reason="适配器调用中，派发未证")
         _perform(device, step)
+        if pending is not None:
+            pending.update(dispatch_state="acknowledged", reason="操作获确认，目的页待观察")
 
     def report_fault(screen, xml, path):
         event = _issue_record(screen, package, path)
@@ -382,32 +393,32 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                     extra["leaf_action_label"] = entry.leaf_action_label
                     extra["leaf_action_selector"] = entry.leaf_action_selector
                 record(page.key, entry.label, next_path, status, reason, **extra)
+                if unstarted is not None: unstarted.pop(id(entry), None)
             if entry.reason:
                 add("blocked", entry.reason)
-                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             if len(path) >= max_depth or actions >= max_actions:
                 add("skipped", "达到探索深度上限" if len(path) >= max_depth else "达到操作次数上限")
-                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             actions += 1
             try:
                 restore(trail)
             except Exception as exc:
                 add("blocked", "无法恢复入口页面：" + str(exc))
-                if unstarted is not None: unstarted.pop(id(entry), None)
                 continue
             current = ""
             before_key = None
             capture_session = None
             observations = {}
+            pending = unstarted.get(id(entry)) if unstarted is not None else None
+            if pending is not None:
+                pending.update(dispatch_state="not_sent", reason="操作尚未派发")
             def observed_action():
                 nonlocal before_key, capture_session
-                capture_session = perform(entry.step, page.key, observations)
+                capture_session = perform(entry.step, page.key, observations, pending)
                 if capture_session:
                     before_key = page.key
             try:
-                if unstarted is not None: unstarted.pop(id(entry), None)
                 dest, xml = _observe(device, package, observed_action)
             except Exception as exc:
                 add("blocked", "操作或读取界面失败：" + str(exc), **observations)
@@ -552,7 +563,7 @@ def _replay_attempt(device, package, issue, number, evidence):
     return dict(status="not_observed", step=step_index, reason="走完原路径，本轮未观察到记录的系统异常")
 
 
-def replay_fault(device, package, issue, *, repeats=1, evidence=None):
+def replay_fault(device, package, issue, *, repeats=1, evidence=None, progress=None):
     """Replay only actions still permitted on the live screen of the same app."""
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")
@@ -560,13 +571,21 @@ def replay_fault(device, package, issue, *, repeats=1, evidence=None):
             or not isinstance(issue.get("id"), str) or not re.fullmatch(r"UI-[0-9a-f]{12}", issue["id"])
             or issue.get("package") != package or not isinstance(issue.get("path"), list)):
         raise ValueError("Expected a recorded system fault for the selected package")
-    attempts = [dict(_replay_attempt(device, package, issue, n, evidence), attempt=n)
-                for n in range(1, repeats + 1)]
+    attempts = []
+    for n in range(1, repeats + 1):
+        attempts.append(dict(_replay_attempt(device, package, issue, n, evidence), attempt=n))
+        snapshot = _fault_result(issue, attempts, repeats)
+        if progress is not None:
+            progress(snapshot)
+    return snapshot
+
+
+def _fault_result(issue, attempts, repeats):
     counts = Counter(a["status"] for a in attempts)
     status = next(iter(counts)) if len(counts) == 1 else "mixed"
-    observed = repeats - counts["blocked"]
+    observed = len(attempts) - counts["blocked"]
     row = dict(page="", label=issue.get("title", "系统异常复测"), path=issue["path"], status=status,
-               attempts=attempts, reason=f"复现 {counts['reproduced']}/{observed} 次，受阻 {counts['blocked']} 次")
+               attempts=list(attempts), reason=f"复现 {counts['reproduced']}/{observed} 次，受阻 {counts['blocked']} 次")
     reproduced = []
     if counts["reproduced"]:
         files = []
@@ -579,8 +598,8 @@ def replay_fault(device, package, issue, *, repeats=1, evidence=None):
         current = next(a for a in reversed(attempts) if a["status"] == "reproduced")
         item.update(actual=current["actual"], dialog=current["dialog"], attribution=current["reason"],
                     exit_detail=current["exit_detail"], signal=current["signal"])
-        item.update(attempts=repeats, observed=observed, failures=counts["reproduced"],
+        item.update(attempts=len(attempts), observed=observed, failures=counts["reproduced"],
                     occurrences=counts["reproduced"], evidence=files)
         reproduced.append(item)
     return dict(pages=[], issues=reproduced, coverage=[row], limits={"repeats": repeats},
-                summary=dict(attempts=repeats, statuses=dict(counts)))
+                summary=dict(attempts=len(attempts), statuses=dict(counts)))
