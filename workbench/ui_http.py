@@ -6,6 +6,7 @@ admit the server, scope, command and lifecycle. No retry, proxy or redirect.
 import hashlib
 import http.client
 import json
+import math
 import secrets
 import socket
 import threading
@@ -144,9 +145,12 @@ class DeadlineHTTP:
                         self.decisions[key] = "preparing"
                     connection.connect((self.host, self.port))
                     connection.setblocking(False)
+                    binding_end = None
                     if self.resource_guard is not None:
                         try:
-                            self.resource_guard(end)
+                            binding_end = self.resource_guard(end)
+                            if type(binding_end) is not float or not math.isfinite(binding_end):
+                                raise ValueError('driver_run_binding_unverified')
                             if time.monotonic()>=end:raise ValueError('driver_run_provider_deadline')
                         except (ValueError,OSError,Halt) as exc:
                             with self.lock:
@@ -161,7 +165,13 @@ class DeadlineHTTP:
                     with self.lock:
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
-                        if time.monotonic() >= end or not cleanup and self.revoked:
+                        now = time.monotonic()
+                        if binding_end is not None and now >= binding_end:
+                            status, failure = 'not_sent_binding_invalid', 'driver_run_binding_expired'
+                            self.quarantined = True
+                            self.decisions[key] = status
+                            raise Halt(failure)
+                        if now >= end or not cleanup and self.revoked:
                             status, failure = "not_sent_deadline", "time_limit"
                             self.decisions[key] = status
                         else:

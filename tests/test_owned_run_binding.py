@@ -28,8 +28,10 @@ class OwnedBindingTests(unittest.TestCase):
             finally:events.append('unbind')
         with patch.object(rr,'retained_selection',selection):
             sources=Mock(phase=bind,exchange=lambda op,fields,end: fields if op=='terminal' else live())
-            with rr._selected_scope('fixture',lease,sources,live,time.monotonic()+10) as (check,terminal):
-                check();self.assertEqual(events,['open','bind'])
+            binding_end=time.monotonic()+10
+            with rr._selected_scope('fixture',lease,sources,live,binding_end) as (check,terminal):
+                self.assertEqual(check(binding_end+10),binding_end)
+                self.assertEqual(events,['open','bind'])
                 self.assertEqual(terminal(Mock(url='endpoint'),'fixture','exchange'),
                                  dict(endpoint='endpoint',session='fixture',exchange='exchange'))
                 invalid.append(1)

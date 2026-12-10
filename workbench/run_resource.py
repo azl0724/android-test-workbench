@@ -77,6 +77,8 @@ def _selected_scope(serial,lease,sources,live,end):
             live();guard();sources.exchange('check',{},end if send_end is None else min(end,send_end));guard();live()
             if select.select([sock],[],[sock],0)!= ([],[],[]):
                 raise ValueError('driver_run_selection_changed')
+            # The send mutex may still be contended after this witness check.
+            return end
         try:
             check()
             def terminal(runtime,session,exchange):

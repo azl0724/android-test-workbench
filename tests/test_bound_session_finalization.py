@@ -73,6 +73,20 @@ class FinalizationTests(unittest.TestCase):
             def check(end=None):
                 if end is not None and mode=='invalid':raise ValueError('driver_run_lease_changed')
                 if end is not None and mode=='late_send':pending.exchange('check',{},end)
+                if end is not None and mode in ('lock_expired','lock_valid') and not peers:
+                    held=threading.Event();checked=threading.Event()
+                    def contend():
+                        with client[0].lock:
+                            held.set()
+                            if checked.wait(2):time.sleep(.15)
+                    worker=threading.Thread(target=contend);worker.start()
+                    self.addCleanup(worker.join)
+                    self.assertTrue(held.wait(1))
+                    binding_end=time.monotonic()+(.05 if mode=='lock_expired' else 3)
+                    peers.append('checked')
+                    checked.set()
+                    return binding_end
+                return end
             def terminal(runtime,session,exchange):
                 receipt=owned_end(None,None,session)
                 for event in receipt['events']:
@@ -88,6 +102,13 @@ class FinalizationTests(unittest.TestCase):
                 self.assertFalse(list((e.root/'out').glob('*-driver-private/lifecycle-final.json')))
                 if mode in ('exit','both'):raise OSError('fixture exit failure')
         with ExitStack() as s:
+            if mode in ('lock_expired','lock_valid'):
+                from workbench.ui_http import DeadlineHTTP
+                client=[]
+                def capture(*args):
+                    client.append(DeadlineHTTP(*args))
+                    return client[-1]
+                s.enter_context(patch('workbench.driver_session.DeadlineHTTP',capture))
             s.enter_context(patch.dict(os.environ,HOME=str(e.root)))
             lease=DeviceLease(e.profile['serial'])
             for name in ('verify_code','verify_toolchain'):
@@ -113,7 +134,10 @@ class FinalizationTests(unittest.TestCase):
                 if mode.startswith('late'):
                     worker.join(2);self.assertEqual(lock_samples,['busy','free'])
             report=json.loads(next((e.root/'out').glob('*/report.json')).read_bytes())
-            clean=mode=='ok';self.assertEqual(code,0 if clean else 2)
+            if mode=='lock_expired':
+                self.assertEqual(peers,['checked'])
+                self.assertEqual(requests,[])
+            clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
             self.assertEqual(json.loads(next(lease.directory.glob('*.state')).read_text())['status'],'clean' if clean else 'active')
             if mode=='late_prepare':
                 self.assertEqual(peers,['reserve','ready']);self.assertEqual(requests,[])
@@ -123,13 +147,14 @@ class FinalizationTests(unittest.TestCase):
             final=json.loads(next((e.root/'out').glob('*-driver-private/lifecycle-final.json')).read_bytes())
             self.assertEqual(final['clean_decision'],clean)
             self.assertEqual(exit_states,['active'])
-            if mode in ('invalid','late_send'):
+            if mode in ('invalid','late_send','lock_expired'):
                 self.assertEqual(requests,[]);self.assertTrue(final['transport_quarantined'] and final['no_creation_sent'])
                 self.assertTrue(report['cleanup_status']['quarantined'])
                 events=[json.loads(line)['data'] for line in next((e.root/'out').glob('*-driver-private/journal.jsonl')).read_bytes().splitlines() if json.loads(line)['kind']=='terminal']
                 self.assertEqual(len(events),1);self.assertEqual(events[0]['status'],'not_sent_binding_invalid')
                 self.assertFalse(events[0]['transport_sent'])
                 self.assertEqual(report['errors'],[events[0]['reason']])
+                if mode=='lock_expired':self.assertEqual(events[0]['reason'],'driver_run_binding_expired')
                 if mode=='late_send':self.assertEqual(peers,['check'])
             else:
                 self.assertEqual(requests,['POST','DELETE']);self.assertEqual(phases,['terminal','exit'])
@@ -140,3 +165,9 @@ class FinalizationTests(unittest.TestCase):
     def test_cases(self):
         for mode in ('ok','exit','both','invalid','late_prepare','late_send'):
             with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_binding_expires_while_waiting_for_send_lock(self):
+        self.exercise('lock_expired')
+
+    def test_binding_outlasts_send_lock_wait(self):
+        self.exercise('lock_valid')
