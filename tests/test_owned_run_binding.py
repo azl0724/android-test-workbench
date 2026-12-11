@@ -38,7 +38,10 @@ class OwnedBindingTests(unittest.TestCase):
 
     def test_retained_scope_witness_continuity_and_release(self):
         token,peer=socket.socketpair();self.addCleanup(token.close);self.addCleanup(peer.close)
-        events=[]; invalid=[]; lease=object()
+        from workbench.device_lease import DeviceLease
+        import tempfile
+        events=[]; invalid=[]
+        lease=self.enterContext(DeviceLease('fixture',self.enterContext(tempfile.TemporaryDirectory())))
         def live():
             if invalid:raise ValueError('changed')
         @contextmanager
@@ -68,6 +71,31 @@ class OwnedBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'released'):check()
             with self.assertRaisesRegex(ValueError,'released'):terminal('runtime','fixture','exchange')
             self.assertEqual(events,['open','bind','unbind','close'])
+
+    def test_private_watch_pins_generation_and_never_consumes_selection(self):
+        import tempfile
+        from workbench.device_lease import DeviceLease
+        for fault in ('data','eof','lease','inode','deadline'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as root, DeviceLease('fixture',root) as lease:
+                selected, peer=socket.socketpair()
+                end=time.monotonic()+5
+                with selected, peer, rr.watch_selection(lease,selected,17,end) as check:
+                    check(end)
+                    if fault=='data':
+                        peer.sendall(b'x')
+                    elif fault=='eof':
+                        peer.close()
+                    elif fault=='lease':
+                        lease.verification_key='changed'
+                    elif fault=='inode':
+                        os.rename(lease.directory/(lease.key+'.lock'),lease.directory/'old')
+                        (lease.directory/(lease.key+'.lock')).touch(mode=0o600)
+                    with self.assertRaises((ValueError,OSError)):
+                        check(0 if fault=='deadline' else end)
+                    if fault=='data':
+                        selected.settimeout(1)
+                        self.assertEqual(selected.recv(1),b'x')
+                    with self.assertRaises((ValueError,OSError)):check(end)
 
     def test_normal_run_missing_production_verifier_precedes_lock_prompt_or_start(self):
         from test_driver_entry import EntryTests

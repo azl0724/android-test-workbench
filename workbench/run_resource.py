@@ -10,6 +10,7 @@ from .resource_nomination import _Nomination
 from .transport_selection import retained_selection
 from .run_provider_channel import RunProviderChannel
 from .run_helper_builds import observe_builds
+from .run_selection_watch import watch_selection
 
 
 @dataclass(frozen=True,slots=True)
@@ -67,6 +68,7 @@ def _selected_scope(serial,lease,sources,live,end):
         if reply.get('reply')!='OKAY' or type(tid)!=int or not 0<tid<2**64:
             raise ValueError('resource_transport_unconfirmed')
         guard();live()
+        witness=stack.enter_context(watch_selection(lease,sock,tid,end))
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.
@@ -75,9 +77,11 @@ def _selected_scope(serial,lease,sources,live,end):
         active=True
         def check(send_end=None):
             if not active:raise ValueError('driver_run_binding_released')
-            live();guard();sources.exchange('check',{},end if send_end is None else min(end,send_end));guard();live()
+            limit=end if send_end is None else min(end,send_end)
+            live();guard();sources.exchange('check',{},limit);guard();live()
             if select.select([sock],[],[sock],0)!= ([],[],[]):
                 raise ValueError('driver_run_selection_changed')
+            witness(limit)
             # The send mutex may still be contended after this witness check.
             return end
         try:
