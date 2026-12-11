@@ -150,7 +150,8 @@ def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=
                     if ready or errors:
                         raise ValueError('helper_build_unsolicited_reply')
 
-                guard = wire_guard(lease, key, before_send, generation=generation, final=final)
+                guard = wire_guard(lease, key, before_send, generation=generation, final=final,
+                                   permission=getattr(check,'permission',None))
                 _service(sock, 'host:tport:serial:' + serial, deadline, guard)
                 if struct.unpack('=Q', _recv(sock, 8, deadline))[0] != transport:
                     raise ValueError('helper_build_transport_changed')

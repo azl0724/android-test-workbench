@@ -16,7 +16,7 @@ import struct
 import threading
 import time
 
-from .guest_baseline import _remaining, _recv
+from .guest_baseline import ServiceGeneration, _remaining, _recv
 from .run_provider_channel import RunProviderChannel
 from .ui_profile import owned_adb_options
 
@@ -61,6 +61,8 @@ class Coordinator:
         self.state = 'new'
         self.selected = None
         self.ticket = None
+        self.authority = None
+        self.cleanup_error = None
         self.used_nonce = None
         self.stable()
 
@@ -71,41 +73,74 @@ class Coordinator:
                  and self.lease.key==self.plan.resource==self.plan.station.resource
                  and self.plan.station.grant==self.plan.grant)
 
-    def attach(self, endpoint, sock, tid):
+    def attach(self, endpoint, sock, tid, verify_peer):
         self.stable()
         _require(self.state=='ready' and self.selected is None and
                  threading.get_ident()==self.plan.thread and type(tid) is int and 0<tid<2**64)
         owned_adb_options(endpoint.address)
-        _require(sock.getpeername()==endpoint.address)
+        _require(sock.getpeername()==endpoint.address and callable(verify_peer))
+        self.verify_peer=verify_peer
         self.selected = endpoint, sock, tid
 
     def current(self):
-        self.stable()
-        endpoint, sock, tid = self.selected
-        _require(self.ticket.current(endpoint, tid, self.end) is True)
+        endpoint, _, _ = self.selected
         with endpoint.generation.sending(self.end):
-            _require(sock.getpeername()==endpoint.address and
-                     select.select([sock],[],[sock],0)==([],[],[]))
+            with self.permission(self.end):
+                pass
+
+    @contextmanager
+    def permission(self, limit, *, binding=False):
+        # Caller holds lease and endpoint generation. The station must revoke
+        # this exact, independent generation before withdrawing the ticket.
+        endpoint,sock,tid=self.selected
+        _require(type(self.authority) is ServiceGeneration and
+                 self.authority is not endpoint.generation)
+        with self.authority.sending(limit):
+            if binding:
+                self.verify_peer(limit)
+            else:
+                _require(self.state in ('bound','before','after','started','terminal')
+                         and self.ticket.current(endpoint,tid,limit) is True)
             self.stable()
+            _require(self.ticket.generation is self.authority and sock.getpeername()==endpoint.address
+                     and select.select([sock],[],[sock],0)==([],[],[]))
+            _remaining(limit)
+            yield
+
+    @contextmanager
+    def commit(self, limit, *, binding=False):
+        if self.selected is None:
+            raise ValueError('driver_run_provider_closed')
+        endpoint,_,_=self.selected
+        with self.lease._claim_lock(limit,time.monotonic), endpoint.generation.sending(limit):
+            with self.permission(limit,binding=binding):
+                yield
 
     def request(self, op, fields):
         self.stable()
         _require(type(fields) is dict and (not fields or op in ('reserve','bind','helper_authority')))
         if op=='reserve':
             _require(self.state=='new' and fields==dict(resource=self.plan.resource,lease=self.key))
+            self.state='reserving'
             self.ticket=self.plan.station.reserve(self.plan.resource,self.key,self.end)
+            _require(self.ticket is not None)
+            self.authority=self.ticket.generation
+            _require(type(self.authority) is ServiceGeneration)
             self.state='reserved'
         elif op=='ready':
-            _require(self.state=='reserved' and self.ticket.ready(self.end) is True)
+            _require(self.state=='reserved')
+            with self.authority.sending(self.end):
+                _require(self.ticket.ready(self.end) is True)
             self.state='ready'
         elif op=='bind':
             _require(self.state=='ready' and self.selected is not None)
             endpoint,sock,tid=self.selected
             _require(type(fields.get('transport')) is int and fields==dict(
                 transport=tid,local=list(sock.getsockname()),peer=list(endpoint.address)))
-            _require(self.ticket.bind(endpoint,sock,tid,self.end) is True)
-            self.current()
+            with self.commit(self.end,binding=True):
+                _require(self.ticket.bind(endpoint,sock,tid,self.end) is True)
             self.state='bound'
+            self.current()
         elif op=='unbind':
             _require(self.state in ('bound','before','after','started','terminal'))
             _require(self.ticket.unbind(self.end) is True)
@@ -169,14 +204,30 @@ class Coordinator:
                         self.end=session_end
                     raw=json.dumps([seq,op,result],allow_nan=False,separators=(',',':')).encode()
                     _require(len(raw)<=16384)
-                    peer.settimeout(_remaining(min(limit,session_end)))
-                    peer.sendall(struct.pack('!I',len(raw))+raw)
-            except Exception:
+                    deadline=min(limit,session_end)
+                    wire=struct.pack('!I',len(raw))+raw
+                    if op in ('bind','check','helper_authority','started','terminal'):
+                        endpoint,_,_=self.selected
+                        peer.setblocking(False)
+                        with endpoint.generation.sending(deadline),self.permission(deadline):
+                            _require(peer.send(wire)==len(wire))
+                    else:
+                        peer.settimeout(_remaining(deadline))
+                        peer.sendall(wire)
+            except BaseException:
                 # EOF, invalid state or failure: no reply and no retry.
                 return
             finally:
-                if self.ticket is not None and self.state!='released':
-                    self.ticket.revoke()
+                try:
+                    if self.ticket is not None and self.state!='released':
+                        if type(self.authority) is ServiceGeneration:
+                            self.authority.revoke()
+                        _require(self.ticket.revoke() is True)
+                    elif self.state=='reserving':
+                        _require(self.plan.station.revoke_reservation(
+                            self.plan.resource,self.key,self.end) is True)
+                except BaseException as exc:
+                    self.cleanup_error=type(exc).__name__
 
 
 @contextmanager
@@ -190,10 +241,20 @@ def serve_run(plan, lease, end):
         channel.coordinator=coordinator
         worker=threading.Thread(target=coordinator.serve,args=(peer,),daemon=True)
         worker.start()
+        primary=None
         try:
             yield channel
+        except BaseException as exc:
+            primary=exc
+            raise
         finally:
             local.close()
             worker.join(max(0,min(1,end-time.monotonic())))
-            if worker.is_alive():
-                raise ValueError('driver_local_coordinator_pending')
+            pending=worker.is_alive()
+            if pending or coordinator.cleanup_error:
+                reason='driver_local_coordinator_pending' if pending else 'driver_provider_revoke_unconfirmed'
+                error=primary if primary is not None else ValueError(reason)
+                error.driver_cleanup_errors=getattr(error,'driver_cleanup_errors',[])+[
+                    dict(phase='provider_revoke',type='TimeoutError' if pending else coordinator.cleanup_error,
+                         reason=reason)]
+                if primary is None:raise error

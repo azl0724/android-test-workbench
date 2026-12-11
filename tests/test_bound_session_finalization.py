@@ -35,6 +35,12 @@ class FinalizationTests(unittest.TestCase):
                 short=mode=='short_'+self.command
                 if short:raw=raw.ljust(61 if self.command=='POST' else 15)
                 self.send_response(202 if mode=='accepted' and self.command=='DELETE' else 200)
+                if mode.startswith('chunk_'):
+                    self.send_header('Transfer-Encoding','chunked')
+                    self.end_headers()
+                    wire=('%x\r\n'%len(raw)).encode()+raw+b'\r\n0\r\n\r\n'
+                    self.wfile.write(wire[:-2] if mode=='chunk_'+self.command else wire)
+                    return
                 self.send_header('Content-Length',str(len(raw)+int(short)))
                 self.end_headers();self.wfile.write(raw)
             def do_POST(self):self.respond({'sessionId':'fixture'})
@@ -273,7 +279,7 @@ class FinalizationTests(unittest.TestCase):
             if mode=='lock_expired':
                 self.assertEqual(peers,['checked'])
                 self.assertEqual(requests,[])
-            clean=mode in ('ok','lock_valid','terminal_early');self.assertEqual(code,0 if clean else 2)
+            clean=mode in ('ok','lock_valid','terminal_early','chunk_ok');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
             if mode in ('seal_before','seal_after','seal_after_io','seal_published'):
                 import subprocess, sys
@@ -368,9 +374,9 @@ except LeaseBlocked as e: print(e)
                 self.assertEqual(report['cleanup_errors'][0]['phase'],'lease_finish')
                 return
             self.assertEqual(exit_states,['active'])
-            if mode in ('short_POST','short_DELETE','accepted','terminal_late'):
-                self.assertEqual(requests,['POST'] if mode=='short_POST' else ['POST','DELETE'])
-                self.assertEqual(exploration.call_count,0 if mode=='short_POST' else 1)
+            if mode in ('short_POST','short_DELETE','chunk_POST','chunk_DELETE','accepted','terminal_late'):
+                self.assertEqual(requests,['POST'] if mode.endswith('_POST') else ['POST','DELETE'])
+                self.assertEqual(exploration.call_count,0 if mode.endswith('_POST') else 1)
                 status=report['cleanup_status']
                 self.assertTrue(status['quarantined'])
                 self.assertEqual(status['delete_confirmed'],mode=='terminal_late')
@@ -409,6 +415,10 @@ except LeaseBlocked as e: print(e)
 
     def test_complete_framing_and_delete_status(self):
         for mode in ('short_POST','short_DELETE','accepted','ok'):
+            with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_chunk_final_empty_line_required(self):
+        for mode in ('chunk_POST','chunk_DELETE','chunk_ok'):
             with self.subTest(mode=mode):self.exercise(mode)
 
     def test_terminal_within_original_delete_window(self):

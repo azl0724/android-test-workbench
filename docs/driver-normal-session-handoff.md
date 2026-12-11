@@ -171,3 +171,26 @@ temporary copy. Its owner is synthetic. No trusted owner is attached by the
 installed runtime; its pin, capability policy and session gate are unchanged.
 An independent station must bind the child and peer to the actual lease and
 provide live Android exit evidence before any production integration.
+
+The detached owner must reserve the exact scope, peer handle and proxy
+before launch, with an AbortSignal and an absolute performance.now()
+deadline. Open must return ok=true, status 200, a nonempty sessionId and
+the identical scope, instance and peer. Close must acknowledge that same
+tuple and session. Cancellation during launch or open permanently prevents
+promotion to live. ownedProgress is local recovery bookkeeping: began
+means a call was entered, not that Android acted. Only the original owner
+can reconcile ambiguity; the adapter never guesses a stop target.
+
+The local station ticket must own a distinct ServiceGeneration, revoked
+before withdrawing permission. Bind and nonblocking sends are serialized
+against lease release, endpoint and ticket revocation in that order. The
+station's current check must be non-mutating and must not reacquire its
+generation lock. If reserve loses its result the station must reconcile
+by the original resource and lease only (revoke_reservation); revoke
+and release are separate outcomes. These requirements do not enroll a
+station. An attended nomination or a selected-package-presence signature
+cannot attest installed identities, ticket ownership or Android exit.
+
+The dedicated WebDriver JSON client accepts bounded plain HTTP chunks
+with strict CRLF delimiters and an empty trailer section. Extensions,
+trailers, truncation and incomplete terminal framing are not admitted.

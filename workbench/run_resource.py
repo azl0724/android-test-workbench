@@ -96,7 +96,7 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
         guard();live()
         witness=stack.enter_context(watch_selection(lease,sock,tid,end))
         if type(sources) is RunProviderChannel and hasattr(sources,'coordinator'):
-            sources.coordinator.attach(endpoint,sock,tid)
+            sources.coordinator.attach(endpoint,sock,tid,guard)
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.
@@ -128,6 +128,9 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
                 measurement.validate(limit)
             # The send mutex may still be contended after this witness check.
             return limit
+        if type(sources) is RunProviderChannel and hasattr(sources,'coordinator'):
+            check.commit=sources.coordinator.commit
+            check.permission=sources.coordinator.permission
         try:
             check()
             # Additional build veto only. The coordinator's downstream

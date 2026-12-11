@@ -94,6 +94,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
             try:
                 if command:
                     self.cli_boundary(command,mode,runtime,stack,home)
+                    if mode=='reserve_unknown':
+                        self.assertEqual(children,[])
+                        return
                     self.assertEqual(len(children),1)
                     self.assertIsNotNone(children[0].poll())
                     return
@@ -167,6 +170,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ,HOME=str(home)))
         # Host fixture only: synthetic authority and attended confirmation.
         station=Station(mode)
+        if mode=='reserve_unknown':
+            station.reserve=Mock(side_effect=OSError('reservation lost'))
+            station.revoke_reservation=Mock(side_effect=OSError('revoke lost'))
         stack.enter_context(patch('workbench.local_run_provider._installed_station',return_value=station))
         simulated=runtime is None
         if simulated:runtime=serve_fixture(station,stack)
@@ -179,6 +185,16 @@ class OwnershipBoundaryTests(unittest.TestCase):
         if not simulated:http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
         code,folder=execute(args)
         report=json.loads((folder/'report.json').read_bytes())
+        if mode=='reserve_unknown':
+            self.assertEqual((code,station.requests),(2,[]))
+            native.perform_run_resource.assert_not_called()
+            station.revoke_reservation.assert_called_once()
+            self.assertEqual(report['errors'],['driver_run_provider_closed'])
+            self.assertEqual(report['provider_release']['reason'],'reservation_unknown')
+            self.assertTrue(report['cleanup_status']['quarantined'])
+            self.assertEqual(report['cleanup_errors'],[dict(phase='provider_revoke',
+                             type='OSError',reason='driver_provider_revoke_unconfirmed')])
+            return
         self.assertEqual(station.events[-2:],['unbind','release'],report['errors'])
         self.assertEqual(station.events.count('installed'),1 if mode=='changed' else 2)
         if simulated:
@@ -203,7 +219,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
 
     def test_official_entry_with_local_coordinator(self):
         for command in ('run','retest'):
-            for mode in ('healthy','drift','stale','lost_exit'):
+            for mode in ('healthy','drift','stale','lost_exit','reserve_unknown'):
                 with self.subTest(command=command,mode=mode):self.exercise(mode,command=command)
 
     @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_CANDIDATE'),

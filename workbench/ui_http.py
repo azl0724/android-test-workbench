@@ -4,9 +4,11 @@ This primitive grants no device/session permission. Its caller must own and
 admit the server, scope, command and lifecycle. No retry, proxy or redirect.
 """
 import hashlib
+from contextlib import nullcontext
 import http.client
 import json
 import math
+import re
 import secrets
 import socket
 import threading
@@ -15,6 +17,29 @@ from urllib.parse import urlsplit
 
 from .driver_errors import Halt
 from .ui_http_evidence import command_evidence, response_evidence
+
+
+def _body(response, limit=8*1024*1024):
+    if not response.chunked:
+        return response.read(limit+1)
+    # HTTPResponse tolerates EOF while discarding trailers. The owned JSON
+    # peer uses plain chunks only; require each CRLF, including the last.
+    stream=response.fp
+    data=bytearray()
+    for _ in range(65536):
+        line=stream.readline(19)
+        if not re.fullmatch(rb'[0-9a-fA-F]{1,16}\r\n',line):
+            raise Halt('invalid_http_framing')
+        size=int(line,16)
+        if size>limit-len(data):
+            raise Halt('response_too_large')
+        block=stream.read(size+2)
+        if len(block)!=size+2 or not block.endswith(b'\r\n'):
+            raise Halt('incomplete_http_response')
+        if size==0:
+            return bytes(data)
+        data.extend(block[:-2])
+    raise Halt('invalid_http_framing')
 
 
 class DeadlineHTTP:
@@ -144,6 +169,7 @@ class DeadlineHTTP:
             result = None
             failure = "execution_unknown"
             sent = False
+            awaiting_commit = False
             interrupted = False
             try:
                 if time.monotonic() >= end:
@@ -173,7 +199,10 @@ class DeadlineHTTP:
                                     'driver_run_binding_expired','guest_selection_peer_changed','driver_run_binding_released',
                                     'driver_run_provider_deadline'} else 'driver_run_binding_unverified')
                                 raise Halt(failure) from exc
-                    with self.lock:
+                    commit=getattr(self.resource_guard,'commit',None)
+                    awaiting_commit=commit is not None
+                    with self.lock, (commit(min(binding_end,end)) if commit is not None else nullcontext()):
+                        awaiting_commit=False
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
                         now = time.monotonic()
@@ -212,7 +241,7 @@ class DeadlineHTTP:
                                         or not lengths[0].isdigit() or encodings)
                                 or encodings and (len(encodings)!=1 or not response.chunked)):
                             raise Halt("invalid_http_framing")
-                        raw = response.read(8 * 1024 * 1024 + 1)
+                        raw = _body(response)
                         if len(raw) > 8 * 1024 * 1024:
                             raise Halt("response_too_large")
                         # A bounded HTTPResponse.read(n) may return a short
@@ -233,6 +262,9 @@ class DeadlineHTTP:
                 # completion, before propagating cancellation to the rule layer.
                 interrupted = True
             except (OSError, ValueError, http.client.HTTPException, Halt):
+                if awaiting_commit:
+                    status,failure='not_sent_binding_invalid','driver_run_binding_unverified'
+                    self.quarantined=True
                 # Connection/send uncertainty never becomes a successful action.
                 if status!='not_sent_binding_invalid':failure = "execution_unknown"
             finally:

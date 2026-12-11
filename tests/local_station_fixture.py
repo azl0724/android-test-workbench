@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from workbench.run_helper_builds import _BUILDS
+from workbench.guest_baseline import ServiceGeneration
 from workbench.ui_elements import ELEMENT, FIELDS
 from helper_terminal_fixture import owned_end
 
@@ -19,6 +20,7 @@ class Station:
         self.mode=mode
         self.events=[]
         self.requests=[]
+        self.generation=ServiceGeneration()
 
     def reserve(self,resource,lease,end):
         assert resource==self.resource
@@ -68,7 +70,9 @@ class Station:
         return self.mode!='denied'
 
     def revoke(self):
+        self.generation.revoke()
         self.events.append('revoked')
+        return True
 
 
 def serve_fixture(station,stack):

@@ -264,7 +264,8 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             if prepared and not state['clean']:
                 try:lease.write_state('active',phase='lifecycle_finalize_failed')
                 except BaseException as rollback:cleanup_failure('lease_restore',rollback)
-    details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
+    details = [item for _,exc,_ in cleanup_errors for item in getattr(exc,'driver_cleanup_errors',[])]
+    details += [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
                for phase,exc,reason in cleanup_errors]
     cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,
                           delete_accepted=getattr(http,'delete_accepted',False) is True,

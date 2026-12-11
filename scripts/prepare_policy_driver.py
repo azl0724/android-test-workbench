@@ -135,7 +135,8 @@ def build(source, destination, *, route_a=False):
         (destination/"lib/uiautomator2-server/owned-peer.d.ts").write_text(
             "export function startOwned(server: object, caps: object): Promise<void>;\n"
             "export function finishOwned(server: object): Promise<void>;\n"
-            "export function attachOwnedPeer(server: object, owner: object): void;\n")
+            "export function attachOwnedPeer(server: object, owner: object): void;\n"
+            "export function ownedProgress(server: object, owner: object): Readonly<{phase:string; began:string|null; recovery:boolean}>;\n")
     (destination / "workbench-policy-build.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

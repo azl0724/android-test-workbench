@@ -85,7 +85,7 @@ class ServiceGeneration:
         finally:self._lock.release()
 
 
-def wire_guard(lease,key,extra=None,*,generation=None,final=None):
+def wire_guard(lease,key,extra=None,*,generation=None,final=None,permission=None):
     def send(sock,frame,deadline):
         sock.setblocking(False)
         lock=lease._verification_lock  # same serialization as release/finish
@@ -95,7 +95,8 @@ def wire_guard(lease,key,extra=None,*,generation=None,final=None):
             if extra:extra()
             if not key or not lease.acquired or lease.finished or key!=lease.verification_key:
                 raise GuestBaselineError('guest_lease_changed')
-            with generation.sending(deadline) if generation is not None else nullcontext():
+            with (generation.sending(deadline) if generation is not None else nullcontext(),
+                  permission(deadline) if permission is not None else nullcontext()):
                 if final:final()
                 if not lease.acquired or lease.finished or key!=lease.verification_key:
                     raise GuestBaselineError('guest_lease_changed')

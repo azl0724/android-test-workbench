@@ -9,7 +9,7 @@ import select
 import socket
 import struct
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 
 class RunProviderChannel:
@@ -48,7 +48,12 @@ class RunProviderChannel:
             if len(raw)>16384:raise ValueError('driver_run_provider_frame')
             wire=struct.pack('!I',len(raw))+raw
             ready(True)
-            if self.sock.send(wire)!=len(wire):raise ValueError('driver_run_provider_short_write')
+            guard=nullcontext()
+            if hasattr(self,'coordinator') and operation in ('bind','check','helper_authority','started','terminal'):
+                guard=self.coordinator.commit(end,binding=operation=='bind')
+            with guard:
+                remaining()
+                if self.sock.send(wire)!=len(wire):raise ValueError('driver_run_provider_short_write')
             n,=struct.unpack('!I',read(4))
             if not 0<n<=16384:raise ValueError('driver_run_provider_frame')
             def unique(pairs):
@@ -72,7 +77,11 @@ class RunProviderChannel:
 
     @contextmanager
     def phase(self,begin,fields,finish,end):
-        self.exchange(begin,fields,end)
+        try:self.exchange(begin,fields,end)
+        except BaseException as exc:
+            if begin=='reserve':
+                exc.driver_provider_release={'status':'unconfirmed','reason':'reservation_unknown'}
+            raise
         try:yield
         except BaseException as first:
             receipt={'status':'not_sent','reason':'channel_closed'}
