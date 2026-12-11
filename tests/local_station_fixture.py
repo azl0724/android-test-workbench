@@ -75,7 +75,7 @@ class Station:
         return True
 
 
-def serve_fixture(station,stack):
+def serve_fixture(station,stack, nested=None):
     class Peer(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
         def respond(self,value):
@@ -91,6 +91,7 @@ def serve_fixture(station,stack):
                 caps=body['capabilities']['alwaysMatch']
                 assert (caps['appium:remoteAdbHost'],caps['appium:adbPort'])==station.endpoint.address
                 station.creation=self.headers['X-Workbench-Create']
+                if nested:nested('POST')
                 return self.respond({'sessionId':'fixture'})
             if self.path.endswith('/elements'):
                 row={ELEMENT:'home',**{'attribute/'+field:'' for field in FIELDS}}
@@ -103,6 +104,7 @@ def serve_fixture(station,stack):
             self.respond('com.pengyou.cloneapp')
         def do_DELETE(self):
             station.deletion=self.headers['X-Workbench-Cleanup']
+            if nested:nested('DELETE')
             self.respond(None)
     server=ThreadingHTTPServer(('127.0.0.1',0),Peer)
     station.url='http://127.0.0.1:'+str(server.server_port)

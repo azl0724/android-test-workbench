@@ -110,13 +110,25 @@ class PeerBridge:
                 if self.phase != 'deleted':
                     self.phase = 'uncertain'
 
-    def exchange(self, deadline):
+    def before_outer(self, deleting):
+        _require(threading.get_ident() == self.thread and
+                 self.phase == ('opened' if deleting else 'ready'))
+        local = self.local[int(deleting)]
+        _require(select.select([local], [], [local], 0) == ([], [], []))
+
+    def exchange(self, deadline, *, outer=None):
         _require(threading.get_ident() == self.thread and self.phase in ('ready', 'opened'))
         deleting = self.phase == 'opened'
         self.phase = 'uncertain'  # never replay even on a lost local reply
         _require(type(deadline) in (float, int) and math.isfinite(deadline))
         end = min(self.end, deadline)
         local = self.local[int(deleting)]
+        watch = [] if outer is None else [outer]
+        if outer is not None:
+            # An early outer reply (even 200), hangup or simultaneous readiness
+            # is not a request to perform the inner operation.
+            waiting = [local, outer]
+            _require(select.select(waiting, [], waiting, _remaining(end)) == ([local], [], []))
         first, fields, body = _frame(local, end)
         expected = (b'DELETE /session/' + self.session.encode() if deleting else b'POST /session')
         _require(first == expected + b' HTTP/1.1' and bool(body) != deleting)
@@ -143,7 +155,7 @@ class PeerBridge:
                 _require(owner.selected is self.selected and owner.ticket is ticket
                          and owner.state == ('started' if deleting else 'after'))
                 _require(ticket.owns_peer(self.instance, self.generation, endpoint, tid, stream, end) is True)
-                sockets = [held, local] + ([stream] if stream is not None else [])
+                sockets = [held, local] + watch + ([stream] if stream is not None else [])
                 _require(select.select(sockets, [], sockets, 0) == ([], [], []))
                 _remaining(end)
                 yield
@@ -155,7 +167,7 @@ class PeerBridge:
                 target.setblocking(False)
                 with commit(target if http else None):
                     identity()
-                    sockets = [held, local, target]
+                    sockets = [held, local, target] + watch
                     _require(select.select(sockets, [], sockets, 0) == ([], [], []))
                     _remaining(limit)
                     if http:

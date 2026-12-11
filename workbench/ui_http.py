@@ -70,6 +70,7 @@ class DeadlineHTTP:
         self.delete_accepted = False
         self.creation_nonce = None
         self.resource_guard = None
+        self.peer_bridge = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
         self.cleanup_timer = None
@@ -128,6 +129,7 @@ class DeadlineHTTP:
         payload = b"" if body is None else json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
         path = self.prefix + route
         creating = method == "POST" and route == "/session" and self.resource_guard is not None
+        bridge = self.peer_bridge if creating or cleanup else None
         nonce = secrets.token_hex(16) if cleanup or creating else None
         correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
         if creating:
@@ -202,6 +204,8 @@ class DeadlineHTTP:
                     commit=getattr(self.resource_guard,'commit',None)
                     awaiting_commit=commit is not None
                     with self.lock, (commit(min(binding_end,end)) if commit is not None else nullcontext()):
+                        if bridge is not None:
+                            bridge.before_outer(cleanup)
                         awaiting_commit=False
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
@@ -231,6 +235,10 @@ class DeadlineHTTP:
                             binding_timer=threading.Timer(max(0,end-time.monotonic()),interrupt)
                             binding_timer.daemon=True
                             binding_timer.start()
+                        if bridge is not None:
+                            # The child awaits our reply. Pump on the lease owner
+                            # thread, outside both the send lock and commit scope.
+                            bridge.exchange(end, outer=connection)
                         connection.settimeout(max(0.001, end - time.monotonic()))
                         response = http.client.HTTPResponse(connection)
                         response.begin()

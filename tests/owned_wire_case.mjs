@@ -20,7 +20,9 @@ if (mode.startsWith('core-')) {
     startSession(caps){return startOwned(this,caps);},
     deleteSession(){return finishOwned(this);}};
 }
-const scenario=mode.replace(/^core-/,'');
+const pump=mode==='core-pump';
+const scenario=pump?'healthy':mode.replace(/^core-/,'');
+const lines=pump?(await import('node:readline')).createInterface({input:process.stdin})[Symbol.asyncIterator]():null;
 const scope={},peer={},instance={},ctrl=new AbortController();
 const events=[];
 const station=Object.freeze({
@@ -44,12 +46,17 @@ const station=Object.freeze({
   },
 });
 const owner=attachWirePeer(server,station);
+if(pump) assert.equal((await lines.next()).value,'POST');
 const opened=server.startSession({platformName:scenario==='changed'?'other':'Android'});
 if (['cancel','wrong-id','duplicate','short-post','stall','changed'].includes(scenario)) {
   await assert.rejects(opened,/wire_unverified/);
   assert.deepEqual(events,scenario==='changed'?[]:['launch','opening']);
 } else {
   await opened;
+  if(pump){
+    console.log('opened');
+    assert.equal((await lines.next()).value,'DELETE');
+  }
   if(scenario==='healthy') await server.deleteSession();
   else await assert.rejects(server.deleteSession(),/unverified/);
   const expected=['launch','opening','closing'];
@@ -59,3 +66,4 @@ if (['cancel','wrong-id','duplicate','short-post','stall','changed'].includes(sc
 assert.equal(ownedProgress(server,owner).phase,scenario==='healthy'?'closed':'uncertain');
 await assert.rejects(server.deleteSession(),/unverified/);
 assert.throws(()=>attachWirePeer(server,station),/unverified/);
+if(pump){console.log('deleted');process.stdin.destroy();}

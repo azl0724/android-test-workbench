@@ -299,8 +299,15 @@ the broker requires fixed length HTTP 200, not chunked or close-delimited
 responses. It passes the validated body with fresh local framing, never
 downstream headers. Peer deletion does not satisfy terminal observation.
 
+When a session witness has a peer bridge, DeadlineHTTP checks the phase
+before the outer send. After sending the complete create or cleanup request
+it services one nested exchange on the lease thread, outside the send lock,
+before reading Appium's reply. An early outer response or disconnect is
+not authority to forward a nested command. Ordinary observations do not
+consume either lifecycle stream.
+
 The host test uses a real Node process and pinned detached driver with
-synthetic ADB and station peers. Deployment still needs the live issuer,
-instance and connection provenance, a reviewed driver host to pump these
-pipes and equivalent confinement for all other operations. The normal
-server admission check remains closed.
+synthetic outer WebDriver, ADB and station peers. Deployment still needs
+the live issuer, instance and connection provenance, a reviewed driver
+host to hand the child its streams and equivalent confinement for all
+other operations. The normal server admission check remains closed.

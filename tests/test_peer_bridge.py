@@ -11,9 +11,11 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from workbench.ui_http import DeadlineHTTP
+from workbench.driver_errors import Halt
 
-from local_station_fixture import Station
+from local_station_fixture import Station, serve_fixture
 from test_driver_candidate import ROOT, builder
 from workbench.device_lease import DeviceLease
 from workbench.guest_baseline import ServiceGeneration, _recv
@@ -187,6 +189,76 @@ class BridgeTests(unittest.TestCase):
             else:self.assertEqual(terminal(station,'/session/fixture',exchange,end)['generation'],'G')
             with self.assertRaises(ValueError):b.exchange(end)
 
+    def pump(self, mode, root=None):
+        endpoint,station=Endpoint('healthy'),Ticket('healthy')
+        with self.scope(endpoint,station) as (terminal,end),ExitStack() as stack:
+            errors=[]
+            if mode!='unarmed':
+                pipes=stack.enter_context(terminal.bridge.pipes())
+                for pipe in pipes:pipe.settimeout(3)
+            if root:
+                fds=tuple(s.fileno() for s in pipes)
+                child=subprocess.Popen(['node','tests/owned_wire_case.mjs',str(root),'core-pump',*map(str,fds)],
+                    cwd=ROOT,pass_fds=fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                def reap():
+                    if child.poll() is None:child.kill()
+                    child.communicate()
+                stack.callback(reap)
+                for pipe in pipes:pipe.close()
+            def nested(method):
+                if mode=='early-'+method:return
+                try:
+                    deleting=method=='DELETE'
+                    if root:
+                        child.stdin.write(method.encode()+b'\n')
+                        child.stdin.flush()
+                        self.assertEqual(child.stdout.readline(),b'deleted\n' if deleting else b'opened\n')
+                    else:
+                        pipe=pipes[int(deleting)]
+                        pipe.sendall(wire(DELETE,b'') if deleting else wire(POST,BODY))
+                        reply=b'{"value":null}' if deleting else b'{"value":{"sessionId":"uia2-7"}}'
+                        from workbench.peer_bridge import _frame
+                        self.assertEqual(_frame(pipe,end)[2],reply)
+                except BaseException as exc:errors.append(exc)
+            runtime=serve_fixture(station,stack,nested)
+            http=DeadlineHTTP(runtime.url,Mock(),5,8)
+            stack.callback(http.close)
+            http.resource_guard=terminal.check
+            http.peer_bridge=terminal.bridge
+            host,port=endpoint.address
+            caps={'appium:remoteAdbHost':host,'appium:adbPort':port}
+            def create():
+                return http.request('POST','/session',{'capabilities':{'alwaysMatch':caps}})
+            if mode in ('early-POST','unarmed'):
+                with self.assertRaises(Halt):create()
+                self.assertEqual(endpoint.requests,[])
+                self.assertIsNone(http.creation_nonce)
+                self.assertTrue(http.quarantined)
+                self.assertEqual(http.may_have_sent,mode!='unarmed')
+                return
+            self.assertEqual(create()['value']['sessionId'],'fixture')
+            session='/session/fixture'
+            terminal.started(runtime,session,http.creation_nonce,end)
+            http.request('GET',session+'/appium/device/current_package')
+            self.assertEqual(endpoint.requests,[POST])
+            def close():
+                return http.request('DELETE',session,cleanup=True,category='cleanup')
+            if mode=='early-DELETE':
+                with self.assertRaises(Halt):close()
+                self.assertTrue(http.quarantined)
+                self.assertIsNone(http.cleanup_exchange)
+                self.assertEqual(endpoint.requests,[POST])
+                return
+            self.assertEqual(close(),{'value':None})
+            self.assertFalse(errors)
+            self.assertEqual(endpoint.requests,[POST,DELETE])
+            self.assertEqual(terminal(runtime,session,http.cleanup_exchange,end)['generation'],'G')
+            if root:self.assertEqual(child.wait(timeout=3),0)
+
+    def test_outer_wait_pumps_only_matching_inner_exchange(self):
+        for mode in ('healthy','early-POST','early-DELETE','unarmed'):
+            with self.subTest(mode=mode):self.pump(mode)
+
     def test_transport_and_instance(self):
         for mode in ('healthy','changed','changed-body','foreign','short','disconnect','revoked','expired',
                      'wrong-id','accepted','mixed','lost_exit'):
@@ -206,3 +278,4 @@ class BridgeTests(unittest.TestCase):
             from workbench.driver_runtime import _verify_reader_core
             _verify_reader_core(runtime,dest)
             self.lifecycle('healthy',dest/'build/lib/uiautomator2-server')
+            self.pump('healthy',dest/'build/lib/uiautomator2-server')

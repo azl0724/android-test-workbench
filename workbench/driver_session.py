@@ -14,7 +14,7 @@ from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
 from .helper_admission import prepare_run_channel
 from .guest_baseline import LockedGuestBaseline, bounded_claim
-from .helper_terminal import trusted_receipt, terminal_confirmed
+from .helper_terminal import SessionWitness, trusted_receipt, terminal_confirmed
 
 CLEANUP_SECONDS = 5
 
@@ -154,6 +154,8 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
                 http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
                 if check_resource:http.resource_guard=check_resource
+                if isinstance(run_terminal, SessionWitness):
+                    http.peer_bridge = run_terminal.bridge
                 watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
                     create_attempted = True
