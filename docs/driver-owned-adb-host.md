@@ -271,6 +271,15 @@ match records a check, not the cause of the transition. The coverage
 Markdown presents that order separately from business verdicts. This is
 in-memory reporting through CLI finalization, not crash recovery.
 
+For a tap or Back, `execution_unknown` in this trace records a full local
+write of the inner request to the selected transport without confirmation
+of the whole action. The dispatch ID is the enclosing Appium request, not
+a new action. `inner_acknowledged` records only whether a valid inner
+reply was observed before the failure. Even a valid inner reply does not
+replace the outer receipt. Partial writes, preflight failures and shutdown
+do not synthesize this record. Its absence is not proof of non-dispatch;
+never retry on that basis. There is no inferred destination or extra read.
+
 An entered observed-home run or retest also writes `observed-home.html`
 in the private report directory. Open it offline from `coverage.md`.
 The single file includes guarded inventory request IDs, links on each

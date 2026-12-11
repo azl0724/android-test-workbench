@@ -6,6 +6,7 @@ No ADB UI, global source, implicit writes, scrolling or foreign-window recovery.
 from urllib.parse import quote
 from .ui_elements import fingerprint
 from .driver_errors import Halt
+from .observed_trace import ObservedTrace
 
 
 class AndroidExplorerTransport:
@@ -52,6 +53,11 @@ class AndroidExplorerTransport:
                       session=fingerprint(self.observer.session.split("/")[2]))
         self.journal.append("intent", **intent)
         command = None
+        trace = getattr(self.observer, 'trace', None)
+        # Fresh and local to this semantic action. A prior click or a
+        # subsequent observation must never supply a missing dispatch ID.
+        delivery = {}
+        evidence = {'delivery': delivery} if isinstance(trace, ObservedTrace) else {}
         try:
             if op == "restart":
                 response = self.http.request("POST", self.observer.session + "/appium/device/activate_app",
@@ -59,16 +65,15 @@ class AndroidExplorerTransport:
             elif op == "tap":
                 self.observer.guard()
                 response = self.http.request("POST", self.observer.session + "/element/" + quote(element["element"], safe="") +
-                                  "/click", {}, category=category)
+                                  "/click", {}, category=category, **evidence)
             elif op == "back":
                 self.observer.guard()
                 response = self.http.request("POST", self.observer.session + "/back", {},
-                                             category="user_action" if category == "user_action" else "recovery")
+                                             category="user_action" if category == "user_action" else "recovery", **evidence)
             if op != "observe":
                 if not isinstance(response, dict) or "value" not in response or response["value"] is not None:
                     raise Halt("action_acknowledgement_missing")
                 command = self.http.last_completed_dispatch
-                trace = getattr(self.observer, 'trace', None)
                 if trace is not None and op in ('tap', 'back'):
                     trace.acknowledged(op, key, command)
             if op == "restart":
@@ -84,5 +89,7 @@ class AndroidExplorerTransport:
             self.last_completed_command = command
             return destination
         except BaseException:
+            if command is None and delivery.get('downstream_write') == 'complete':
+                trace.unconfirmed(op, key, delivery)
             self.journal.append("terminal", dispatch_id=key, status="execution_unknown")
             raise

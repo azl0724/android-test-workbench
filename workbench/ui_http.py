@@ -115,7 +115,7 @@ class DeadlineHTTP:
         if self.quarantined:
             raise Halt("device_quarantined")
 
-    def request(self, method, route, body=None, *, category="observation", cleanup=False):
+    def request(self, method, route, body=None, *, category="observation", cleanup=False, delivery=None):
         if self.closed:
             raise Halt("transport_closed")
         if method not in {"GET", "POST", "DELETE"} or not route.startswith("/") or \
@@ -132,6 +132,9 @@ class DeadlineHTTP:
         creating = method == "POST" and route == "/session" and self.resource_guard is not None
         bridge = self.peer_bridge if creating or cleanup else None
         scoped = self.peer_bridge is not None and bridge is None
+        if delivery is not None and (type(delivery) is not dict or delivery or not scoped
+                                     or category not in ('user_action','recovery')):
+            raise ValueError('invalid navigation evidence sink')
         nonce = secrets.token_hex(16) if cleanup or creating or scoped else None
         correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
         if creating:
@@ -254,7 +257,9 @@ class DeadlineHTTP:
                             # thread, outside both the send lock and commit scope.
                             bridge.exchange(end, outer=connection)
                         if scoped:
-                            expected = reader.exchange(operation, connection, nonce, end)
+                            if delivery is not None:
+                                delivery['dispatch_id']=key
+                            expected = reader.exchange(operation, connection, nonce, end, delivery)
                         connection.settimeout(max(0.001, end - time.monotonic()))
                         response = http.client.HTTPResponse(connection)
                         response.begin()

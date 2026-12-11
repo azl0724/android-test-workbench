@@ -17,7 +17,7 @@ h1,h2,p{margin:.3rem 0}h2{font-size:1.1rem}code,pre{font-size:.88rem}
 summary,a{color:#005a74}summary{cursor:pointer}pre{white-space:pre-wrap}
 .action{border-left:4px solid #08778a}small{color:#435571}
 </style><body><h1>同会话结构证据</h1>
-<p>仅列已完成的观察和获确认的动作。无回执不等于未发送；先后顺序不证明因果。
+<p>请求写入与动作确认分列。无回执不等于未发送；先后顺序不证明因果。
 窗口像素归属未证，未截图。结构 XML 不是原始页面或业务通过证明。</p>"""
 
 # Accept only the bounded, label-free structure emitted by ObservedTrace.
@@ -119,13 +119,19 @@ def render(data):
     for seq, event in enumerate(events, 1):
         if event['kind'] == 'snapshot':
             parts.append(f'<article id="s{seq}"><h2>#{seq} 页面观察</h2>{_snapshot(event)}</article>')
-        elif event['kind'] == 'acknowledged':
+        elif event['kind'] in ('acknowledged','execution_unknown'):
             def link(key, n):
                 if (type(event.get(key)) is int and event[key] == n and 1 <= n <= len(events)
                         and events[n-1]['seq'] == n and events[n-1]['kind'] == 'snapshot'):
                     return f'<a href="#s{n}">观察 #{n}</a>'
                 return '待证'
             op = {'tap':'点击','back':'返回'}.get(event['operation'], '动作')
+            if event['kind']=='execution_unknown':
+                inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
+                parts.append(f'<article><h2>#{seq} {op} · {_dispatch(event.get("dispatch_id"))}</h2>'
+                             f'<p>前序{link("source_observation",seq-1)} · '
+                             f'下游请求已写入，动作结果未知 · {inner}</p></article>')
+                continue
             parts.append(f'<article class="action"><h2>#{seq} {op}获确认 · '
                          f'{_dispatch(event.get("dispatch_id"))}</h2>'
                          f'<p>前序{link("source_observation",seq-1)} · '

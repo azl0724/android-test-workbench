@@ -51,7 +51,7 @@ def _focus(sock, send, end):
     return TARGET
 
 
-def _uia(sock, send, end, sid, op):
+def _uia(sock, send, end, sid, op, delivery=None):
     if op.startswith('tap:'):
         element=op[4:]
         _require(re.fullmatch('[A-Za-z0-9_-]{1,128}',element))
@@ -66,6 +66,10 @@ def _uia(sock, send, end, sid, op):
                     b'Host: 127.0.0.1\r\n')
     _service(sock,_DEVICE,end,send)
     send(sock,request,end,http=True)
+    # The guarded transport returns only after a full nonblocking write.
+    # This is not a peer acknowledgement or proof of Android execution.
+    if delivery is not None and (op=='back' or op.startswith('tap:')):
+        delivery['downstream_write']='complete'
     status,_,body=_frame(sock,end)
     _require(re.fullmatch(rb'HTTP/1\.1 200 [ -~]*',status))
     data=json.loads(body.decode('utf-8'),object_pairs_hook=_unique)
@@ -73,6 +77,9 @@ def _uia(sock, send, end, sid, op):
     value=data['value']
     if op=='back' or op.startswith('tap:'):
         _require(value is None)
+        _remaining(end)
+        if delivery is not None:
+            delivery['inner_acknowledged']=True
         return None
     if op=='settings':
         _require(value is None or value=={})
@@ -134,16 +141,16 @@ class Observations:
         _require(any(target[k]==v and sum(n[k]==v for _,n in nodes)==1 for k,v in allowed))
         return 'tap:'+element
 
-    def exchange(self, op, outer, nonce, limit):
+    def exchange(self, op, outer, nonce, limit, delivery=None):
         try:
-            return self._exchange(op,outer,nonce,limit)
+            return self._exchange(op,outer,nonce,limit,delivery)
         except BaseException:
             # Stop this stream without consuming the independent DELETE pipes.
             self.failed=True
             self.pipe.close()
             raise
 
-    def _exchange(self, op, outer, nonce, limit):
+    def _exchange(self, op, outer, nonce, limit, delivery):
         b,pipe=self.bridge,self.pipe
         self.failed=True
         end=min(limit,b.end)
@@ -165,7 +172,7 @@ class Observations:
                 self.source=fingerprint([n for _,n in self.inventory])
             self.inventory=None
         with b._transport(pipe,[outer],end,'started') as (sock,send,identity,commit):
-            value=_focus(sock,send,end) if op=='focus' else _uia(sock,send,end,b.session,op)
+            value=_focus(sock,send,end) if op=='focus' else _uia(sock,send,end,b.session,op,delivery)
             if op!='focus':
                 identity()  # shell-v2 has already closed after its exit frame
         frame=_json([nonce,value])+b'\n'

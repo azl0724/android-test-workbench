@@ -12,6 +12,47 @@ from workbench.report import _trace_lines
 
 
 class TraceTests(unittest.TestCase):
+    def test_inner_delivery_is_not_execution(self):
+        import socket
+        import time
+        from workbench.peer_observation import _uia
+        from workbench.observed_html import render
+        for mode in ('partial','lost','ack'):
+            with self.subTest(mode=mode):
+                client,peer=socket.socketpair()
+                delivery={'dispatch_id':'http-7'}
+                with client,peer:
+                    def send(sock,frame,end,*,http=False):
+                        if not http:
+                            peer.sendall(b'OKAY')
+                            return
+                        if mode=='partial':
+                            sock.sendall(frame[:4])
+                            raise OSError('partial')
+                        sock.sendall(frame)
+                        if mode=='ack':
+                            peer.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{"value":null}')
+                        peer.shutdown(socket.SHUT_WR)
+                    def action():
+                        _uia(client,send,time.monotonic()+1,'private-session','tap:private-element',delivery)
+                    if mode=='partial':
+                        with self.assertRaises(OSError):action()
+                        self.assertNotIn('downstream_write',delivery)
+                        continue
+                    if mode=='lost':
+                        with self.assertRaises(ValueError):action()
+                    else:action()
+                    self.assertEqual(delivery.get('downstream_write'),'complete')
+                    self.assertEqual(delivery.get('inner_acknowledged',False),mode=='ack')
+                trace=ObservedTrace('private-session')
+                node=dict.fromkeys(('clickable','enabled','displayed','scrollable'),True)
+                trace.snapshot(Mock(nodes=[('private-element',node)],last_links={}), 'c'*64)
+                trace.unconfirmed('tap','semantic-1',delivery)
+                html=render(dict(observed_trace=trace.report))
+                self.assertIn('下游请求已写入，动作结果未知',html)
+                self.assertNotIn('点击获确认',html)
+                self.assertNotIn('private-',html+json.dumps(trace.report))
+
     def test_private_view_filters_fields_and_separates_cleanup(self):
         from workbench.observed_html import render
         trace=ObservedTrace('raw-session')

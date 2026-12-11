@@ -124,6 +124,13 @@ class ObservedHomeTests(unittest.TestCase):
             with self.subTest(mode=mode),ExitStack() as stack:
                 self.exercise(stack,'run',mode)
 
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_missing_navigation_reply(self):
+        for mode in ('nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                self.exercise(stack,'run',mode)
+
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
         if mode=='wrong-home':
@@ -144,7 +151,16 @@ class ObservedHomeTests(unittest.TestCase):
         if command=='retest':extra+=['--report',str(old),'--issue','one']
         if mode.startswith('nav-'):extra=['--max-depth','1','--max-actions','1']
         args=f.args(command,extra)
-        guest=Endpoint(mode if mode.startswith('nav-') else 'nav-discover')
+        if mode=='nav-outer-interrupted':
+            from workbench.peer_observation import Observations
+            exchange=Observations._exchange
+            def interrupt(reader,op,*args):
+                value=exchange(reader,op,*args)
+                if op=='back':
+                    raise KeyboardInterrupt
+                return value
+            stack.enter_context(patch.object(Observations,'_exchange',interrupt))
+        guest=Endpoint(mode if mode.startswith('nav-') and mode!='nav-outer-interrupted' else 'nav-discover')
         guest.busy_at={'busy-before':'baseline','busy-after':'terminal'}.get(mode)
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
@@ -218,7 +234,7 @@ class ObservedHomeTests(unittest.TestCase):
                 self.assertIn('助手终态待证',html)
                 if mode=='missing-terminal':
                     self.assertIn('DELETE 已确认',html)
-            elif mode!='nav-missing-return':
+            elif mode not in ('nav-missing-return','nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
                 self.assertIn('租约已确认清理',html)
                 self.assertIn('助手终态已确认',html)
         self.assertEqual(guest.pair_checks, ['baseline'] if mode in ('wrong-start','wrong-session')
@@ -235,6 +251,33 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertFalse(list(folder.rglob('*.png')))
         events=trace['events']
         actions=[e for e in events if e['kind']=='acknowledged']
+        uncertain=[e for e in events if e['kind']=='execution_unknown']
+        if mode in ('nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
+            expected=['tap'] if mode=='nav-no-tap-reply' else ['tap','back']
+            self.assertEqual((code,guest.moves),(2,expected))
+            self.assertTrue(data['cleanup_status']['quarantined'])
+            self.assertFalse(final['clean_decision'])
+            self.assertEqual([e['operation'] for e in actions],expected[:-1])
+            event,=uncertain
+            self.assertEqual(event,events[-1])
+            self.assertEqual(event['operation'],expected[-1])
+            self.assertEqual(event['source_observation'],events[-2]['seq'])
+            self.assertEqual(events[-2]['kind'],'snapshot')
+            self.assertEqual(event['downstream_write'],'complete')
+            self.assertIs(event['inner_acknowledged'],mode=='nav-outer-interrupted')
+            self.assertIsNone(event['next_observation'])
+            ledger=[json.loads(line) for line in (private/'journal.jsonl').read_bytes().splitlines()]
+            terminal,=[r['data'] for r in ledger if r['kind']=='terminal' and
+                       r['data']['dispatch_id']==event['dispatch_id']]
+            self.assertEqual(terminal['status'],'execution_unknown')
+            for output in (html,md):
+                self.assertIn('下游请求已写入，动作结果未知',output)
+                self.assertIn('内层回执已核' if mode=='nav-outer-interrupted' else '内层回执待证',output)
+                self.assertIn(event['dispatch_id'],output)
+                self.assertNotIn('返回获确认',output)
+            self.assertIn('租约隔离',html)
+            return
+        self.assertFalse(uncertain)
         if mode in ('nav-alias-duplicate','nav-alias-risk','nav-alias-drift'):
             self.assertEqual((code,guest.moves,actions),(2,[],[]))
             rows=data['exploration']['coverage']

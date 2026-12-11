@@ -46,3 +46,11 @@ class ObservedTrace:
                      cause='unverified')
         self.events.append(event)
         self.pending = event
+
+    def unconfirmed(self, operation, semantic, delivery):
+        self.events.append(dict(seq=len(self.events)+1, kind='execution_unknown',
+                                operation=operation, semantic_dispatch_id=semantic,
+                                dispatch_id=delivery['dispatch_id'], downstream_write='complete',
+                                inner_acknowledged=delivery.get('inner_acknowledged') is True,
+                                source_observation=self.last['seq'], next_observation=None,
+                                cause='unverified'))

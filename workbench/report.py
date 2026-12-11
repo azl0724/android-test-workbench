@@ -97,6 +97,11 @@ def _trace_lines(trace):
             home = {True:' · 首页匹配', False:' · 与首页不符'}.get(event.get('home_verified'),'')
             lines.append(f"- {seq} 观察 {_literal(event['links']['inventory'])}{home} · "
                          f"结构 XML 摘要 {_literal(event['sha256'])}")
+        elif event['kind']=='execution_unknown':
+            inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
+            lines.append(f"- {seq} {_literal(event['operation'])} {_literal(event['dispatch_id'])} · "
+                         f"前序观察 {_literal(event['source_observation'])} · "
+                         f"下游请求已写入，动作结果未知 · {inner}")
         elif event['kind']=='acknowledged':
             nxt = event['next_observation']
             after = '后续页面待证' if nxt is None else '随后观察 '+_literal(nxt)

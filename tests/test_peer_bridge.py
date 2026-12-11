@@ -149,11 +149,12 @@ class Endpoint:
                         elif request==b'POST /session/uia2-7/element/link/click HTTP/1.1':
                             assert not self.moves and json.loads(body)=={'element':'link'}
                             self.moves.append('tap')
-                            if self.mode=='nav-lost':return
+                            if self.mode in ('nav-lost','nav-no-tap-reply'):return
                             value=None
                         elif request==b'POST /session/uia2-7/back HTTP/1.1':
                             assert self.moves==['tap'] and json.loads(body)=={}
                             self.moves.append('back')
+                            if self.mode=='nav-no-back-reply':return
                             value=None
                         else:
                             assert request==b'POST /session/uia2-7/elements HTTP/1.1'
@@ -173,7 +174,8 @@ class Endpoint:
                                         row['attribute/content-desc']='Unexpected'
                                 else:
                                     value.append({**row,ELEMENT:'link','attribute/content-desc':
-                                                  'Help' if self.mode in ('nav-discover','nav-missing-return') else 'Open',
+                                                  'Help' if self.mode in ('nav-discover','nav-missing-return',
+                                                      'nav-no-tap-reply','nav-no-back-reply') else 'Open',
                                                   'attribute/enabled':True,'attribute/clickable':True})
                                     if self.mode.startswith('nav-alias-'):
                                         value[-1].update({'attribute/content-desc':'Help',
