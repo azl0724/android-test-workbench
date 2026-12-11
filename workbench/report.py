@@ -259,11 +259,17 @@ def write_report(folder, data):
                 os.link(sidecar,folder/sidecar.name)
         except (Exception,KeyboardInterrupt) as secondary:
             diagnostics.append(('diagnostic_write_failed',type(secondary).__name__))
-        # Optional diagnostics are independent. A closed output stream
-        # must not override the result already committed to report.json.
+        # TextIOWrapper may retain a failed write and try again at interpreter
+        # shutdown, replacing the actual exit status with 120. Do not enqueue
+        # these optional lines in the process stderr buffer or flush other work.
         try:
-            for stage,kind in diagnostics:
-                print('derived_report_error:',stage,kind,file=sys.stderr,flush=True)
+            message=''.join(f'derived_report_error: {stage} {kind}\n' for stage,kind in diagnostics)
+            try:
+                fd=sys.stderr.fileno()
+            except (AttributeError,OSError):
+                sys.stderr.write(message)  # e.g. a caller's StringIO capture
+            else:
+                os.write(fd,message.encode('ascii','backslashreplace'))
         except (Exception,KeyboardInterrupt):
             pass
         if isinstance(exc,KeyboardInterrupt):
