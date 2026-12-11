@@ -115,9 +115,11 @@ def case_results(rules, attempts_by_identity=None):
     results = []
     for key, rows in groups.items():
         rule = rows[0]
-        conflict = any(row != rule for row in rows[1:])
-        if not conflict and rule.get("assertion_kind") == "navigation_reachability":
+        # A disputed navigation slot stays in the attempt projection. Splitting
+        # its variants across coverage rows cannot create a business case.
+        if all(row.get("assertion_kind") == "navigation_reachability" for row in rows):
             continue
+        conflict = any(row != rule for row in rows[1:])
         status = rule.get("status")
         reason = rule.get("reason", "")
         attempts = rule.get("attempts", [])

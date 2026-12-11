@@ -148,15 +148,28 @@ class HTMLReviewTests(unittest.TestCase):
             _, first, _, _ = self.run_cli(root)
             code, _, baseline, _ = self.run_cli(root, "--rules",str(first/"suggested-rules.json"),"--repeats","1")
             self.assertEqual(code,0)
-            for mode in ("healthy","duplicate","conflict"):
+            for mode in ("healthy","duplicate","conflict","outcome","split_duplicate","split_conflict","split_outcome"):
                 with self.subTest(mode=mode):
                     data = copy.deepcopy(baseline)
                     row, = data["validation"]["coverage"]
+                    self.assertEqual(row["assertion_kind"],"navigation_reachability")
+                    self.assertEqual(row["rule_hash"],data["rule_hashes"][row["rule_id"]])
                     attempt, = row["attempts"]
+                    self.assertEqual(attempt["attempt"],1)
+                    conflict = mode.endswith(("conflict","outcome"))
                     if mode != "healthy":
-                        row["attempts"].append(copy.deepcopy(attempt))
-                    if mode == "conflict":
-                        row["attempts"][1]["actual"] = "other observation"
+                        if conflict:
+                            attempt["actual"]="first observation"
+                        other = copy.deepcopy(attempt)
+                        if conflict:
+                            other["actual"]="other observation"
+                        if mode.endswith("outcome"):
+                            other["status"]="failed"
+                        if mode.startswith("split_"):
+                            data["validation"]["coverage"].append(dict(row,attempts=[other],status=other["status"]))
+                        else:
+                            row["attempts"].append(other)
+                    raw=copy.deepcopy(data)
                     out = root/mode
                     out.mkdir()
                     write_report(out,data,html_report=True)
@@ -165,10 +178,18 @@ class HTMLReviewTests(unittest.TestCase):
                     (out/"report.html").unlink()
                     self.assertEqual(main(["report",str(out/"report.json")]),0)
                     self.assertEqual((out/"report.html").read_bytes(),html)
-                    self.assertEqual(json.loads((out/"report.json").read_bytes()),data)
-                    count = int(mode != "conflict")
+                    self.assertEqual(json.loads((out/"report.json").read_bytes()),raw)
+                    count = int(not conflict)
                     self.assertIn(f"尝试次数：{count}。",md.split("自动导航回放",1)[1].split("## ",1)[0])
                     self.assertIn(f"导航尝试 {count}；",html.decode())
+                    self.assertIn("执行 0 条业务规则",md)
+                    self.assertIn("；用例 0，通过 0，失败 0",html.decode())
+                    self.assertIn("未知用例 0；",html.decode())
+                    pending=html.decode().split("类型待定尝试",1)[1].split("</tbody>",1)[0]
+                    self.assertEqual(pending.count("<tr><td>"),int(conflict))
+                    if conflict:
+                        self.assertIn("first observation",pending)
+                        self.assertIn("first observation",md)
                     self.assertIn("无可判定用例",html.decode())
                     if not count:
                         for report in (md,html.decode()):
