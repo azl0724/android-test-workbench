@@ -93,11 +93,15 @@ def _coverage(folder, data):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
-    from .business_html import projected_rules
+    from .business_html import attempt_id, case_results, projected_rules
     groups = {}
-    for r in projected_rules(data):
+    projected = projected_rules(data)
+    for r in projected:
         groups.setdefault(r["assertion_kind"], []).append(r)
-    rules = [r for r in groups.get("business", []) if r.get("attempts")]
+    business = [case for case in case_results(projected) if case["record"]["assertion_kind"] == "business"]
+    rules = [case for case in business
+             if any(a.get("status") != "not_run"
+                    for row in case["records"] for a in row.get("attempts", []))]
     lines = _header("功能覆盖清单", data)
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]
@@ -113,7 +117,13 @@ def _coverage(folder, data):
     if not rules:
         lines.append("暂无业务规则结果。")
     def detail_rows():
-        yield from rules
+        # One verdict per case. Keep the raw variants in report.json and
+        # show their observations here without promoting them to verdicts.
+        for case in business:
+            attempts = [a for row in case["records"] for a in row.get("attempts", [])]
+            if attempts:
+                yield dict(case["record"], status=case["status"], attempts=attempts,
+                           verdict_reason=case["reason"])
         for kind, heading in (("navigation_reachability", "自动导航回放"), ("unknown", "分类待定")):
             group = groups.get(kind, [])
             if group:
@@ -124,8 +134,10 @@ def _coverage(folder, data):
     for row in detail_rows():
         lines += [f"### {_literal(row.get('name', row['rule_id']))}", "",
                   f"规则 {_literal(row['rule_id'])} · {_literal(STATUS.get(row['status'], row['status']))}", ""]
-        for i, attempt in enumerate(row.get("attempts", []), 1):
-            lines.append("- " + _attempt_line(i, attempt))
+        if row.get("verdict_reason"):
+            lines.append("裁决依据：" + _literal(row["verdict_reason"]))
+        for attempt in row.get("attempts", []):
+            lines.append("- 原始记录：" + _attempt_line(attempt_id(attempt), attempt))
             if attempt.get("steps"):
                 lines.append("  - 路径　" + " → ".join(_step(x) for x in attempt["steps"]))
             links = _links(folder, attempt.get("evidence", []))

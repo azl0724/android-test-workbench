@@ -141,6 +141,57 @@ class HTMLReviewTests(unittest.TestCase):
                     self.assertIn("无可判定用例", (out / "report.html").read_text())
                     self.assertEqual(data, before)
 
+    def test_rule_verdict_matrix(self):
+        from workbench.cli import main
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "rules.json"
+            path.write_text(json.dumps({"rules":[{"id":"manual.control","name":"control",
+                "steps":[{"expect":{"text":"Home"}}]}]}))
+            code, _, baseline, _ = self.run_cli(root, "--rules", str(path))
+            self.assertEqual(code, 0)
+            for mode in ("healthy","no_attempt","business_nav","exact_duplicate",
+                         "contradictory_outcome","same_slot_different_observation","marked_not_run"):
+                with self.subTest(mode=mode):
+                    data = copy.deepcopy(baseline)
+                    rows = data["validation"]["coverage"]
+                    row, = rows
+                    attempts = row["attempts"]
+                    if mode == "no_attempt":
+                        attempts.clear()
+                    elif mode == "marked_not_run":
+                        attempts[0]["status"] = "not_run"
+                    elif mode == "same_slot_different_observation":
+                        attempts.append(dict(attempts[0], actual="other observation"))
+                    elif mode != "healthy":
+                        duplicate = copy.deepcopy(row)
+                        rows.append(duplicate)
+                        if mode == "business_nav":
+                            duplicate["assertion_kind"] = "navigation_reachability"
+                        elif mode == "contradictory_outcome":
+                            duplicate["status"] = duplicate["attempts"][0]["status"] = "failed"
+                    original = copy.deepcopy(data)
+                    out = root / mode
+                    out.mkdir()
+                    write_report(out, data, html_report=True)
+                    self.assertEqual(data, original)
+                    self.assertEqual(json.loads((out/"report.json").read_bytes()), original)
+                    html = (out/"report.html").read_bytes()
+                    (out/"report.html").unlink()
+                    self.assertEqual(main(["report",str(out/"report.json")]),0)
+                    self.assertEqual((out/"report.html").read_bytes(), html)
+                    passed = mode in ("healthy","exact_duplicate")
+                    self.assertIn("1/1 (100.0%)" if passed else "无可判定用例",html.decode())
+                    summary, details = (out/"coverage.md").read_text().split("## 业务功能验证", 1)
+                    self.assertEqual("验证通过" in summary, passed)
+                    if mode == "same_slot_different_observation":
+                        self.assertIn("other observation", details)
+                        self.assertIn("conflicting_attempt_identity", details)
+                    if passed:
+                        self.assertEqual(details.count("规则 ` manual.control `"), 1)
+                        self.assertIn("执行 1 条业务规则", summary)
+                        self.assertIn("验证通过 ` 1 条", summary)
+
     def test_configured_difference_does_not_duplicate_coverage_or_change_input(self):
         data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"execution_started": False, "coverage": [
             {"rule_id": "done", "status": "passed", "attempts": [{"status": "passed"}]}]}}

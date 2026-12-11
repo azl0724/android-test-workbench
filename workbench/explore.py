@@ -63,6 +63,7 @@ class Screen:
     anchors: tuple = ()
     label_values: frozenset = frozenset()
     replayable: set = field(default_factory=set)
+    dialog_mentions_target: bool = False
 
 
 def _words(value):
@@ -159,7 +160,7 @@ def _screen(xml, package):
         attribution = "系统异常消息含目标包名" if mentions_target else "系统异常涉及的应用归属待核实"
         dialog = sha256(json.dumps(description, ensure_ascii=False).encode()).hexdigest() if description else ""
         return Screen("", "Android 系统异常对话框", [], "系统显示应用异常对话框", fault,
-                      dialog, attribution)
+                      dialog, attribution, dialog_mentions_target=bool(mentions_target))
     if foreign & _PERMISSION_PACKAGES:
         return Screen("", "系统权限对话框", [], "系统权限或安装确认需要测试人员处理")
     if not owned or foreign - _SYSTEM_BARS:
@@ -479,7 +480,7 @@ def _exit_events(device):
         return None
 
 
-def _observe(device, package, action):
+def _observe(device, package, action, *, on_screen=None):
     """Observe exactly one transition. A new package-scoped exit can survive the UI."""
     before = _exit_events(device)
     xml = ""
@@ -491,6 +492,8 @@ def _observe(device, package, action):
         screen = _screen(xml, package)
     except Exception as error:
         failure = error
+    if screen is not None and on_screen is not None:
+        on_screen(screen)
     after = _exit_events(device) if before is not None else None
     if before is not None and after is not None:
         for key, item in after.items():
@@ -545,8 +548,27 @@ def _capture(record, name, evidence, xml, package, on_observed=None):
 def _replay_attempt(device, package, issue, number, evidence, on_observed, replay_steps):
     path = issue["path"]
     step_index = 0
+    matched = None
+
+    def reproduction(view):
+        observed = _issue_record(view, package, path)
+        return dict(status="reproduced", step=step_index, reason=view.attribution,
+                    signal=observed["signal"], actual=observed["actual"], dialog=view.dialog,
+                    exit_detail=view.exit_detail, evidence=[])
+
+    def parsed(view):
+        nonlocal matched
+        # Only the completed path and an independently attributable dialog
+        # qualify before exit history. Never persist a system window's XML.
+        if (step_index == len(path) and view.fault == issue["kind"]
+                and view.dialog_mentions_target and view.dialog
+                and (not issue.get("dialog") or issue["dialog"] == view.dialog)):
+            matched = reproduction(view)
+            matched["evidence_note"] = "界面含系统或其他窗口，仅保留异常摘要"
+            on_observed(matched)
+
     try:
-        screen, xml = _observe(device, package, device.restart)
+        screen, xml = _observe(device, package, device.restart, on_screen=parsed)
         for step_index, step in enumerate(path, start=1):
             if screen.barrier:
                 return dict(status="blocked", step=step_index, reason="重现步骤前页面已被遮挡或异常")
@@ -571,21 +593,23 @@ def _replay_attempt(device, package, issue, number, evidence, on_observed, repla
                 _perform(device, step)
                 row["dispatch_state"] = "adapter_completed"
 
-            screen, xml = _observe(device, package, act)
+            screen, xml = _observe(device, package, act, on_screen=parsed)
             row["observed_page"] = screen.key or None
     except Exception as exc:
         return dict(status="blocked", step=step_index, reason=f"重放操作未完成 ({type(exc).__name__})")
 
+    if matched is not None:
+        if screen.fault == issue["kind"] and screen.exit_detail:
+            matched["exit_detail"] = screen.exit_detail
+            matched["actual"] += " · " + screen.exit_detail
+        return matched
     if screen.fault == issue["kind"]:
         if (issue.get("signal") == "exit_history" and not screen.exit_detail
-                and "含目标包名" not in screen.attribution):
+                and not screen.dialog_mentions_target):
             return dict(status="blocked", step=step_index, reason="需核对系统异常与目标包进程的关联")
         if not screen.exit_detail and issue.get("dialog") and issue.get("dialog") != screen.dialog:
             return dict(status="blocked", step=step_index, reason="系统异常消息已改变，需核对是否同一问题")
-        observed = _issue_record(screen, package, path)
-        item = dict(status="reproduced", step=step_index, reason=screen.attribution,
-                    signal=observed["signal"], actual=observed["actual"], dialog=screen.dialog,
-                    exit_detail=screen.exit_detail, evidence=[])
+        item = reproduction(screen)
         on_observed(item)
         _capture(item, f"{issue['id']}-run{number}", evidence, xml, package, on_observed)
         return item

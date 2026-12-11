@@ -116,18 +116,27 @@ def case_results(rules):
             continue
         status = rule.get("status")
         reason = rule.get("reason", "")
+        attempts = rule.get("attempts", [])
+        slots = {}
+        conflicting_slot = False
+        for attempt in attempts:
+            number = attempt_id(attempt)
+            if type(number) is int and slots.setdefault(number, attempt) != attempt:
+                conflicting_slot = True
+                break
         if conflict or not isinstance(key, str):
             status, reason = "unknown", "conflicting_or_missing_case_identity"
+        elif conflicting_slot:
+            status, reason = "unknown", "conflicting_attempt_identity"
         elif status not in {"passed", "failed", "blocked", "not_run", "unknown"}:
             status, reason = "unknown", "missing_or_mixed_final_result"
         elif status in {"passed", "failed"}:
-            attempts = rule.get("attempts", [])
             if not attempts or any(a.get("status") != status for a in attempts):
                 status, reason = "unknown", "final_result_conflicts_with_or_lacks_attempts"
         elif status == "not_run" and rule.get("attempts"):
             status, reason = "unknown", "not_run_with_attempts"
         results.append({"rule": rule.get("rule_id"), "status": status,
-                        "reason": reason, "record": rule})
+                        "reason": reason, "record": rule, "records": rows if conflict else [rule]})
     return results
 
 
@@ -343,7 +352,6 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
     rules = projected_rules(data, rule_definitions)
     attempts, steps, receipts = [], [], []
     seen = {}
-    conflicts = set()
     unexecuted = 0
     unexecuted_attempts = 0
     for rule in rules:
@@ -362,7 +370,6 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
                 if key in seen:
                     prior, row = seen[key]
                     if prior != (attempt, rule.get('assertion_kind')):
-                        conflicts.add(key[0])
                         row.update(status='unknown', assertion_kind='unknown', actual='同一尝试身份的记录冲突')
                         # Preserve the conflicting variant's receipts without counting it again.
                         for group in ("actions", "navigation_actions", "assertions"):
@@ -391,9 +398,6 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
     unclassified = [a for a in attempts if a['assertion_kind'] == 'unknown']
     navigation = [a for a in attempts if a['assertion_kind'] == 'navigation_reachability']
     cases = case_results(rules)
-    for case in cases:
-        if case['rule'] in conflicts:
-            case.update(status='unknown', reason='conflicting_attempt_identity')
     totals = Counter(a["status"] for a in cases)
     passed, failed = totals["passed"], totals["failed"]
     valid = passed + failed

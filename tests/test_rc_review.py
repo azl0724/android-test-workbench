@@ -210,6 +210,91 @@ class Review(unittest.TestCase):
         self.assertIn("发现 2 个页面状态",(folder/"coverage.md").read_text())
         self.assertEqual(peer.calls,["restart","Catalog"])
 
+    def test_retest_observation_matrix(self):
+        class Peer(HostDevice):
+            number = 0
+            tap_dispatched = AndroidDevice.tap_dispatched
+            scroll_dispatched = AndroidDevice.scroll_dispatched
+            scroll = AndroidDevice.scroll
+            def restart(self):
+                super().restart()
+                self.number += 1
+            def _one(self, query):
+                if self.number == 2 and stage == "scroll_lookup":
+                    signal.raise_signal(signal.SIGINT)
+                return "control"
+            def _require_target(self): pass
+            def _mobile(self, *args, **kwargs):
+                self._request()
+            def _request(self, *args):
+                sent.append(self.number)
+                self.page = "help"
+                if self.number == 2 and stage == "lost_click":
+                    signal.raise_signal(signal.SIGINT)
+            def source(self):
+                if self.page == "home":
+                    return tree("Home", scroll=True) if stage == "scroll_lookup" else super().source()
+                if self.number == 2 and stage == "before_destination":
+                    signal.raise_signal(signal.SIGINT)
+                if kind == "exit":
+                    return super().source()
+                target = "other.app" if self.number == 2 and stage == "wrong_dialog" else PKG
+                if self.number == 2 and stage == "changed_fingerprint":
+                    target += " another message"
+                return tree("Error", (target, {"resource-id":"android:id/message"}),
+                            ("Close", {"resource-id":"android:id/aerr_close"}), package="android")
+            def exit_events(self):
+                if self.page != "help":
+                    return []
+                if self.number == 2 and stage in ("after_parsed", "changed_fingerprint"):
+                    signal.raise_signal(signal.SIGINT)
+                if kind == "exit" or (self.number == 2 and stage == "supplement"):
+                    return [dict(key=str(self.number), kind="process_crash", detail="fixture")]
+                return []
+            def screenshot(self):
+                if self.number == 2 and stage == "during_png":
+                    signal.raise_signal(signal.SIGINT)
+                return super().screenshot()
+
+        for kind, stage, bound, expected, failures in [
+                ("dialog","healthy",False,1,2), ("dialog","before_destination",False,2,1),
+                ("dialog","lost_click",False,2,1), ("dialog","after_parsed",False,2,2),
+                ("dialog","wrong_dialog",False,1,1), ("exit","healthy",False,1,2),
+                ("exit","during_png",False,2,2), ("dialog","scroll_lookup",False,2,1),
+                ("dialog","scroll_lookup",True,2,1), ("dialog","supplement",False,1,2),
+                ("dialog","changed_fingerprint",False,2,1)]:
+            with self.subTest(kind=kind, stage=stage, bound=bound):
+                sent = []
+                code, source, folder = self.entry(Peer)
+                self.assertEqual(code, 1)
+                issue, = source["issues"]
+                sent.clear()
+                args = cli.parser().parse_args(["retest","--report",str(folder/"report.json"),
+                    "--issue",issue["id"],"--repeats","2","--output",str(self.root),
+                    *(["--page-evidence"] if bound else [])])
+                code, out = cli.execute(args, Peer)
+                data = json.loads((out/"report.json").read_text())
+                self.assertEqual(code, expected)
+                self.assertEqual(data["errors"], ["KeyboardInterrupt"] if expected == 2 else [])
+                self.assertEqual(sent, [1] if stage == "scroll_lookup" else [1,2])
+                second = {"lost_click":"unknown","scroll_lookup":"not_sent"}.get(stage,"acknowledged")
+                self.assertEqual([r["dispatch_state"] for r in data["replay_steps"]], ["acknowledged",second])
+                self.assertEqual(data["issues"][0]["failures"], failures)
+                attempts = data["exploration"]["coverage"][0]["attempts"]
+                if stage == "supplement":
+                    self.assertEqual(attempts[1]["exit_detail"], "fixture")
+                    self.assertEqual(attempts[1]["dialog"], issue["dialog"])
+                self.assertEqual([(a["attempt"],a["status"]) for a in attempts],
+                    [(n,"reproduced") for n in range(1,failures+1)] +
+                    ([(2,"blocked")] if stage == "wrong_dialog" else []))
+                if kind == "exit":
+                    import xml.etree.ElementTree as ET
+                    xml = [ref for ref in data["issues"][0]["evidence"] if ref.endswith(".xml")]
+                    self.assertEqual(len(set(xml)),2)
+                    for ref in xml: ET.parse(out/ref)
+                else:
+                    self.assertFalse(data["issues"][0]["evidence"])  # no foreign-window captures
+
     def test_session_protocol(self):
         events = []
         release = Event()
