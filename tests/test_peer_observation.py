@@ -5,6 +5,9 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
+import tempfile
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 
@@ -12,6 +15,60 @@ from workbench.peer_observation import Observations, TARGET, _FOCUS_FILTER, _SET
 
 
 class ObservationTests(unittest.TestCase):
+    def test_last_sealed_connection_is_for_cleanup(self):
+        from workbench.sealed_listener import SealedListener
+        pool=SealedListener()
+        with socket.socket(socket.AF_UNIX) as listener,socket.socket() as ordinary,socket.socket() as reserved:
+            pool.listener=listener
+            pool.clients=[ordinary,reserved]
+            self.assertIs(pool.take(),ordinary)
+            with self.assertRaisesRegex(ValueError,'pool_exhausted'):pool.take()
+            self.assertIs(pool.take(cleanup=True),reserved)
+            with self.assertRaisesRegex(ValueError,'pool_exhausted'):pool.take(cleanup=True)
+
+    @unittest.skipUnless(Path('/usr/bin/openssl').is_file(),'host verifier')
+    def test_navigation_restricts_signed_intent_and_inventory(self):
+        from test_station_deployment import enroll, Station
+        from workbench.local_run_provider import prepare
+        from workbench.device_lease import DeviceLease
+        with ExitStack() as stack:
+            root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            station=Station('healthy')
+            host=enroll(stack,root,station)
+            profile=dict(serial='synthetic',package=TARGET,authorization_ref=station.grant,
+                         schema='android-ui-device/1',data_scope='read_only',_task_digest='b'*64,
+                         _invocation={'command':'retest'},allowed_operations=['observe','navigate','back'],
+                         home_anchor=['content-desc','Home'],navigation=[['content-desc','Open']])
+            plan=prepare(profile)
+            profile['navigation'][0][1]='Other'
+            lease=stack.enter_context(DeviceLease('synthetic',root/'leases'))
+            self.assertIs(plan.station.reserve(lease,time.monotonic()+5),station)
+            self.assertEqual(host.activated,['retest'])
+            owner=SimpleNamespace(state='started',plan=plan)
+            session='/session/outer'
+            bridge=SimpleNamespace(phase='opened',outer_session=session,thread=threading.get_ident(),owner=owner)
+            r=Observations(bridge,None)
+            home={'content-desc':'Home','enabled':True,'clickable':False}
+            link={'content-desc':'Open','clickable':True,'enabled':True}
+            r.inventory=[('h',home),('link',link)]
+            r.configured=r.focused=True
+            r.until=time.monotonic()+2
+            def action(path='/element/link/click',category='user_action'):
+                return r.prepare('POST',session+path,b'{}',category)
+            self.assertEqual(action(),'tap:link')
+            for path in ('/back','/element/h/click','/element/missing/click','/element/../click'):
+                with self.assertRaises(ValueError):action(path)
+            with self.assertRaises(ValueError):action(category='observation')
+            with self.assertRaises(ValueError):action(category='recovery')
+            for key,value in [('content-desc','Other'),('clickable',False),('enabled',False)]:
+                r.inventory=[('h',home),('link',{**link,key:value})]
+                with self.assertRaises(ValueError):action()
+            r.inventory=[('h',home),('link',link),('twin',link)]
+            with self.assertRaises(ValueError):action()
+            r.inventory.pop()
+            r.until=time.monotonic()-1
+            with self.assertRaises(ValueError):action()
+
     @unittest.skipUnless(shutil.which('awk'),'host awk needed')
     def test_reduce_only_one_matching_user_and_focus(self):
         window='  mCurrentFocus=Window{c8f1 u0 '+TARGET+'/.Main}'

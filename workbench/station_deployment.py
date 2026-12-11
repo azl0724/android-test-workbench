@@ -61,6 +61,10 @@ def _launcher():
 def load(profile):
     if not _ENROLLMENTS:return None
     try:
+        # Build the local restrictions from the same snapshot whose digest
+        # the launcher must independently authorize, never the mutable CLI.
+        raw=_encode(profile)
+        profile=json.loads(raw)
         image,host=_launcher()
         resource,grant,public=host.enrollment()
         _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
@@ -74,9 +78,23 @@ def load(profile):
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
                  and profile['package']==_DOMAIN[-2] and profile['data_scope']=='read_only'
                  and re.fullmatch('[0-9a-f]{64}',profile['_task_digest']))
-        return _Deployment(host,resource,grant,public,(image,pin),command,_sha(_encode(profile)),os.getpid())
+        return _Deployment(host,resource,grant,public,(image,pin),command,_sha(raw),os.getpid(),
+                           navigation=_navigation(profile))
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
+
+
+def _navigation(profile):
+    operations=profile.get('allowed_operations',[])
+    if not isinstance(operations,list) or not {'observe','navigate','back'} <= set(operations):
+        return ()
+    def selector(pair):
+        _require(type(pair) is list and len(pair)==2 and pair[0] in ('resource-id','text','content-desc')
+                 and type(pair[1]) is str and 0<len(pair[1])<=200)
+        return tuple(pair)
+    choices=profile['navigation']
+    _require(type(choices) is list and len(choices)<=100)
+    return selector(profile['home_anchor']),tuple(map(selector,choices))
 
 
 @dataclass(frozen=True,slots=True,repr=False)
@@ -89,6 +107,7 @@ class _Deployment:
     command: str
     intent: str
     pid: int
+    navigation: tuple=()
     nonce: str=field(default_factory=lambda:secrets.token_hex(32))
     issued: threading.Lock=field(default_factory=threading.Lock,compare=False)
 

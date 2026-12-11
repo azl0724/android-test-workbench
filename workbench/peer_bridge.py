@@ -187,7 +187,7 @@ class PeerBridge:
                      and type(self.generation) is str and self.generation.strip()
                      and digest == hashlib.sha256(body).hexdigest())
 
-        with self._transport(local, watch, end, 'started' if deleting else 'after') as channel:
+        with self._transport(local, watch, end, 'started' if deleting else 'after',cleanup=deleting) as channel:
             sock, send, identity, commit = channel
             _service(sock, _DEVICE, end, send)
             send(sock, wire, end, http=True)
@@ -201,7 +201,7 @@ class PeerBridge:
             self.phase = 'deleted' if deleting else 'opened'
 
     @contextmanager
-    def _transport(self, local, watch, end, state):
+    def _transport(self, local, watch, end, state, *, cleanup=False):
         owner, ticket = self.owner, self.ticket
         endpoint, held, tid = self.selected
         @contextmanager
@@ -218,7 +218,7 @@ class PeerBridge:
 
         with commit():
             pass
-        with endpoint.measurement(held, end) as (sock, identity):
+        with endpoint.measurement(held, end, cleanup=cleanup) as (sock, identity):
             def send(target, frame, limit, *, http=False):
                 target.setblocking(False)
                 with commit(target if http else None):

@@ -130,13 +130,14 @@ class DeadlineHTTP:
         path = self.prefix + route
         creating = method == "POST" and route == "/session" and self.resource_guard is not None
         bridge = self.peer_bridge if creating or cleanup else None
-        observing = self.peer_bridge is not None and bridge is None
-        nonce = secrets.token_hex(16) if cleanup or creating or observing else None
+        scoped = self.peer_bridge is not None and bridge is None
+        nonce = secrets.token_hex(16) if cleanup or creating or scoped else None
         correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
         if creating:
             correlation = f"X-Workbench-Create: {nonce}\r\n"
-        if observing:
-            correlation = f"X-Workbench-Observe: {nonce}\r\n"
+        if scoped:
+            header='Observe' if category=='observation' else 'Navigate'
+            correlation = f"X-Workbench-{header}: {nonce}\r\n"
         wire = (f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n{correlation}"
                 f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
                 "Connection: close\r\n\r\n").encode() + payload
@@ -209,11 +210,11 @@ class DeadlineHTTP:
                     with self.lock, (commit(min(binding_end,end)) if commit is not None else nullcontext()):
                         if bridge is not None:
                             bridge.before_outer(cleanup)
-                        if observing:
+                        if scoped:
                             reader = self.peer_bridge.observations
-                            if reader is None or binding_end is None or category != 'observation':
+                            if reader is None or binding_end is None:
                                 raise ValueError('driver_observation_scope')
-                            observation = reader.prepare(method, path, payload)
+                            operation = reader.prepare(method, path, payload, category)
                         awaiting_commit=False
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
@@ -249,8 +250,8 @@ class DeadlineHTTP:
                             # The child awaits our reply. Pump on the lease owner
                             # thread, outside both the send lock and commit scope.
                             bridge.exchange(end, outer=connection)
-                        if observing:
-                            expected = reader.exchange(observation, connection, nonce, end)
+                        if scoped:
+                            expected = reader.exchange(operation, connection, nonce, end)
                         connection.settimeout(max(0.001, end - time.monotonic()))
                         response = http.client.HTTPResponse(connection)
                         response.begin()
@@ -268,7 +269,7 @@ class DeadlineHTTP:
                         # prefix on EOF even when it is itself valid JSON.
                         if lengths and int(lengths[0]) != len(raw):
                             raise Halt("incomplete_http_response")
-                        if observing:
+                        if scoped:
                             from .peer_bridge import _unique
                             result = json.loads(raw,object_pairs_hook=_unique)
                             if (response_code != 200 or json.dumps(result,sort_keys=True,allow_nan=False)

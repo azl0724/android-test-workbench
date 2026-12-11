@@ -62,6 +62,7 @@ class Endpoint:
         self.services=[]
         self.requests=[]
         self.observed=[]
+        self.moves=[]
         self.errors=[]
 
     @contextmanager
@@ -74,7 +75,7 @@ class Endpoint:
                 yield held,dict(reply='OKAY',transport_id=7),lambda limit=None:None,os.getpid()
 
     @contextmanager
-    def measurement(self,held,end):
+    def measurement(self,held,end,*,cleanup=False):
         client,peer=socket.socketpair()
         def frame():
             return _recv(peer,int(_recv(peer,4,end),16),end)
@@ -115,12 +116,22 @@ class Endpoint:
                         from workbench.peer_bridge import _frame
                         request,_,body=_frame(peer,end)
                         if request==DELETE:
+                            assert cleanup
                             assert body==b''
                             self.requests.append(DELETE)
                             value=None
                         elif request==b'POST /session/uia2-7/appium/settings HTTP/1.1':
                             assert json.loads(body)==_SETTINGS
                             self.observed.append('settings')
+                            value=None
+                        elif request==b'POST /session/uia2-7/element/link/click HTTP/1.1':
+                            assert not self.moves and json.loads(body)=={'element':'link'}
+                            self.moves.append('tap')
+                            if self.mode=='nav-lost':return
+                            value=None
+                        elif request==b'POST /session/uia2-7/back HTTP/1.1':
+                            assert self.moves==['tap'] and json.loads(body)=={}
+                            self.moves.append('back')
                             value=None
                         else:
                             assert request==b'POST /session/uia2-7/elements HTTP/1.1'
@@ -131,6 +142,14 @@ class Endpoint:
                             row.update({'attribute/package':'other' if self.mode=='foreign-row' else TARGET,
                                         'attribute/displayed':True,'attribute/content-desc':'home'})
                             value=[row]
+                            if self.mode.startswith('nav-'):
+                                if self.moves==['tap'] and self.mode!='nav-stayed':
+                                    row['attribute/content-desc']='Catalog'
+                                    if self.mode=='nav-drift' and self.observed.count('inventory')>3:
+                                        row['attribute/content-desc']='Unexpected'
+                                else:
+                                    value.append({**row,ELEMENT:'link','attribute/content-desc':'Open',
+                                                  'attribute/enabled':True,'attribute/clickable':True})
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)
                         peer.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n'.encode()+answer)
@@ -156,10 +175,13 @@ class Endpoint:
 
 class BridgeTests(unittest.TestCase):
     @contextmanager
-    def scope(self, endpoint, station):
+    def scope(self, endpoint, station, signed=None):
         profile=dict(serial='synthetic',package='com.pengyou.cloneapp',authorization_ref=station.grant)
-        with patch('workbench.local_run_provider._installed_station',return_value=station):
-            plan=prepare(profile)
+        if signed is None:
+            with patch('workbench.local_run_provider._installed_station',return_value=station):
+                plan=prepare(profile)
+        else:
+            plan=prepare(signed)
         end=time.monotonic()+10
         with tempfile.TemporaryDirectory() as d,DeviceLease('synthetic',d) as lease,serve_run(plan,lease,end) as client:
             with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),'release',end):
@@ -308,10 +330,29 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(mode=mode):self.pump(mode)
 
     def appium(self, root, mode):
+        with ExitStack() as outer:
+            self._appium(root,mode,outer)
+
+    def _appium(self,root,mode,outer):
         from workbench.ui_profile import policy_capabilities
         endpoint,station=Endpoint(mode),Ticket('healthy')
         caps=policy_capabilities('synthetic','com.pengyou.cloneapp','.Home',8201)
-        with self.scope(endpoint,station) as (terminal,end),terminal.bridge.pipes() as pipes,ExitStack() as stack:
+        signed=None
+        if mode.startswith('nav-'):
+            from test_station_deployment import enroll
+            from test_driver_entry import EntryTests
+            from workbench.driver_entry import ScopedLegacyDevice
+            fixture=EntryTests()
+            fixture.setUp()
+            outer.callback(fixture.doCleanups)
+            fixture.task['package']=TARGET
+            fixture.profile.update(package=TARGET,serial='synthetic',activity='.Home',system_port=8201)
+            fixture.write()
+            device=ScopedLegacyDevice(TARGET,fixture.p,fixture.t,fixture.root/'trace')
+            signed=dict(device.profile,_invocation={'command':'run'})
+            if mode=='nav-other':signed['navigation']=[['content-desc','Different']]
+            host=enroll(outer,fixture.root,station)
+        with self.scope(endpoint,station,signed) as (terminal,end),terminal.bridge.pipes() as pipes,ExitStack() as stack:
             pipes+=stack.enter_context(terminal.bridge.dispatch_pipes())
             pipes+=(stack.enter_context(terminal.bridge.observation_pipe()),)
             fds=tuple(s.fileno() for s in pipes)
@@ -332,7 +373,7 @@ class BridgeTests(unittest.TestCase):
             port=read()
             self.assertIs(type(port),int)
             station.url=f'http://127.0.0.1:{port}'
-            http=DeadlineHTTP(station.url,Mock(),5,8)
+            http=DeadlineHTTP(station.url,Mock(),7,40)
             stack.callback(http.close)
             http.resource_guard=terminal.check
             http.peer_bridge=terminal.bridge
@@ -363,6 +404,32 @@ class BridgeTests(unittest.TestCase):
             station.observed_session='/session/'+read()['id']
             self.assertNotEqual(session,'/session/uia2-7')
             terminal.started(station,session,http.creation_nonce,end)
+            if mode.startswith('nav-'):
+                from workbench.ui_android import AndroidExplorerTransport
+                from workbench.ui_observation import ScopedObserver
+                self.assertEqual(host.activated,['run'])
+                device.session=session
+                device.observer=ScopedObserver(http,session.split('/')[-1],TARGET,
+                    navigation=[tuple(v) for v in device.profile['navigation']],anchors=[('content-desc','home')])
+                device.adapter=AndroidExplorerTransport(http,device.observer,http.journal)
+                if mode in ('nav-other','nav-lost'):
+                    with self.assertRaises(Halt):device.tap({'desc':'Open'})
+                    self.assertEqual(endpoint.moves,[] if mode=='nav-other' else ['tap'])
+                    self.assertIsNone(device.adapter.last_completed_command)
+                else:
+                    first=device.tap({'desc':'Open'})
+                    self.assertEqual(endpoint.moves,['tap'])
+                    if mode in ('nav-stayed','nav-drift'):
+                        with self.assertRaises(Halt):device.rule_back()
+                        self.assertEqual(endpoint.moves,['tap'])
+                    else:
+                        self.assertEqual(device.observer.nodes[0][1]['content-desc'],'Catalog')
+                        second=device.rule_back()
+                        self.assertEqual(device.observer.nodes[0][1]['content-desc'],'home')
+                        self.assertEqual(endpoint.moves,['tap','back'])
+                        self.assertEqual(first['session'],second['session'])
+                        self.assertNotEqual(first['dispatch_id'],second['dispatch_id'])
+                        self.assertLessEqual(len(endpoint.services)+5,32)
             if mode in ('healthy','foreign-row','lost-focus','short-row'):
                 from workbench.driver_entry import ScopedLegacyDevice
                 from workbench.ui_observation import ScopedObserver
@@ -404,7 +471,8 @@ class BridgeTests(unittest.TestCase):
                 return
             self.assertEqual(close(),{'value':None})
             station.deletion=read()
-            self.assertEqual(http.quarantined,mode in ('foreign-row','lost-focus','short-row'))
+            self.assertEqual(http.quarantined,mode in ('foreign-row','lost-focus','short-row',
+                                                       'nav-other','nav-lost','nav-stayed','nav-drift'))
             self.assertEqual([read(),read()],['closing','exited'])
             self.assertEqual(endpoint.requests,[POST,DELETE])
             self.assertEqual(terminal(station,session,http.cleanup_exchange,end)['generation'],'G')
@@ -422,7 +490,8 @@ class BridgeTests(unittest.TestCase):
             builder.build(runtime/'node_modules/appium-uiautomator2-driver',dest,route_a=True)
             _verify_reader_core(runtime,dest)
             for mode in ('healthy','wrong-target','unbound-POST','unbound-DELETE',
-                         'nonce-POST','nonce-DELETE','lost-exit','foreign-row','lost-focus','short-row'):
+                         'nonce-POST','nonce-DELETE','lost-exit','foreign-row','lost-focus','short-row',
+                         'nav-return','nav-other','nav-stayed','nav-lost','nav-drift'):
                 with self.subTest(mode=mode):
                     self.appium(dest/'build/lib/uiautomator2-server',mode)
 

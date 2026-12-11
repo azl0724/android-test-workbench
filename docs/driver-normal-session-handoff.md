@@ -341,9 +341,38 @@ It accepts only:
   equal the W3C reference. A final focus check is required by ScopedObserver
   before publishing the flat XML projection or an assertion receipt.
 
-The observation channel has no arbitrary shell, URL, global XML, screenshot
-or UI action. Losing a read preserves quarantine and leaves the independent
-owned DELETE path available. The fixed sealed socket budget still applies.
+There is no arbitrary shell, URL, global XML or screenshot. Losing a read
+preserves quarantine and leaves the independent owned DELETE path available.
+The fixed sealed socket budget still applies.
+
+### Bounded detached navigation
+
+The same private stream has a separate Navigate request class. Only a
+deployment with an independently activated profile digest may use it.
+The home selector and navigation limits are frozen from the exact bytes
+hashed for that activation. They restrict the ticket; they do not grant
+access. Observation-only sessions have no navigation scope.
+
+At most one outward click is admitted from a freshly focus-checked target
+inventory with one home marker. The element must be displayed, clickable,
+enabled, and uniquely match a permitted selector. The request includes
+the exact opaque id (no escaped or compound paths); no coordinates or
+gestures are accepted. Only a different, non-home subsequent observation
+can enable one Back, and the next source must still match that first
+destination. A changed source disables Back. The two-second inventory
+limit also bounds the final guarded device send. Consume before sending;
+missing acknowledgement is not a retry opportunity.
+
+The pinned Android driver normally implements Back via adb.keyevent(4).
+The detached adapter instead uses the UIA2 server's session-specific
+POST /back and /element/:id/click routes. Both require an HTTP 200 null
+value on the owned inner session. These routes are present in the pinned
+10.7.6 server APK; Android execution is unverified. A click acknowledgement
+and a subsequent view do not establish that the click caused a transition.
+The pinned host test exercises ScopedLegacyDevice.tap and rule_back over
+real Appium routing with a synthetic signed station, synthetic Android
+responses, and controls for scope mismatch, lost click reply, unchanged
+home and destination drift. It is not a production CLI session.
 
 With the pinned Mac dependencies, run
 `PYTHONPATH=tests python3.12 -m unittest test_peer_bridge`. The router test

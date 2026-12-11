@@ -1,4 +1,4 @@
-// Detached review build: lifecycle and scoped snapshot, not a network listener or
+// Detached review build: lifecycle, scoped snapshot and bounded navigation. Not a listener or
 // an admission mechanism. The host must own both the client and the core.
 import {isDeepStrictEqual} from 'node:util';
 import {Socket} from 'node:net';
@@ -112,6 +112,8 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
     async getCurrentPackage(){return await read('focus');}
     async updateSettings(){return await read('settings');}
     async findElements(){return await read('inventory');}
+    async click(id){return await read('tap:'+id);}
+    async back(){return await read('back');}
     async createSession(...args) {
       if (phase!=='creating' || !isDeepStrictEqual(validatePolicyCaps(...args),caps))
         throw invalid();
@@ -146,15 +148,21 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
       const deleting=(phase==='live'||phase==='cleanup-only') && req.method==='DELETE' &&
         req.originalUrl==='/session/'+session;
       const deny=()=>res.status(403).end();
-      if(phase==='live' && req.headers['x-workbench-observe']){
-        const nonce=req.headers['x-workbench-observe'];
+      const moving=Object.hasOwn(req.headers,'x-workbench-navigate');
+      const channel=moving?'x-workbench-navigate':'x-workbench-observe';
+      if(phase==='live' && req.headers[channel]){
+        const nonce=req.headers[channel];
         const path='/session/'+session;
         const socket=req.socket;
         if(!/^[a-f0-9]{32}$/.test(nonce) || socket.localAddress!=='127.0.0.1' ||
             socket.remoteAddress!=='127.0.0.1' || req.originalMethod && req.originalMethod!==req.method ||
-            Object.keys(req.headers).some(k=>k.startsWith('x-workbench-') && k!=='x-workbench-observe'))
+            Object.keys(req.headers).some(k=>k.startsWith('x-workbench-') && k!==channel))
           return deny();
-        const routes=[
+        const click=req.originalUrl.slice(path.length).match(/^\/element\/([A-Za-z0-9_-]{1,128})\/click$/);
+        const routes=moving?[
+          ['POST','/back','back','back',{}],
+          ...(click?[['POST',click[0],'click','tap:'+click[1],{}]]:[]),
+        ]:[
           ['GET','/appium/device/current_package','getCurrentPackage','focus',null],
           ['POST','/appium/settings','updateSettings','settings',{settings}],
           ['POST','/elements','findElements','inventory',find],

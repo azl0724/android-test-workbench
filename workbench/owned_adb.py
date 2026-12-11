@@ -103,11 +103,11 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                 return _peer(sock, image, until)
 
             @contextmanager
-            def connected(limit):
+            def connected(limit, *, cleanup=False):
                 limit = min(limit, deadline)
                 active()
                 check(running and child.poll() is None and listener.getsockname() == local, 'owned_adb_exited')
-                with (pool.take() if pool else socket.create_connection(address, timeout=_remaining(limit))) as sock:
+                with (pool.take(cleanup=cleanup) if pool else socket.create_connection(address, timeout=_remaining(limit))) as sock:
                     def current(call_end=limit):
                         until=min(limit,call_end)
                         _remaining(until)
@@ -151,14 +151,14 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                     yield sock,dict(reply='OKAY',transport_id=tid),current,child.pid
 
             @contextmanager
-            def measurement(selection, limit):
+            def measurement(selection, limit, *, cleanup=False):
                 # Both ends must belong to our exact foreground process.
                 def verify():
                     active()
                     check(running and child.poll() is None and selection.getpeername()==local
                           and owner_pid(selection,limit)==child.pid, 'owned_adb_peer')
                 verify()
-                with connected(limit) as (sock,current):
+                with connected(limit, cleanup=cleanup) as (sock,current):
                     def both():
                         verify()
                         current()

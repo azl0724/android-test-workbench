@@ -8,7 +8,7 @@ supply a generation to the read-only shared-service path.
 
 An inherited loopback listener is not exclusive. On the tested Mac, a
 child-only network-inbound deny rule still let a second local client through
-the inherited listener. The peer-capable ticket path instead queues twelve
+the inherited listener. The peer-capable ticket path instead queues 32
 private Unix stream connections before spawning ADB. The socket pathname
 and temporary directory are removed before launch. The local SDK's
 proc_pidfdinfo must show the exact queue size and no incomplete connections
@@ -17,6 +17,10 @@ the connected socket handles against exactly one descriptor in the live
 child, and separately checks the pinned mapped executable. Opaque kernel
 handles and paths stay local. An extra queued connection, unsupported
 native check or exhausted pool stops the attempt without a TCP retry.
+Ordinary reads and actions cannot consume the last connection. The trusted
+bridge may request it only on its DELETE leg. This is finite headroom for
+a short observation/round trip, not a budget for unconstrained traversal
+or proof that Android acknowledged cleanup.
 
 The pool is fixed, not general network isolation from hostile same-user
 code. It does not protect against a compromised launcher. The binding
@@ -84,7 +88,7 @@ After reservation and attended selection, before starting the foreground
 owner, the run/retest binding builds a private reader copy from the
 verified runtime. It checks the original runtime, Node and server candidate,
 the three bundled APKs against the role-specific digests, and the extra
-reader tree (462b83b6d2714eda904c24f61ce1650a6aa38a6cb90ba9c156045cbd62120bae).
+reader tree (ecafe1e1f2c8e16dc6031723de8767cefbcf63719d668ef6cfc48f935137b8fa).
 The child loads that UiAutomator2Server core with its one constrained ADB
 object. Only the fixed measurement goes through its shell; the parent still
 owns both sockets and checks the exact command and reply. No registration,
