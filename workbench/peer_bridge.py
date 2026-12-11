@@ -1,0 +1,177 @@
+"""One detached UiAutomator2 lifecycle on the already selected ADB transport.
+
+No discovery, host port forward, generic proxy or retry. Internal to an admitted
+station. Neither the Node peer nor this bridge can grant instance ownership.
+"""
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import math
+import re
+import select
+import socket
+import struct
+import threading
+
+from .guest_baseline import _recv, _remaining, _service
+
+_DEVICE = 'tcp:6790'  # UiAutomator2 8.7.3 DEVICE_PORT, not an Appium host port
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError('driver_peer_unverified')
+
+
+def _frame(sock, end):
+    # Bounded absolute deadline, not a timeout reset by each response byte.
+    buf = bytearray()
+    while b'\r\n\r\n' not in buf:
+        sock.settimeout(_remaining(end))
+        chunk = sock.recv(4096 - len(buf))
+        _require(chunk)
+        buf.extend(chunk)
+    head, body = bytes(buf).split(b'\r\n\r\n', 1)
+    lines = head.split(b'\r\n')
+    fields = {}
+    for line in lines[1:]:
+        key, sep, value = line.partition(b':')
+        key = key.lower()
+        _require(sep and re.fullmatch(rb'[a-z0-9-]+', key) and key not in fields
+                 and re.fullmatch(rb'[ -~]*', value))
+        fields[key] = value.strip()
+    _require(not fields.keys() & {b'transfer-encoding', b'content-encoding', b'upgrade'})
+    size = fields.get(b'content-length', b'')
+    _require(re.fullmatch(rb'0|[1-9][0-9]{0,4}', size) and len(body) <= int(size) <= 65536)
+    body += _recv(sock, int(size)-len(body), end)
+    return lines[0], fields, body
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    _require(len(pairs) == len(result))
+    return result
+
+
+def _answer(sock, end, deleting):
+    status, _, body = _frame(sock, end)
+    _require(re.fullmatch(rb'HTTP/1\.1 200 [ -~]*', status))
+    try:
+        data = json.loads(body.decode('utf-8'), object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise ValueError('driver_peer_unverified') from None
+    if deleting:
+        _require(data == {'value': None})
+        return None, body
+    _require(type(data) is dict and set(data) == {'value'})
+    value = data['value']
+    _require(type(value) is dict and 'error' not in value)
+    session = value.get('sessionId')
+    _require(type(session) is str and re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', session))
+    return session, body
+
+
+def _encode(first, body, host=b''):
+    return (first + b'\r\n' + host + b'Connection: close\r\nContent-Type: application/json\r\n'
+            + b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+
+
+class PeerBridge:
+    """Synchronous main-thread handoff. Only the owner gets the child ends."""
+    def __init__(self, coordinator, serial, check, end):
+        _require(type(serial) is str and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
+                 and hashlib.sha256(serial.encode()).hexdigest() == coordinator.lease.key
+                 and coordinator.state == 'after' and coordinator.plan.thread == threading.get_ident())
+        self.owner = coordinator
+        self.ticket = coordinator.ticket
+        self.selected = coordinator.selected
+        self.serial, self.check, self.end = serial, check, end
+        self.thread = threading.get_ident()
+        self.phase = 'unused'
+        self.session = None
+        self.instance = None
+        self.generation = None
+        self.attempted = []
+
+    @contextmanager
+    def pipes(self):
+        _require(self.phase == 'unused' and threading.get_ident() == self.thread)
+        self.phase = 'uncertain'
+        with ExitStack() as stack:
+            pairs = []
+            for _ in range(2):
+                local, child = socket.socketpair()
+                pairs.append((stack.enter_context(local), stack.enter_context(child)))
+            self.local = [pair[0] for pair in pairs]
+            self.phase = 'ready'
+            try:
+                yield tuple(pair[1] for pair in pairs)
+            finally:
+                if self.phase != 'deleted':
+                    self.phase = 'uncertain'
+
+    def exchange(self, deadline):
+        _require(threading.get_ident() == self.thread and self.phase in ('ready', 'opened'))
+        deleting = self.phase == 'opened'
+        self.phase = 'uncertain'  # never replay even on a lost local reply
+        _require(type(deadline) in (float, int) and math.isfinite(deadline))
+        end = min(self.end, deadline)
+        local = self.local[int(deleting)]
+        first, fields, body = _frame(local, end)
+        expected = (b'DELETE /session/' + self.session.encode() if deleting else b'POST /session')
+        _require(first == expected + b' HTTP/1.1' and bool(body) != deleting)
+        _require(fields == {b'host': b'127.0.0.1', b'connection': b'close',
+                            b'content-type': b'application/json', b'content-length': str(len(body)).encode()})
+        # Only the fixed route and a body bound by the station may cross.
+        wire = _encode(first, body, b'Host: 127.0.0.1\r\n')
+        owner, ticket = self.owner, self.ticket
+        endpoint, held, tid = self.selected
+        self.check(end)
+        _require(owner.ticket is ticket and owner.selected is self.selected)
+        if not deleting:
+            claim = getattr(ticket, 'peer_instance', None)
+            _require(callable(claim) and callable(getattr(ticket, 'owns_peer', None)))
+            self.instance, self.generation, digest = claim(endpoint, tid, owner.key, end)
+            _require(self.instance is not None and type(digest) is str
+                     and type(self.generation) is str and self.generation.strip()
+                     and digest == hashlib.sha256(body).hexdigest())
+
+        @contextmanager
+        def commit(stream=None):
+            self.check(end)
+            with owner.commit(end):
+                _require(owner.selected is self.selected and owner.ticket is ticket
+                         and owner.state == ('started' if deleting else 'after'))
+                _require(ticket.owns_peer(self.instance, self.generation, endpoint, tid, stream, end) is True)
+                sockets = [held, local] + ([stream] if stream is not None else [])
+                _require(select.select(sockets, [], sockets, 0) == ([], [], []))
+                _remaining(end)
+                yield
+
+        with commit():
+            pass
+        with endpoint.measurement(held, end) as (sock, identity):
+            def send(target, frame, limit, *, http=False):
+                target.setblocking(False)
+                with commit(target if http else None):
+                    identity()
+                    sockets = [held, local, target]
+                    _require(select.select(sockets, [], sockets, 0) == ([], [], []))
+                    _remaining(limit)
+                    if http:
+                        self.attempted.append('DELETE' if deleting else 'POST')
+                    _require(target.send(frame) == len(frame))
+            _service(sock, 'host:tport:serial:' + self.serial, end, send)
+            _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
+            _service(sock, _DEVICE, end, send)
+            send(sock, wire, end, http=True)
+            sid, answer = _answer(sock, end, deleting)
+            identity()
+        # Do not forward peer headers, redirects or additional bytes. Preserve
+        # the exact validated JSON body. A DELETE is not an Android exit.
+        reply = _encode(b'HTTP/1.1 200 OK', answer)
+        local.setblocking(False)
+        with commit():
+            _require(local.send(reply) == len(reply))
+            self.session = self.session if deleting else sid
+            self.phase = 'deleted' if deleting else 'opened'

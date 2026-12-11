@@ -149,5 +149,10 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             check(measurement.deadline)
             from .helper_terminal import SessionWitness
             measurement.handoff()
-            yield check,SessionWitness(lease.verification_key,sources,check,end)
+            terminal=SessionWitness(lease.verification_key,sources,check,end)
+            if (authorization is not None and hasattr(sources,'coordinator')
+                    and any(hasattr(sources.coordinator.ticket,k) for k in ('peer_instance','owns_peer'))):
+                from .peer_bridge import PeerBridge
+                terminal.bridge=PeerBridge(sources.coordinator,serial,check,end)
+            yield check,terminal
         finally:active=False

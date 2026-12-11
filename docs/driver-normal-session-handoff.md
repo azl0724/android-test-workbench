@@ -273,3 +273,34 @@ send on the selected transport, own both ends of the handoff, observe
 actual Android start and termination, and confine other proxy commands.
 The normal server pin is unchanged; this adapter does not turn on a
 physical run or expose a new profile capability.
+
+### Selected transport side of the detached adapter
+
+After both installed-identity checks and the independent build measurement,
+the local selection scope constructs a PeerBridge only for a station ticket
+implementing the peer protocol. The trusted host owns its two socketpairs.
+It hands the child ends to the pinned core and pumps exchange(deadline)
+on the selection thread, first during creation, then during deletion.
+There is no general channel command, public endpoint or caller-supplied FD.
+
+The ticket must supply peer_instance(endpoint, transport, lease, end) from
+its actual observed launch: one opaque handle, the witness generation and
+the expected creation-body SHA-256. Under the commit locks, owns_peer must
+validate those same identities and, for HTTP, the actual connected stream
+to that exact instance. A port number, package or process name is not proof.
+These checks must be bounded, non-mutating and must not reacquire the locks.
+An incomplete implementation cannot fall back to the old receipt path.
+
+Each leg reselects the serial under the same foreground owner and checks
+the returned transport ID before requesting the fixed tcp:6790 service
+(8.7.3 session.ts DEVICE_PORT). Only one bounded POST and the DELETE of
+its exact downstream ID are supported. No forward is installed. For now
+the broker requires fixed length HTTP 200, not chunked or close-delimited
+responses. It passes the validated body with fresh local framing, never
+downstream headers. Peer deletion does not satisfy terminal observation.
+
+The host test uses a real Node process and pinned detached driver with
+synthetic ADB and station peers. Deployment still needs the live issuer,
+instance and connection provenance, a reviewed driver host to pump these
+pipes and equivalent confinement for all other operations. The normal
+server admission check remains closed.

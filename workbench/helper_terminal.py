@@ -81,16 +81,20 @@ class SessionWitness:
         self.owner, self.channel, self.check, self.end = owner, channel, check, end
         self.start = None
         self.used = False
+        self.bridge = None
 
     def started(self, runtime, session, nonce, deadline):
         if self.used or not nonce:
             raise ValueError('driver_helper_start_unverified')
         self.used = True
+        if self.bridge is not None and self.bridge.phase != 'opened':
+            raise ValueError('driver_helper_start_unverified')
         limit = min(deadline, self.end)
         self.check(limit)
         receipt = self.channel.exchange('started', {}, limit)
         self.check(limit)
-        if (receipt.get('binding') != [self.owner, runtime.url, session]
+        if (self.bridge is not None and receipt.get('generation') != self.bridge.generation
+                or receipt.get('binding') != [self.owner, runtime.url, session]
                 or receipt.get('creation_nonce') != nonce
                 or not _valid_start(receipt, self.owner)
                 or len(receipt['events']) != START_LENGTH):
@@ -99,6 +103,8 @@ class SessionWitness:
 
     def __call__(self, runtime, session, exchange, deadline):
         start, self.start = self.start, None
+        if self.bridge is not None and self.bridge.phase != 'deleted':
+            raise ValueError('driver_helper_terminal_unverified')
         limit=min(self.end,deadline)
         self.check(limit)
         if not start or not isinstance(exchange, tuple) or len(exchange)!=4 or exchange[3]!=200:
