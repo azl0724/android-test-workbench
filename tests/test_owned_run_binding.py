@@ -10,6 +10,32 @@ from workbench import run_resource as rr
 
 
 class OwnedBindingTests(unittest.TestCase):
+    def test_no_generation_exits_before_runtime_and_unbinds(self):
+        from pathlib import Path
+        import tempfile
+        from workbench.device_lease import DeviceLease
+        token,peer=socket.socketpair()
+        self.addCleanup(token.close)
+        self.addCleanup(peer.close)
+        phases=[]
+        @contextmanager
+        def selection(*args):
+            yield token,dict(reply='OKAY',transport_id=7),lambda:None,lambda:None
+        @contextmanager
+        def bind(begin,fields,finish,end):
+            phases.append(begin)
+            try:yield
+            finally:phases.append(finish)
+        with tempfile.TemporaryDirectory() as root, DeviceLease('fixture',Path(root)) as lease:
+            with patch.object(rr,'retained_selection',selection), patch('workbench.run_helper_builds._open_peer') as opened:
+                with self.assertRaisesRegex(ValueError,'guest_service_owner_generation_unavailable'):
+                    with rr._selected_scope('fixture',lease,Mock(phase=bind),lambda:None,time.monotonic()+5):
+                        self.fail('unverified session admitted')
+                self.assertEqual(phases,['bind','unbind'])
+                opened.assert_not_called()
+                peer.setblocking(False)
+                with self.assertRaises(BlockingIOError):peer.recv(1)
+
     def test_retained_scope_witness_continuity_and_release(self):
         token,peer=socket.socketpair();self.addCleanup(token.close);self.addCleanup(peer.close)
         events=[]; invalid=[]; lease=object()
@@ -26,10 +52,11 @@ class OwnedBindingTests(unittest.TestCase):
             events.append('bind')
             try:yield
             finally:events.append('unbind')
-        with patch.object(rr,'retained_selection',selection):
+        with patch.object(rr,'retained_selection',selection), patch.object(rr,'observe_builds') as builds:
             sources=Mock(phase=bind,exchange=lambda op,fields,end: fields if op=='terminal' else live())
             binding_end=time.monotonic()+10
             with rr._selected_scope('fixture',lease,sources,live,binding_end) as (check,terminal):
+                builds.assert_called_once_with('fixture',lease,token,7,check,binding_end)
                 self.assertEqual(check(binding_end+10),binding_end)
                 self.assertEqual(events,['open','bind'])
                 self.assertEqual(terminal(Mock(url='endpoint'),'fixture','exchange'),

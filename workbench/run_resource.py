@@ -9,6 +9,7 @@ import time
 from .resource_nomination import _Nomination
 from .transport_selection import retained_selection
 from .run_provider_channel import RunProviderChannel
+from .run_helper_builds import observe_builds
 
 
 @dataclass(frozen=True,slots=True)
@@ -80,6 +81,10 @@ def _selected_scope(serial,lease,sources,live,end):
             # The send mutex may still be contended after this witness check.
             return end
         try:
+            check()
+            # Additional build veto only. The coordinator's downstream
+            # transport binding and independent terminal source remain required.
+            observe_builds(serial, lease, sock, tid, check, end)
             check()
             def terminal(runtime,session,exchange):
                 check()

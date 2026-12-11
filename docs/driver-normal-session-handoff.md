@@ -66,6 +66,44 @@ outer WebDriver acknowledgement is not the required device-side exit/peer
 receipt. A future coordinator must be reviewed at both ends before dispatch;
 these host hooks, fixture tests and the local prompt do not supply those facts.
 
+### Local read-only build witness (additional veto, not an issuer)
+
+After the independent reserve/ready, attended nomination and bind/check, the
+protected run requires a single fixed three-package measurement under the same
+DeviceLease before yielding to ManagedAppium. The observer accepts no profile
+path, user-supplied provider, command, APK or endpoint. It checks the retained
+selection, same pinned local peer and actual transport ID of the measurement
+socket. Both writes require the existing service-generation and lease send
+guards. A failed or partial read consumes this lease's measurement slot.
+
+Only foreground user 0 and a single base APK per fixed build are supported.
+The shell-v2 response must match the ordered names, version codes 285/0/203
+and exact hashes from driver-g0-three-component-contract.md, with clean EOF.
+Artifact signer metadata describes the pinned bytes, not a live signing-lineage
+or ownership attestation. No APK, path or unrelated package list is returned.
+These samples are not atomic protection against a later install or process race.
+
+The regular CLI still stops at helper_live_verifier_unavailable before prompting.
+Independently, the local reader stops at guest_service_owner_generation_unavailable
+before opening its peer: a kqueue notification is not a serialized owner gate.
+In the repository snapshot, appium-android/packages/adb/lib/tools/system-calls.ts
+setDeviceId appends -s and createSubProcess copies defaultArgs. That does not
+bind every driver request to the retained transport ID. In the UiAutomator2
+server core, a caught peer DELETE error and package-wide forceStop calls do not
+establish ownership or an Android process exit. No such calls are enabled here.
+The existing Node observer's native spawn/close events remain host facts only.
+
+### Lease publication
+
+For new device-lease/2 records, a clean state, a finished health row and a
+positive lifecycle record are candidates. Their decision/requires_commit must
+match the same private per-resource commit token. The owner synchronizes the
+prepared state, ledger, lifecycle evidence and token before atomically renaming
+the token under the flock. Recovery rechecks the token and synchronizes the
+directory before accepting a visible commit. A lost rename or a prior token
+does not grant reuse. The token is for the current generation only; a historical
+report is not an admission source. Legacy exact clean records remain readable.
+
 Provider waits are no longer arbitrary Python callbacks under the lease. The
 internal verifier would have to supply a preauthenticated, attempt-exclusive
 `RunProviderChannel` before lease acquisition. There is no path/FD/URL option,
