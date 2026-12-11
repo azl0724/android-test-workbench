@@ -6,7 +6,12 @@ from .driver_errors import Halt
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 FIELDS = ("resource-id", "content-desc", "text", "class", "package", "clickable", "enabled", "displayed",
-          "scrollable", "selected", "checked")
+          "scrollable", "selected", "checked", "checkable")
+
+
+def confirmed_non_toggle(node):
+    value = node.get("checkable")
+    return value is False or value == "false"
 
 
 def fingerprint(value):
@@ -27,9 +32,9 @@ def decode_elements(found, package, maximum=500):
         seen.add(element)
         node = {}
         for field in ("package", *[f for f in FIELDS if f != "package"]):
-            if "attribute/" + field not in reference:
+            if field != "checkable" and "attribute/" + field not in reference:
                 raise Halt("incomplete_element_response")
-            value = reference["attribute/" + field]
+            value = reference.get("attribute/" + field)
             if not isinstance(value, (str, bool)) and value is not None:
                 raise Halt("invalid_attribute")
             if field == "package" and value != package:

@@ -165,7 +165,8 @@ class Endpoint:
                                 return
                             row={ELEMENT:'x',**{'attribute/'+field:'' for field in FIELDS}}
                             row.update({'attribute/package':'other' if self.mode=='foreign-row' else TARGET,
-                                        'attribute/displayed':True,'attribute/content-desc':'home'})
+                                        'attribute/displayed':True,'attribute/content-desc':'home',
+                                        'attribute/checkable':False})
                             value=[row]
                             if self.mode.startswith('nav-'):
                                 if self.moves==['tap'] and self.mode!='nav-stayed':
@@ -187,6 +188,12 @@ class Endpoint:
                                             value[-1]['attribute/resource-id']=TARGET+':id/delete'
                                         if self.mode=='nav-alias-drift' and self.observed.count('inventory')>1:
                                             value[-1]['attribute/resource-id']=TARGET+':id/changed'
+                                    if self.mode.startswith('nav-toggle-'):
+                                        value[-1]['attribute/content-desc']='Help'
+                                        if self.mode=='nav-toggle-missing':value[-1].pop('attribute/checkable')
+                                        elif self.mode=='nav-toggle-late':
+                                            value[-1]['attribute/checkable']=self.observed.count('inventory')>=3
+                                        else:value[-1]['attribute/checkable']=True
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)
                         peer.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n'.encode()+answer)

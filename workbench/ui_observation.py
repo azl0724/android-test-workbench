@@ -5,7 +5,7 @@ import time
 from urllib.parse import quote
 
 from .driver_errors import Halt
-from .ui_elements import ELEMENT, FIELDS, fingerprint, decode_elements, descriptors
+from .ui_elements import ELEMENT, FIELDS, fingerprint, decode_elements, descriptors, confirmed_non_toggle
 from .ui_viewport import viewport_identity
 
 
@@ -88,7 +88,8 @@ class ScopedObserver:
         for (element, node), descriptor in zip(nodes, descriptors(nodes)):
             selector, identity, item, clickable = (descriptor[k] for k in ("selector", "id", "item", "clickable"))
             approved = any(node[field] == value for field, value in self.navigation)
-            kind = "navigation" if clickable and selector and approved else "unknown" if clickable else "display"
+            kind = ("navigation" if clickable and selector and approved and confirmed_non_toggle(node)
+                    else "unknown" if clickable else "display")
             controls.append(dict(id=identity, item=item, kind=kind, target=None))
             elements[identity] = dict(element=element, selector=selector, item=item, kind=kind)
             markers.extend(value for field, value in self.anchors if node[field] == value)

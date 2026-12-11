@@ -1,7 +1,10 @@
 """Render an Android test run as a machine-readable record and two local reports."""
 
 import json
+import os
 import re
+import sys
+import tempfile
 import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -111,7 +114,7 @@ def _trace_lines(trace):
     return lines
 
 
-def _coverage(folder, data):
+def _coverage(folder, data, *, html_ready=False):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
@@ -128,7 +131,8 @@ def _coverage(folder, data):
         lines.append("运行预算：" + "，".join(f"{_literal(LIMITS.get(k, k))} {_literal(v)}"
                                               for k, v in exploration["limits"].items()) + "。")
     if data.get('observed_trace'):
-        lines += ['', '[查看同会话结构证据](observed-home.html)']
+        if html_ready:
+            lines += ['', '[查看同会话结构证据](observed-home.html)']
         lines += _trace_lines(data['observed_trace'])
     lines += ["", "## 业务功能验证", ""]
     if not rules:
@@ -212,9 +216,6 @@ def write_report(folder, data):
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
-    if data.get('observed_trace'):
-        from .observed_html import render
-        contents['observed-home.html'] = render(data)
     created = []
     try:
         for name, body in contents.items():
@@ -226,3 +227,29 @@ def write_report(folder, data):
         for path in created:
             path.unlink(missing_ok=True)
         raise
+    if not data.get('observed_trace'):
+        return
+    # The core reports are complete. Only publish the optional link after
+    # the HTML has closed successfully. Never roll back original facts.
+    phase='observed_html'
+    try:
+        from .observed_html import render
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            page=Path(temp)/'observed-home.html'
+            page.write_text(render(data),encoding='utf-8',newline='\n')
+            os.link(page,folder/page.name)
+            phase='coverage_link'
+            md=Path(temp)/'coverage.md'
+            md.write_text('\n'.join(_coverage(folder,data,html_ready=True)).rstrip()+'\n',
+                          encoding='utf-8',newline='\n')
+            os.replace(md,folder/md.name)
+    except (Exception,KeyboardInterrupt) as exc:
+        error=dict(phase=phase,type=type(exc).__name__)
+        print('derived_report_error:',phase,error['type'],file=sys.stderr)
+        try:
+            with (folder/'report-errors.json').open('x',encoding='utf-8') as stream:
+                json.dump([error],stream)
+        except OSError:
+            print('derived_report_error: diagnostic_write_failed',file=sys.stderr)
+        if isinstance(exc,KeyboardInterrupt):
+            raise

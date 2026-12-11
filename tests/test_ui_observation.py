@@ -10,7 +10,7 @@ class FakeHTTP:
         self.node = {"package": "com.example.fixture", "resource-id": "", "content-desc": "home",
                      "text": "Private title", "class": "android.widget.Button", "clickable": "true",
                      "enabled": "true", "displayed": "true", "scrollable": "false"}
-        self.node.update(selected="false", checked="false")
+        self.node.update(selected="false", checked="false", checkable="false")
         self.nodes = [self.node]
 
     def request(self, method, route, body=None):

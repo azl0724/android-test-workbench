@@ -52,7 +52,7 @@ class ObservationTests(unittest.TestCase):
             bridge=SimpleNamespace(phase='opened',outer_session=session,thread=threading.get_ident(),owner=owner)
             r=Observations(bridge,None)
             home={'content-desc':'Home','enabled':True,'clickable':False}
-            link={'content-desc':'Open','clickable':True,'enabled':True}
+            link={'content-desc':'Open','clickable':True,'enabled':True,'checkable':False}
             r.inventory=[('h',home),('link',link)]
             r.configured=r.focused=True
             r.until=time.monotonic()+2
@@ -63,11 +63,15 @@ class ObservationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):action(path)
             with self.assertRaises(ValueError):action(category='observation')
             with self.assertRaises(ValueError):action(category='recovery')
-            for key,value in [('content-desc','Other'),('clickable',False),('enabled',False)]:
+            for key,value in [('content-desc','Other'),('clickable',False),('enabled',False),
+                              ('checkable',True),('checkable',None),('checkable',0),('checkable','')]:
                 r.inventory=[('h',home),('link',{**link,key:value})]
                 with self.assertRaises(ValueError):action()
             r.inventory=[('h',home),('link',link),('twin',link)]
             with self.assertRaises(ValueError):action()
+            r.inventory=[('h',home),('link',{k:v for k,v in link.items() if k!='checkable'})]
+            with self.assertRaises(ValueError):action()
+            r.inventory=[('h',home),('link',link),('twin',link)]
             r.inventory.pop()
             r.until=time.monotonic()-1
             with self.assertRaises(ValueError):action()

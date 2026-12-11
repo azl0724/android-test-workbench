@@ -7,7 +7,7 @@ import time
 
 from .guest_baseline import _recv, _remaining, _service
 from .peer_bridge import _DEVICE, _confirmed_match, _encode, _frame, _require, _unique
-from .ui_elements import ELEMENT, FIELDS, decode_elements, fingerprint
+from .ui_elements import ELEMENT, FIELDS, decode_elements, fingerprint, confirmed_non_toggle
 from .station_deployment import _Deployment
 
 
@@ -89,7 +89,7 @@ def _uia(sock, send, end, sid, op, delivery=None):
     rows=[]
     for row in value:
         _require(row.get('ELEMENT',row[ELEMENT])==row[ELEMENT])
-        rows.append({key:row[key] for key in (ELEMENT,*('attribute/'+f for f in FIELDS))})
+        rows.append({key:row.get(key) for key in (ELEMENT,*('attribute/'+f for f in FIELDS))})
     return rows
 
 
@@ -137,7 +137,8 @@ class Observations:
         _require(match and category=='user_action' and home==1 and self.source is None)
         element=match[1]
         target=next((n for ref,n in nodes if ref==element),None)
-        _require(target and target.get('enabled') in (True,'true') and target.get('clickable') in (True,'true'))
+        _require(target and confirmed_non_toggle(target) and target.get('enabled') in (True,'true')
+                 and target.get('clickable') in (True,'true'))
         _require(any(target[k]==v and sum(n[k]==v for _,n in nodes)==1 for k,v in allowed))
         return 'tap:'+element
 
@@ -161,6 +162,8 @@ class Observations:
         _require(_recv(pipe,len(expected),end)==expected)
         moving=op=='back' or op.startswith('tap:')
         if moving:
+            if op.startswith('tap:'):
+                _require(self._navigation('/element/'+op[4:]+'/click','user_action')==op)
             # Consume before the first possible downstream write. The final
             # guarded send also observes this earlier snapshot deadline.
             end=min(end,self.until)

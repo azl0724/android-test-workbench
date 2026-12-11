@@ -205,9 +205,10 @@ def _screen(xml, package, *, preferred_entry=None):
             [_words(s) for s in descendant_labels]
         )):
             reason = "登录、权限或可能改变业务数据的入口"
-        elif any(n.get("checkable") == "true" or
+        elif ((root.get("source")=="flat-package-element-projection" and node.get("checkable")!="false")
+              or any(n.get("checkable") == "true" or
                  any(k in n.get("class", "") for k in ("Switch", "EditText", "CheckBox", "ToggleButton"))
-                 for n in kids):
+                 for n in kids)):
             reason = "需要明确输入或改变选项的业务用例"
         elif any(n is not node and n.get("clickable") == "true" for n in kids):
             reason = "容器内有独立控件，分别检查子入口"

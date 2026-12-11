@@ -38,7 +38,7 @@ class ObservedHomeTests(unittest.TestCase):
             f=setup_case(stack)
             device=ScopedLegacyDevice(TARGET,f.p,f.t,f.root/'private')
             node={'package':TARGET,'resource-id':'title','content-desc':'Help',
-                  'text':None,'clickable':True,'enabled':True}
+                  'text':None,'clickable':True,'enabled':True,'checkable':False}
             nodes=[('one',node)]
             device.observer=SimpleNamespace(nodes=nodes,snapshot=lambda:{},last_links={})
             source=device.source()
@@ -130,6 +130,12 @@ class ObservedHomeTests(unittest.TestCase):
         for mode in ('nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
             with self.subTest(mode=mode),ExitStack() as stack:
                 self.exercise(stack,'run',mode)
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_toggle_observation(self):
+        for mode in ('nav-toggle-true','nav-toggle-missing','nav-toggle-late','nav-discover'):
+            with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
 
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
@@ -252,6 +258,11 @@ class ObservedHomeTests(unittest.TestCase):
         events=trace['events']
         actions=[e for e in events if e['kind']=='acknowledged']
         uncertain=[e for e in events if e['kind']=='execution_unknown']
+        if mode.startswith('nav-toggle-'):
+            self.assertEqual((code,guest.moves,actions,uncertain),(2,[],[],[]))
+            self.assertTrue(data['exploration']['coverage'])
+            self.assertEqual(data['exploration']['coverage'][0]['status'],'blocked')
+            return
         if mode in ('nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
             expected=['tap'] if mode=='nav-no-tap-reply' else ['tap','back']
             self.assertEqual((code,guest.moves),(2,expected))

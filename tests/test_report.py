@@ -88,6 +88,48 @@ class ReportTest(unittest.TestCase):
             write_report(self.root, dict(report(), package="other"))
         self.assertEqual(original, self.read("report.json"))
 
+    def test_optional_html_full_keeps_original_reports(self):
+        from unittest.mock import patch
+        data=report()
+        data['errors']=['work-first']
+        data['observed_trace']=dict(events=[],session='a'*64)
+        with patch('workbench.observed_html.render',side_effect=OSError('private diagnostic')):
+            write_report(self.root,data)
+        self.assertEqual(json.loads(self.read('report.json')),data)
+        self.assertIn('work-first',self.read('issues.md'))
+        self.assertNotIn('](observed-home.html)',self.read('coverage.md'))
+        self.assertNotIn('private diagnostic',self.read('report-errors.json'))
+        self.assertFalse((self.root/'observed-home.html').exists())
+
+    def test_derived_short_write_and_index_failure_leave_core_byte_identical(self):
+        import errno
+        from unittest.mock import patch
+        data=report()
+        data['exit_code']=1
+        data['errors']=['original-fact']
+        data['observed_trace']=dict(events=[],session='a'*64)
+        original=Path.write_text
+        for phase in ('observed_html','coverage_link'):
+            folder=self.root/phase
+            folder.mkdir()
+            def short_write(path,body,*args,**kwargs):
+                if path.name==('observed-home.html' if phase=='observed_html' else 'coverage.md'):
+                    original(path,body[:16],*args,**kwargs)
+                    raise OSError(errno.ENOSPC,'private-path-sentinel')
+                return original(path,body,*args,**kwargs)
+            with patch.object(Path,'write_text',short_write):
+                write_report(folder,data)
+            self.assertEqual(json.loads((folder/'report.json').read_bytes()),data)
+            self.assertEqual(json.loads((folder/'report-errors.json').read_bytes()),
+                             [{'phase':phase,'type':'OSError'}])
+            self.assertNotIn('](observed-home.html)',(folder/'coverage.md').read_text())
+            self.assertEqual((folder/'observed-home.html').exists(),phase=='coverage_link')
+            if phase=='coverage_link':
+                self.assertTrue((folder/'observed-home.html').read_text().endswith('</body></html>\n'))
+        for name in ('report.json','issues.md','coverage.md'):
+            self.assertEqual((self.root/'observed_html'/name).read_bytes(),
+                             (self.root/'coverage_link'/name).read_bytes())
+
     def test_missing_directory_and_preexisting_user_files(self):
         with self.assertRaises(FileNotFoundError):
             write_report(self.root / "missing", report())

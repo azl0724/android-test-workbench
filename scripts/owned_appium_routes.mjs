@@ -127,7 +127,7 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
         ownedProgress(core,owner).phase !== state) throw invalid();
   };
   const target=caps['appium:appPackage'];
-  const attrs='resource-id content-desc text class package clickable enabled displayed scrollable selected checked';
+  const attrs='resource-id content-desc text class package clickable enabled displayed scrollable selected checked checkable';
   const settings={shouldUseCompactResponses:false,
     elementResponseAttributes:attrs.split(' ').map(k=>'attribute/'+k).join(',')};
   const find={using:'-android uiautomator',value:'new UiSelector().packageName('+JSON.stringify(target)+')'};
