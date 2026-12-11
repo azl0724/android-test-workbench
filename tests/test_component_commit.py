@@ -82,6 +82,9 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
         @contextmanager
         def selected(*args):
             stage=args[2]
+            if fault=='codesign_timeout':
+                def timeout():raise subprocess.TimeoutExpired(['/usr/bin/codesign','fixture'],5)
+                ts.measured(stage,'image',timeout)
             stage('checking_listener')
             if fault=='listener_slow':
                 time.sleep(.015)
@@ -92,6 +95,10 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
             finally:client.close()
         def console():return 7
         def perform(op):
+            if fault=='peer_timeout':
+                def timeout():raise subprocess.TimeoutExpired(['/usr/sbin/lsof','fixture'],1)
+                op.guard=lambda:ts.measured(op.stage,'peer',timeout)
+                op.pending()
             if fault=='native_slow':
                 for _ in range(3):op.pending()
                 time.sleep(.015)
@@ -245,6 +252,23 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     trace['elapsed_us']+=1
                     forged=json.dumps(data,sort_keys=True,separators=(',',':')).encode()+b'\n'
                     self.assertNotIn('fields',interpret(raw,forged))
+
+    def test_original_timeout_source_is_private_and_bounded(self):
+        for fault,source in [('codesign_timeout','codesign'),('peer_timeout','peer')]:
+            with self.subTest(fault=fault):
+                result,sent=self.run_case(fault=fault,lease=True)
+                self.assertEqual((sent,result['reason']),([], 'component_deadline'))
+                _,wire=self.journal_receipt
+                self.assertNotIn(b'fixture',wire)
+                timing=json.loads(wire)['timing']
+                self.assertEqual(timing['source_error'],[source,'TimeoutExpired'])
+                self.assertIsNone(timing['native_us'])
+                self.assertIn('image' if source=='codesign' else 'peer',timing['parts_us'])
+        result,sent=self.run_case(lease=True)
+        self.assertEqual((result['send_phase'],len(sent)),('confirmed',1))
+        parts=json.loads(self.journal_receipt[1])['timing']['parts_us']
+        self.assertEqual(parts['before'][0],parts['after'][0])
+        self.assertEqual(parts['console'][0],parts['before'][0]+1)
 
     def test_one_frame_on_native_callback_and_same_recovery_lock(self):
         for lease in (False,True):

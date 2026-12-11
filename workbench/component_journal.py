@@ -24,24 +24,69 @@ _STAGES=frozenset(('intent','lock_check','native_import','verifying_image','chec
     'post_send_guard','publication_guard','native_poll_guard','native_poll_return'))
 
 
+_NATIVE=set(('can_enter can_return can_domain can_code evaluate_call evaluate_return '
+             'reply_seen reply_at ok reply_domain reply_code wait_count wait_total wait_max '
+             'guard_count guard_total guard_max signalled').split())
+_PARTS={'before','after','console','peer','listener','image','deadline','codesign'}
+_ERRORS={'TimeoutExpired','TimeoutError','ValueError','GuestBaselineError','OSError',
+         'KeyboardInterrupt','CalledProcessError','LeaseBlocked','other'}
+
+
 class _Trace:
     """Relative times only. Never include the selector, console, or ADB reply."""
     def __init__(self):
         self.start=time.monotonic_ns()
         self.events={'intent':0}
         self.last='intent'
+        self.parts={}
+        self.native=None
+        self.error=None
 
-    def mark(self,name):
+    def __call__(self,name):
         if name in _STAGES:
             self.events[name]=(time.monotonic_ns()-self.start)//1000
             self.last=name
 
+    def failure(self,source,exc):
+        if self.error is None:
+            if type(getattr(exc,'cmd',None)) is list and exc.cmd[:1]==['/usr/bin/codesign']:
+                source='codesign'
+            name=type(exc).__name__
+            self.error=[source,name if name in _ERRORS else 'other']
+
+    def measured(self,part,fn,*args):
+        start=time.monotonic_ns()
+        try:return fn(*args)
+        except BaseException as exc:
+            self.failure(part,exc)
+            raise
+        finally:
+            elapsed=(time.monotonic_ns()-start)//1000
+            n,total,peak=self.parts.get(part,(0,0,0))
+            self.parts[part]=[n+1,total+elapsed,max(peak,elapsed)]
+
     def snapshot(self):
-        return dict(stages_us=self.events.copy(),terminal_stage=self.last,
+        return dict(stages_us=self.events.copy(),terminal_stage=self.last,parts_us=self.parts.copy(),
+                    native_us=self.native,source_error=self.error,
                     elapsed_us=(time.monotonic_ns()-self.start)//1000,ui_display='unobserved')
 
 
-def _valid_trace(value):
+def _valid_trace(value,extended=False):
+    if extended:
+        if type(value) is not dict:return False
+        value=value.copy()
+        if not {'parts_us','native_us','source_error'}<=value.keys():return False
+        parts=value.pop('parts_us')
+        native=value.pop('native_us')
+        error=value.pop('source_error')
+        if (type(parts) is not dict or not parts.keys()<=_PARTS or
+                any(type(row) is not list or len(row)!=3 or
+                    any(type(x) is not int or x<0 for x in row) for row in parts.values())):return False
+        if native is not None and (type(native) is not dict or native.keys()!=_NATIVE or
+                any(type(x) is not int for x in native.values())):return False
+        if error is not None and (type(error) is not list or len(error)!=2 or
+                not all(type(x) is str for x in error) or error[0] not in _PARTS|_STAGES
+                or error[1] not in _ERRORS):return False
     if (type(value) is not dict or set(value)!={'stages_us','elapsed_us','terminal_stage','ui_display'}
             or value['ui_display']!='unobserved' or type(value['elapsed_us']) is not int
             or type(value['terminal_stage']) is not str):
@@ -88,8 +133,9 @@ def interpret(raw,receipt=None):
     def negative(v):
         return (type(v) is dict and set(v)=={'status','reason','send_phase'}
                 and v['status']=='unconfirmed' and v['send_phase'] in phases and type(v['reason']) is str)
-    timed=type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/2'
-    bound=(type(receipt) is dict and (_valid_trace(receipt.get('timing')) if timed
+    extended=type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/3'
+    timed=extended or type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/2'
+    bound=(type(receipt) is dict and (_valid_trace(receipt.get('timing'),extended) if timed
            else receipt.get('schema')=='workbench-component-receipt/1')
            and receipt.get('intent_sha256')==header)
     if bound and negative(receipt.get('failure')):return dict(receipt['failure'])
@@ -117,7 +163,7 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
     known_failure=None
     trace=_Trace()
     def envelope(**fields):
-        return dict(schema='workbench-component-receipt/2',intent_sha256=_hash(intent),
+        return dict(schema='workbench-component-receipt/3',intent_sha256=_hash(intent),
                     timing=trace.snapshot(),**fields)
     def append(data):
         if os.write(fd,data)!=len(data):raise LeaseBlocked('component_audit_short_write')
@@ -186,7 +232,7 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         save(failure,lambda:None)
     else:
         try:
-            live=observe_and_publish(serial,lease.key,guard,save,stage=trace.mark)
+            live=observe_and_publish(serial,lease.key,guard,save,stage=trace)
             if live.get('status')!='observed':opening=None
         except (OSError,ValueError,KeyboardInterrupt) as exc:
             opening=None

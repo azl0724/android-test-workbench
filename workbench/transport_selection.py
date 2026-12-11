@@ -15,6 +15,12 @@ from .qt_adb_release import official_qt_adb
 from .recovery_listener import _listener
 
 
+def measured(stage,part,fn,*args):
+    from .component_journal import _Trace
+    if isinstance(stage,_Trace):return stage.measured(part,fn,*args)
+    return fn(*args)
+
+
 def _exchange(sock, serial, guard, deadline, stage):
     request = ('host:tport:serial:' + serial).encode('ascii')
     stage('before_send')
@@ -69,10 +75,12 @@ def _observe(serial, lock_stable, stage):
 
 @contextmanager
 def retained_selection(serial,lock_stable,stage,deadline):
-    with official_qt_adb() as (binary, image_stable):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        binary,image_stable=measured(stage,'image',stack.enter_context,official_qt_adb())
         identity = os.fstat(binary.fileno())
         stage('checking_listener')
-        status, listener = _listener_sample(deadline)
+        status, listener = measured(stage,'listener',_listener_sample,deadline)
         if status != 'loopback_visible':
             raise GuestBaselineError('guest_selection_listener_unverified')
         lock_stable()
@@ -87,14 +95,14 @@ def retained_selection(serial,lock_stable,stage,deadline):
                     _remaining(until)
                     lock_stable()
                     image_stable()
-                    if (_listener_sample(until)!=('loopback_visible',listener)
+                    if (measured(stage,'listener',_listener_sample,until)!=('loopback_visible',listener)
                             or events.control(None,1,0)):
                         raise GuestBaselineError('guest_selection_peer_changed')
                     _remaining(until)
                 def guard(call_end=deadline):
                     until=min(deadline,call_end)
                     _remaining(until)
-                    if _peer(sock,identity,until)!=listener[0]:
+                    if measured(stage,'peer',_peer,sock,identity,until)!=listener[0]:
                         raise GuestBaselineError('guest_selection_peer_changed')
                     owner(until)
                 reply=_exchange(sock,serial,guard,deadline,stage)

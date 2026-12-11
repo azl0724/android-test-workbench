@@ -8,6 +8,52 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <Security/AuthSession.h>
 #include <unistd.h>
+#include <time.h>
+
+// Microseconds relative to the start of this native policy check. -1 = unseen.
+typedef struct { long long count, total, max; } Times;
+typedef struct { long long at, ok, domain, code; } Reply;
+static long long micros(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000; }
+static void addTime(Times *t,long long elapsed) {
+    t->count++; t->total+=elapsed; if(elapsed>t->max)t->max=elapsed;
+}
+static long long errorKind(NSError *error) {
+    if(!error)return 0;
+    if([error.domain isEqualToString:LAErrorDomain])return 1;
+    if([error.domain isEqualToString:NSOSStatusErrorDomain])return 2;
+    return 3; // Unknown domain: never serialize localized strings or userInfo.
+}
+@interface WBPolicyReply : NSObject {
+    @public Reply value;
+}
+@end
+@implementation WBPolicyReply
+@end
+
+static void (^replyRecorder(WBPolicyReply *state, dispatch_semaphore_t signal,
+                           long long origin))(BOOL,NSError *) {
+    return ^(BOOL ok,NSError *err){
+        @synchronized(state) {
+            if(state->value.at<0)state->value=(Reply){micros()-origin,ok,errorKind(err),err.code};
+        }
+        dispatch_semaphore_signal(signal);
+    };
+}
+static void snapshot(PyObject *op, long long canIn, long long canOut, NSError *error,
+                     long long call, long long returned, Reply reply, Times wait, Times guard,
+                     long long signalled) {
+    PyObject *type,*value,*tb;
+    PyErr_Fetch(&type,&value,&tb);
+    PyObject *data=Py_BuildValue("{s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L,s:L}",
+        "can_enter",canIn,"can_return",canOut,"can_domain",errorKind(error),"can_code",(long long)error.code,
+        "evaluate_call",call,"evaluate_return",returned,"reply_seen",(long long)(reply.at>=0),
+        "reply_at",reply.at,"ok",reply.ok,"reply_domain",reply.domain,"reply_code",reply.code,
+        "wait_count",wait.count,"wait_total",wait.total,"wait_max",wait.max,
+        "guard_count",guard.count,"guard_total",guard.total,"guard_max",guard.max,"signalled",signalled);
+    if(data){PyObject_SetAttrString(op,"native_snapshot",data);Py_DECREF(data);}
+    PyErr_Clear();
+    PyErr_Restore(type,value,tb);
+}
 
 static BOOL consoleUser(void) {
     uid_t uid=(uid_t)-1; gid_t gid;
@@ -58,32 +104,51 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
             @"仅当设备 %@ 的当前 Android 用户为 0，读取该用户 Clone App（com.pengyou.cloneapp）的名称、版本与桌面入口一次；不启动应用，不解除隔离。",target];
         LAContext *ctx=[LAContext new];ctx.touchIDAuthenticationAllowableReuseDuration=0;
         NSError *error=nil;
-        if(![ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error])
-            return fail("attended_policy_unavailable");
-        dispatch_semaphore_t signal=dispatch_semaphore_create(0);
-        __block BOOL approved=NO;
-        if(!current(op))return NULL;
-        [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
-                      reply:^(BOOL ok,NSError *err){
-            /* No socket, Python object or read capability is captured here.
-               A callback delivered after cancellation cannot dispatch. */
-            approved=ok && err==nil;dispatch_semaphore_signal(signal);
-        }];
+        const long long origin=micros();
+        long long canIn=micros()-origin,canOut=-1,call=-1,returned=-1,signalled=0;
+        Times wait={0},guard={0};
+        WBPolicyReply *state=[WBPolicyReply new];
+        state->value=(Reply){-1,-1,0,0};
         @try {
+            BOOL available=[ctx canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&error];
+            canOut=micros()-origin;
+            if(!available)return fail("attended_policy_unavailable");
+            dispatch_semaphore_t signal=dispatch_semaphore_create(0);
+            if(!current(op))return NULL;
+            call=micros()-origin;
+            [ctx evaluatePolicy:LAPolicyDeviceOwnerAuthentication localizedReason:reason
+                          reply:replyRecorder(state,signal,origin)];
+            returned=micros()-origin;
             for (;;) {
                 long pending;
                 Py_BEGIN_ALLOW_THREADS
+                long long before=micros();
                 pending=dispatch_semaphore_wait(signal,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC));
+                addTime(&wait,micros()-before);
                 Py_END_ALLOW_THREADS
-                if(PyErr_CheckSignals()<0 || !current(op))return NULL;
-                if(!consoleUser())return fail("attended_console_changed");
+                if(!pending)signalled=1;
+                long long checking=micros();
+                BOOL valid=PyErr_CheckSignals()>=0 && current(op);
+                BOOL onConsole=valid && consoleUser();
+                addTime(&guard,micros()-checking);
+                if(!valid)return NULL;
+                if(!onConsole)return fail("attended_console_changed");
                 if(!pending)break;
             }
-            if(!approved)return fail("attended_not_authorized");
+            @synchronized(state) {
+                if(state->value.ok!=1 || state->value.domain!=0)return fail("attended_not_authorized");
+            }
             if(!consoleUser())return fail("attended_console_changed");
             if(!current(op))return NULL;
             return PyObject_CallMethod(op,"_consume",NULL);
-        } @finally { [ctx invalidate]; }
+        } @finally {
+            if(scope==WBComponent) {
+                Reply observed;
+                @synchronized(state) { observed=state->value; }
+                snapshot(op,canIn,canOut,error,call,returned,observed,wait,guard,signalled);
+            }
+            [ctx invalidate];
+        }
     }
 }
 static PyObject *perform(PyObject *self,PyObject *op){return performScoped(op,WBIdentity);}

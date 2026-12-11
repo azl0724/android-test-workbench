@@ -58,6 +58,29 @@ the observed callback branch. Missing markers do not prove callback absence.
 The API does not attest visible UI. No new authorization, retry or timeout
 extension follows from these fields.
 
+Receipt v3 retains v1/v2 reading. The private timing block adds:
+
+* `parts_us`: [count, total, maximum] per host operation. Before/after
+  checks include nested peer/listener work. These totals overlap; do not
+  add them to the native guard total. `source_error` preserves the innermost
+  measured phase and allowlisted exception class, not exception text.
+* `native_us`: null when no native snapshot was taken. Native timestamps
+  are relative to the start of the native policy check, not to intent.
+  `can_enter/return` and `evaluate_call/return` bound API calls. The
+  callback records `reply_seen`, `reply_at`, `ok`, and domain/code;
+  -1 for an unseen time or Boolean, domain 0 none, 1 LAErrorDomain,
+  2 NSOSStatusErrorDomain, 3 other. It has no operation or Python handle.
+  The lock-owning thread freezes this observation before invalidation.
+* `wait_count/total/max` measure only semaphore waits. `guard_count/total/max`
+  measure signal, pending and console checks after each wait. A signalled
+  wait can still end in a failed guard without consumption. Neither API
+  invocation nor a reply proves that a prompt was visible. A missing reply
+  is relative to this snapshot only. The original 25 s limit still applies.
+
+Only a build containing the native recorder can supply the scalar block.
+The offline Darwin test calls the recorder with synthetic replies and never
+evaluates a real authentication policy.
+
 Keep the original CLI stdout in the private task, including its terminating LF.
 The receipt is canonical ASCII JSON plus one LF, written as binary bytes,
 independent of `PYTHONIOENCODING`. Capture a dedicated stdout pipe/file

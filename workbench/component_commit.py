@@ -11,7 +11,8 @@ import time
 
 from .guest_baseline import _recv, _remaining
 from .reader_config import PACKAGE
-from .transport_selection import retained_selection
+from .transport_selection import retained_selection, measured
+from .component_journal import _Trace
 
 
 # MAo= encodes exactly b'0\n'. Shell substitution of the raw output would
@@ -81,9 +82,10 @@ class _Attempt:
         self.guard,self.owner,self.console=guard,owner,console
         self.stage=stage
         self.native_checks=None
+        self.native_snapshot=None
         stage('console')
         _remaining(deadline)
-        session=console()
+        session=measured(stage,'console',console)
         if type(session) is not int or session<0:raise ValueError('component_console')
         self.target=_Target(serial,transport,session,deadline)
         self.thread=threading.get_ident()
@@ -107,14 +109,14 @@ class _Attempt:
 
     def _check(self,pre):
         if self.thread!=threading.get_ident() or self.cancelled:raise ValueError('component_cancelled')
-        _remaining(self.deadline)
-        (self.guard if pre else self.owner)()
-        session=self.console()
+        measured(self.stage,'deadline',_remaining,self.deadline)
+        measured(self.stage,'before',self.guard if pre else self.owner)
+        session=measured(self.stage,'console',self.console)
         if type(session) is not int or session!=self.target.session:raise ValueError('component_console')
-        (self.guard if pre else self.owner)()
+        measured(self.stage,'after',self.guard if pre else self.owner)
         if pre and select.select([self.sock],[],[],0)[0]:raise ValueError('component_binding')
         if self.cancelled:raise ValueError('component_cancelled')
-        _remaining(self.deadline)
+        measured(self.stage,'deadline',_remaining,self.deadline)
 
     def pending(self):
         with self.lock:
@@ -212,6 +214,8 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None):
             except ValueError as exc:
                 if str(exc)=='attended_not_authorized':stage('negative_callback_path')
                 raise
+            finally:
+                if isinstance(stage,_Trace):stage.native=attempt.native_snapshot
             stage('publication_guard')
             with attempt.lock:
                 attempt.validate_publication()
@@ -227,6 +231,7 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None):
         except _AuditError as exc:raise exc.__cause__
         except (_InvalidPublication,*_FAIL) as exc:
             if isinstance(exc,_InvalidPublication):exc=exc.__cause__
+            if isinstance(stage,_Trace):stage.failure(stage.last,exc)
             phase='not_sent' if attempt is None else attempt.phase
             failure={'status':'unconfirmed','send_phase':phase,'reason':_reason(exc)}
             if attempt is not None:attempt.cancel()
