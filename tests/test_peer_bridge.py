@@ -160,7 +160,8 @@ class Endpoint:
                                     if self.mode=='nav-drift' and self.observed.count('inventory')>3:
                                         row['attribute/content-desc']='Unexpected'
                                 else:
-                                    value.append({**row,ELEMENT:'link','attribute/content-desc':'Open',
+                                    value.append({**row,ELEMENT:'link','attribute/content-desc':
+                                                  'Help' if self.mode=='nav-discover' else 'Open',
                                                   'attribute/enabled':True,'attribute/clickable':True})
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)

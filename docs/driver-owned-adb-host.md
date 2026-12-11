@@ -93,7 +93,8 @@ The child loads that UiAutomator2Server core with its one constrained ADB
 object. Only the fixed measurement goes through its shell; the parent still
 owns both sockets and checks the exact command and reply. No registration,
 instrumentation, or authority is obtained from constructing this object.
-ManagedAppium still rejects the detached copy as a server candidate.
+ManagedAppium still rejects the detached copy in place of the installed
+candidate. The separately pinned child has its own signed path below.
 
 Host reproduction with the pinned dependencies above:
 
@@ -185,5 +186,39 @@ With pinned dependencies the sandboxed host test exercises the real child,
 Appium router and detached core. The resource authority, observations, ADB
 and Android responses are synthetic. This is not the installed driver, an
 approved station, Android instrumentation or a physical screenshot. The
-normal CLI gate remains closed pending an enrolled source and reviewed
-runtime integration.
+normal CLI gate remains closed pending an enrolled source and review.
+
+### Explicit observed-home run and retest
+
+The protected entry recognizes an optional task `start.mode` of
+`observed_home` alongside the existing anchor. The task digest, mode,
+invocation, device profile and navigation scope enter the independent
+station activation. Neither the task nor the profile enrolls a station.
+The current release has no enrollment. The stock route A is unchanged.
+
+* For a discovery round trip, request one action, at least two pages and
+  depth one or greater, no rule file. The live page must contain a unique
+  home anchor. The explorer intersects its own safe links with the signed
+  navigation scope. Only a different page can lead to one guarded Back.
+  The report links both dispatches and compares the final observation
+  with the initial home; causation remains unverified. A missing or
+  mismatched return gives exit 2. No screen pixels are captured.
+* For a single positive assertion, use zero exploration actions on run,
+  or retest the matching historical business issue. One attempt only;
+  verify the home anchor on the same snapshot as the assertion. No
+  restart, force-stop, launch, scrolling, writing or alternate transport.
+  Tasks without this mode retain their existing restart semantics.
+* The detached launch additionally requires an activated deployment,
+  sealed service, two matching helper observations and bound capabilities.
+  Each HTTP connection checks the actual accepted socket's owner and
+  mapped Node image before sending. A child receipt alone never substitutes
+  for an independently observed instrumentation lifetime.
+
+    PYTHONPATH=tests python3.12 -m unittest -v test_observed_home
+
+With the pinned host dependencies on Darwin this drives the actual CLI
+parser and execute function, lease, private build, sandboxed Node child,
+Appium routes and lifecycle ledger. The test substitutes toolchain
+validation, local confirmation, enrollment, Android transport and station
+observations. Its trace is not independent device evidence. The finite
+connection budget is a ceiling; exhaustion must not open a fallback.

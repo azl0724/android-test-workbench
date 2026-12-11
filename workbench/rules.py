@@ -97,7 +97,8 @@ def _target_nodes(device, package):
     foreground = getattr(device, "foreground", None)
     if foreground is not None and foreground() != package:
         raise Blocked("前台应用与测试目标不符")
-    nodes = [n for n in ET.fromstring(device.source()).iter()
+    xml = device.observe_home() if getattr(device,'observed_home',False) is True else device.source()
+    nodes = [n for n in ET.fromstring(xml).iter()
              if n.get("package") and n.get("displayed") != "false"]
     if any(n.get("package") not in {package, "com.android.systemui"} for n in nodes):
         raise Blocked("外部应用、输入法或系统窗口覆盖页面")
@@ -170,8 +171,13 @@ def _attempt(device, package, rule, number, evidence):
         if "env" in input_spec and not os.environ.get(input_spec["env"]):
             return dict(record, status="blocked", actual="测试输入的环境变量未设置")
     try:
-        record["steps"].append("保留数据并重启应用")
-        device.restart()
+        if getattr(device,'observed_home',False) is True:
+            record["steps"].append("核对当前首页（未重启）")
+            # _target_nodes validates the home anchor in the assertion
+            # snapshot (also on polls), not in a separate pre-read.
+        else:
+            record["steps"].append("保留数据并重启应用")
+            device.restart()
         for pos, step in enumerate(rule["steps"], start=1):
             op, value = next(iter(step.items()))
             record.update(step=pos, operation=op)
@@ -225,7 +231,7 @@ def _attempt(device, package, rule, number, evidence):
 
 
 def run_rules(device, package, rules, *, repeats=1, evidence=None):
-    """Restart without clearing app data for each attempt and aggregate actual observations."""
+    """Restart by default; an explicit observed-home task checks the current page instead."""
     validate_rules(rules)
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")

@@ -222,10 +222,11 @@ def verify_code(runtime, candidate, node):
 def _verify_reader_core(runtime, root):
     # Additional detached host review input, never an alternative server pin.
     upstream=Path(runtime)/'node_modules/appium-uiautomator2-driver'
+    expected='7d419087afb30ae82571a76747ce3f9cba288756d703158e88632173470eaee1'
     if (root.is_symlink() or not (root/'node_modules').is_symlink() or
-            tree_digest(root, {'node_modules': upstream/'node_modules'}) !=
-            '7d419087afb30ae82571a76747ce3f9cba288756d703158e88632173470eaee1'):
+            tree_digest(root, {'node_modules': upstream/'node_modules'}) != expected):
         raise RuntimeMismatch('runtime_reader_core_drift')
+    return expected
 
 
 def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
@@ -252,7 +253,7 @@ def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
     if failures:raise failures[0]
 
 
-def require_owned_downstream(runtime, capabilities, end):
+def require_owned_downstream(runtime, capabilities, end, *, bridge=None, reader=None):
     """Exercise the installed policy before server startup, never createSession."""
     from .guest_baseline import _remaining
     from .owned_adb import _POLICY
@@ -287,6 +288,10 @@ def require_owned_downstream(runtime, capabilities, end):
         raise RuntimeMismatch('driver_owned_endpoint_policy_unsupported')
     if result.returncode:
         raise RuntimeMismatch('driver_policy_unverified')
+    if bridge is not None:
+        from .owned_appium_child import admitted
+        admitted(runtime,reader,bridge,capabilities,end)
+        return
     # Policy acceptance alone does not mediate exec, instrumentation and stop.
     raise RuntimeMismatch('driver_downstream_transport_unbound')
 
@@ -342,6 +347,7 @@ class ManagedAppium:
         self.process = None
         self.log = None
         self.url = None
+        self.detached = None
 
     @contextmanager
     def measurement_runtime(self,end,scratch):
@@ -367,6 +373,8 @@ class ManagedAppium:
                               reader_core=core)
 
     def __enter__(self):
+        if self.detached is not None:
+            return self.detached.__enter__()
         # Verify before creating output, executing code or opening a socket.
         self.identity = verify_code(self.runtime, self.candidate, self.node)
         self.toolchain = verify_toolchain(self.sdk, self.java)
@@ -474,4 +482,6 @@ class ManagedAppium:
             self.log.close()
 
     def __exit__(self, *args):
+        if self.detached is not None:
+            return self.detached.__exit__(*args)
         self.close()

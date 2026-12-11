@@ -74,7 +74,12 @@ def load_scope(package, profile_path, task_path):
     require(selector(profile['home_anchor']) and isinstance(profile['navigation'],list)
             and len(profile['navigation']) <= 100 and all(selector(v) for v in profile['navigation']),
             'driver_selectors')
-    require(task.get('start') == {'anchor':{'id':profile['home_anchor'][1]}}, 'driver_home_binding')
+    start={'anchor':{'id':profile['home_anchor'][1]}}
+    if task.get('start') == dict(start,mode='observed_home'):
+        require(package=='com.pengyou.cloneapp' and 'scroll_grants' not in profile,'driver_home_binding')
+        profile['_observed_home']=True
+    else:
+        require(task.get('start') == start, 'driver_home_binding')
     limits = task.get('limits', {})
     require(isinstance(limits,dict) and set(limits) <= {'max_seconds','max_actions'}, 'driver_limits')
     profile, limits, _ = session_inputs(profile, {'max_seconds':limits.get('max_seconds',900),
@@ -127,11 +132,46 @@ class TransportLedger:
 
 
 class ScopedLegacyDevice:
+    observed_home = False
+
     def __init__(self, package, profile_path, task_path, directory):
         self.profile, self.limits = load_scope(package,profile_path,task_path)
         self.package, self.directory = package, Path(directory)
         self.metadata = dict(package=package,version='unknown',driver='pinned-owned-appium',
                              source_kind='flat-package-element-projection',process_exit_evidence='unavailable')
+        self.observed_home = self.profile.get('_observed_home') is True
+        if self.observed_home:
+            self.metadata['start_mode']='observed_home'
+
+    def validate_start(self,args,rules):
+        if not self.observed_home:return
+        # One snapshot-based check or one discovery round trip. No replay
+        # from an invented restart; keep the reserved cleanup stream intact.
+        require(args.repeats==1 and len(rules)<=1 and
+                all(len(r['steps'])==1 and 'expect' in r['steps'][0] for r in rules),
+                'driver_observed_rule_scope')
+        if args.command=='run':
+            require(args.max_actions==0 or (not rules and args.max_actions==1
+                    and args.max_depth>=1 and args.max_pages>=2),'driver_observed_action_scope')
+
+    def observe_home(self):
+        xml=self.source()
+        field,value=self.profile['home_anchor']
+        require(sum(n[field]==value for _,n in self.observer.nodes)==1,'driver_home_mismatch')
+        self._home=fingerprint([n for _,n in self.observer.nodes])
+        return xml
+
+    def observed_entry(self,step):
+        if set(step)!={'tap'}:return False
+        fields={'id':'resource-id','desc':'content-desc','text':'text'}
+        key,value=next(iter(step['tap'].items()))
+        return [fields[key],value] in self.profile['navigation']
+
+    def observed_return(self):
+        receipt=self.rule_back()
+        page=fingerprint([n for _,n in self.observer.nodes])
+        return dict(receipt=receipt,home_observed=page==self._home,
+                    observation=dict(self.observer.last_links),cause='unverified')
 
     def validate_rules(self, rules):
         # Keep writes, diagnostics and foreign scope outside this entry.
@@ -200,6 +240,7 @@ class ScopedLegacyDevice:
                 if first is None:raise primary
 
     def restart(self):
+        require(not self.observed_home,'driver_observed_restart_forbidden')
         reply = self.http.request('POST',self.session+'/appium/device/terminate_app',
                                   {'appId':self.package},category='recovery')
         require(isinstance(reply,dict) and type(reply.get('value')) is bool,'driver_terminate_ack')
@@ -244,6 +285,8 @@ class ScopedLegacyDevice:
         key,value = next(iter(selector.items())); field = fields[key]
         require([field,value] in self.profile['navigation'],'driver_navigation_scope')
         snapshot = self.observer.snapshot()
+        if self.observed_home and getattr(self,'_home',None)!=snapshot['page']:
+            raise Halt('driver_observed_source_changed')
         matches = [d for (_,n),d in zip(self.observer.nodes,descriptors(self.observer.nodes)) if n[field]==value]
         require(len(matches)==1,'driver_selector_ambiguous')
         edge = matches[0]

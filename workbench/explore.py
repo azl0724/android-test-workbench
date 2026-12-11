@@ -256,7 +256,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     def perform(step):
         nonlocal navigation
         navigation += 1
-        _perform(device, step)
+        return _perform(device, step)
 
     def report_fault(screen, xml, path):
         event = _issue_record(screen, package, path)
@@ -311,15 +311,21 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                                  statuses=dict(Counter(c["status"] for c in coverage))))
 
     approved_paths = {json.dumps([], sort_keys=True)}
+    observed=getattr(device,'observed_home',False) is True
     try:
-        navigation += 1
-        first, xml = _observe(device, package, device.restart)
+        if observed:
+            xml=device.observe_home()
+            first=_screen(xml,package)
+        else:
+            navigation += 1
+            first, xml = _observe(device, package, device.restart)
         if first.barrier:
             if first.fault:
                 report_fault(first, xml, [])
             record("", first.title, [], "failed" if first.fault else "blocked", first.barrier)
             return result()
     except Exception as exc:
+        if observed:raise
         record("", "启动目标应用", [], "blocked", str(exc))
         return result()
     root_key = current = first.key
@@ -338,6 +344,9 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             if entry.reason:
                 add("blocked", entry.reason)
                 continue
+            if observed and not device.observed_entry(entry.step):
+                add("blocked", "入口不在本轮导航范围")
+                continue
             if len(path) >= max_depth or actions >= max_actions:
                 add("skipped", "达到探索深度上限" if len(path) >= max_depth else "达到操作次数上限")
                 continue
@@ -348,19 +357,24 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("blocked", "无法恢复入口页面：" + str(exc))
                 continue
             current = ""
+            receipt = {}
+            def dispatch():
+                action=perform(entry.step)
+                if observed and isinstance(action,dict):
+                    receipt['action_receipt']=action
             try:
-                dest, xml = _observe(device, package, lambda: perform(entry.step))
+                dest, xml = _observe(device, package, dispatch)
             except Exception as exc:
-                add("blocked", "操作或读取界面失败：" + str(exc))
+                add("blocked", "操作或读取界面失败：" + str(exc), **receipt)
                 continue
             if dest.barrier:
                 if dest.fault:
                     report_fault(dest, xml, next_path)
-                add("failed" if dest.fault else "blocked", dest.barrier)
+                add("failed" if dest.fault else "blocked", dest.barrier, **receipt)
                 continue
             current = dest.key
             if dest.key == page.key:
-                add("same_page", "操作后可访问界面没有变化", target=dest.key)
+                add("same_page", "操作后可访问界面没有变化", target=dest.key, **receipt)
             elif dest.key in known:
                 add("explored", "到达已发现页面", target=dest.key)
             elif len(pages) >= max_pages:
@@ -370,13 +384,19 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                         json.dumps(entry.step, sort_keys=True) in page.replayable):
                     approved_paths.add(json.dumps(next_path, sort_keys=True))
                 add_page(dest, next_path, trail + [(entry.step, dest.key)])
-                add("explored", "到达新页面", target=dest.key)
+                add("explored", "到达新页面", target=dest.key, **receipt)
+                if observed:
+                    navigation += 1
+                    try:
+                        coverage[-1]['return_observation']=device.observed_return()
+                    except Exception as error:
+                        coverage[-1]['return_observation']={'home_observed':None,'error':type(error).__name__}
     return result()
 
 
 def _perform(device, step):
     if "tap" in step:
-        device.tap(step["tap"])
+        return device.tap(step["tap"])
     else:
         device.scroll(step["scroll"])
 

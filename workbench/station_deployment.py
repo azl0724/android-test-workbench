@@ -78,8 +78,14 @@ def load(profile):
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
                  and profile['package']==_DOMAIN[-2] and profile['data_scope']=='read_only'
                  and re.fullmatch('[0-9a-f]{64}',profile['_task_digest']))
+        observed=profile.get('_observed_home') is True
+        caps_digest=None
+        if observed:
+            from .ui_profile import policy_capabilities
+            caps_digest=_sha(_encode(policy_capabilities(profile['serial'],profile['package'],
+                                                         profile['activity'],profile['system_port'])))
         return _Deployment(host,resource,grant,public,(image,pin),command,_sha(raw),os.getpid(),
-                           navigation=_navigation(profile))
+                           navigation=_navigation(profile),observed_caps=caps_digest)
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
 
@@ -108,6 +114,7 @@ class _Deployment:
     intent: str
     pid: int
     navigation: tuple=()
+    observed_caps: str | None=None
     nonce: str=field(default_factory=lambda:secrets.token_hex(32))
     issued: threading.Lock=field(default_factory=threading.Lock,compare=False)
 

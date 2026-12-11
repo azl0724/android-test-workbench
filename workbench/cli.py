@@ -144,6 +144,12 @@ class Evidence:
 def status(data):
     if data["errors"]:
         return 2
+    exploration=data["exploration"]
+    if (data.get('environment',{}).get('start_mode')=='observed_home'
+            and exploration.get('limits',{}).get('max_actions')==1
+            and not any(row.get('return_observation',{}).get('home_observed') is True
+                        for row in exploration['coverage'])):
+        return 2
     if data["issues"]:
         return 1
     if any(rule["status"] in {"blocked", "mixed"} for rule in data["validation"]["coverage"]):
@@ -220,6 +226,7 @@ def execute(args, device_factory=AndroidDevice):
                 device = ScopedLegacyDevice(package,args.device_profile,args.task_config,
                                             root.with_name(root.name+'-driver-private'))
                 device.validate_rules(rules)
+                device.validate_start(args,rules)
                 device.profile['_invocation']=dict(command=args.command,repeats=args.repeats,
                     issue=fingerprint(issue),rules=fingerprint(rules),limits=dict(device.limits),
                     exploration=[args.max_pages,args.max_depth,args.max_actions] if args.command=='run' else None)

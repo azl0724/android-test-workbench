@@ -85,7 +85,13 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
                 if sealed != (binding[1].bridge is not None):
                     raise ValueError('driver_peer_unverified')
                 from .driver_runtime import require_owned_downstream
-                require_owned_downstream(runtime,{**capabilities,**options},end)
+                bridge=binding[1].bridge
+                from .station_deployment import _Deployment
+                station=bridge.owner.plan.station if bridge else None
+                if sealed and type(station) is _Deployment and station.observed_caps:
+                    require_owned_downstream(runtime,capabilities,end,bridge=bridge,reader=reader)
+                else:
+                    require_owned_downstream(runtime,{**capabilities,**options},end)
                 binding[0]()
                 capabilities.update(options)
                 yield binding

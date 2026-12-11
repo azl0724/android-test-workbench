@@ -70,6 +70,7 @@ class DeadlineHTTP:
         self.delete_accepted = False
         self.creation_nonce = None
         self.resource_guard = None
+        self.accepted_peer = None
         self.peer_bridge = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
@@ -191,6 +192,8 @@ class DeadlineHTTP:
                     binding_end = None
                     if self.resource_guard is not None:
                         try:
+                            if self.accepted_peer is not None:
+                                self.accepted_peer(connection,end)
                             binding_end = self.resource_guard(end)
                             if type(binding_end) is not float or not math.isfinite(binding_end):
                                 raise ValueError('driver_run_binding_unverified')

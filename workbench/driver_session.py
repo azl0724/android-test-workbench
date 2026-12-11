@@ -145,6 +145,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 capabilities, runtime=runtime, authorization=profile.get('authorization_ref'), scratch=scratch))
         binding_uncertain=False
         try:
+            if profile.get('_observed_home') is True:
+                binding_uncertain=True
+                require(isinstance(run_terminal,SessionWitness) and run_terminal.bridge is not None
+                        and runtime.detached is not None,'driver_observed_binding_missing')
             with runtime:
                 runtime.verify_live()
                 if check_resource:
@@ -156,6 +160,8 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 if check_resource:http.resource_guard=check_resource
                 if isinstance(run_terminal, SessionWitness):
                     http.peer_bridge = run_terminal.bridge
+                    if run_terminal.bridge is not None:
+                        http.accepted_peer=runtime.accepted_peer
                 watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
                     create_attempted = True

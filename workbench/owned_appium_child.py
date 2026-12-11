@@ -1,6 +1,8 @@
 """Detached, parent-bound host launcher. No authority to enroll or accept a run."""
 from contextlib import contextmanager
 import json
+import os
+import select
 import socket
 import subprocess
 import sys
@@ -11,8 +13,65 @@ from .owned_adb import _POLICY, _reap
 from .peer_bridge import PeerBridge, _require
 
 
+def admitted(runtime, reader, bridge, caps, end):
+    """Arm exactly one launch from an independently activated station."""
+    from .driver_runtime import ManagedAppium
+    from .station_deployment import _Deployment, _encode, _sha
+    _require(type(runtime) is ManagedAppium and runtime.detached is None and runtime.process is None
+             and type(bridge) is PeerBridge and bridge.owner.sealed and bridge.phase=='unused'
+             and bridge.owner.state=='after' and bridge.owner.ticket is bridge.ticket
+             and bridge.owner.selected is bridge.selected and bridge.end==end)
+    station=bridge.owner.plan.station
+    _require(type(station) is _Deployment and station.issued.locked() and station.pid==os.getpid()
+             and station.resource==bridge.owner.lease.key and station.navigation
+             and station.observed_caps==_sha(_encode(caps))
+             and reader.runtime==runtime.runtime and reader.node==runtime.node
+             and reader.candidate==runtime.candidate and reader.reader_core is not None)
+    bridge.check(end)
+    runtime.detached=_managed(runtime, reader, bridge, dict(caps), end)
+
+
 @contextmanager
-def launched(reader, bridge, caps, end):
+def _managed(runtime, reader, bridge, caps, end):
+    from .driver_runtime import verify_code, verify_toolchain, _verify_reader_core
+    from .lifecycle_evidence import record_start
+    from .mac_guest_preflight import _peer
+    runtime.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
+    runtime.toolchain=verify_toolchain(runtime.sdk,runtime.java)
+    runtime.identity=verify_code(reader.runtime, reader.candidate, reader.node)
+    runtime.identity['detached_sha256']=_verify_reader_core(reader.runtime,reader.reader_core)
+    image=reader.node.stat()
+    with launched(reader,bridge,caps,end,runtime=runtime) as (process,url):
+        runtime.url=url
+        runtime.port=int(url.rsplit(':',1)[1])
+        record_start(runtime.directory,process,url,runtime.identity)
+
+        def accepted(connection,deadline):
+            # Verify this TCP connection, not a port probe. A completed
+            # connect can precede accept on the inherited listener.
+            limit=min(deadline,end)
+            while True:
+                _remaining(limit)
+                _require(process.poll() is None and runtime.process is process)
+                try:
+                    pid=_peer(connection,image,limit)
+                except subprocess.TimeoutExpired:
+                    raise ValueError('driver_peer_deadline') from None
+                except ValueError as error:
+                    if str(error)!='guest_peer_unverified':raise
+                    select.select([],[],[],min(.01,_remaining(limit)))
+                    continue
+                _require(pid==process.pid and process.poll() is None)
+                _remaining(limit)
+                return
+
+        runtime.accepted_peer=accepted
+        bridge.check(end)
+        yield runtime
+
+
+@contextmanager
+def launched(reader, bridge, caps, end, *, runtime=None):
     _require(sys.platform == 'darwin' and type(bridge) is PeerBridge)
     end = min(bridge.end, end)
     verify_code_before(reader.runtime, reader.candidate, reader.node, end, reader_core=reader.reader_core)
@@ -36,6 +95,8 @@ def launched(reader, bridge, caps, end):
                     child = subprocess.Popen(cmd, env={'LANG':'en_US.UTF-8'}, cwd='/',
                                              pass_fds=fds, stdin=client, stdout=client,
                                              stderr=subprocess.DEVNULL)
+                    if runtime is not None:
+                        runtime.process=child
                 for s in (*pipes, listener, client):
                     s.close()
                 parent.settimeout(_remaining(end))

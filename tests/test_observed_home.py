@@ -1,0 +1,198 @@
+"""Formal CLI; real detached Darwin process, synthetic authority and guest."""
+from contextlib import contextmanager, ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_driver_entry as entry
+from test_peer_bridge import Endpoint, Ticket, TARGET, POST, DELETE
+from test_station_deployment import enroll
+from workbench.cli import execute, fingerprint
+from workbench.owned_adb import _Endpoint
+from workbench.ui_http import DeadlineHTTP
+
+
+def setup_case(stack):
+    fixture=entry.EntryTests()
+    fixture.setUp()
+    stack.callback(fixture.doCleanups)
+    fixture.package=fixture.profile['package']=fixture.task['package']=TARGET
+    fixture.profile.update(serial='synthetic',navigation=[['content-desc','Help']])
+    fixture.task['start']['mode']='observed_home'
+    fixture.write()
+    return fixture
+
+
+class ObservedHomeTests(unittest.TestCase):
+    def test_missing_authority_never_falls_back(self):
+        with ExitStack() as stack:
+            f=setup_case(stack)
+            stack.enter_context(patch.dict(os.environ,HOME=str(f.root)))
+            for fn in ('verify_code','verify_toolchain'):
+                stack.enter_context(patch('workbench.driver_session.'+fn))
+            owner=stack.enter_context(patch('workbench.run_resource.host_owner'))
+            runtime=stack.enter_context(patch('workbench.driver_session.ManagedAppium'))
+            code,path=execute(f.args())
+            self.assertEqual(code,2)
+            self.assertEqual(json.loads((path/'report.json').read_bytes())['errors'],
+                             ['helper_live_verifier_unavailable: no session created'])
+            owner.assert_not_called()
+            runtime.assert_not_called()
+
+    def test_observation_does_not_invent_a_restart_or_a_return(self):
+        from workbench.explore import explore
+        from workbench.cli import status
+        class Current:
+            observed_home=True
+            def observe_home(self):
+                return ('<hierarchy><node package="example.app" text="Settings" clickable="true"/>'
+                        '<node package="example.app" text="Help" clickable="true"/></hierarchy>')
+            def observed_entry(self,step):
+                return step=={'tap':{'text':'Help'}}
+            def tap(self,selector):
+                return {'dispatch_id':'http-4'}
+            def source(self):
+                return '<hierarchy><node package="example.app" text="Detail"/></hierarchy>'
+            def observed_return(self):
+                raise ValueError('unverified')
+        result=explore(Current(),'example.app',max_pages=2,max_depth=1,max_actions=1)
+        self.assertEqual(result['summary']['navigation_operations'],2)
+        first,second=result['coverage'][:2]
+        self.assertEqual(first['status'],'blocked')
+        self.assertEqual(second['action_receipt']['dispatch_id'],'http-4')
+        self.assertIsNone(second['return_observation']['home_observed'])
+        self.assertEqual(status(dict(errors=[],environment={'start_mode':'observed_home'},
+                                     exploration=result)),2)
+
+    def test_observed_scope_before_runtime(self):
+        with ExitStack() as stack:
+            fixture=setup_case(stack)
+            with patch('workbench.driver_session.verify_code') as runtime:
+                for extra in (['--repeats','2'],['--max-actions','2'],['--max-actions','1']):
+                    code,folder=execute(fixture.args(extra=extra))
+                    self.assertEqual(code,2)
+                    self.assertIn('driver_observed_',json.loads((folder/'report.json').read_bytes())['errors'][0])
+                runtime.assert_not_called()
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_owned_cli(self):
+        for command,mode in (('run','nav-discover'),('run','home'),('retest','home'),
+                             ('retest','wrong-start'),('run','wrong-session'),('run','wrong-peer'),
+                             ('retest','wrong-home')):
+            with self.subTest(command=command,mode=mode),ExitStack() as stack:
+                self.exercise(stack,command,mode)
+
+    def exercise(self,stack,command,mode):
+        f=setup_case(stack)
+        if mode=='wrong-home':
+            f.task['start']['anchor']['id']='absent'
+            f.profile['home_anchor'][1]='absent'
+        stack.enter_context(patch.dict(os.environ,HOME=str(f.root)))
+        f.profile['runtime'].update(runtime=os.environ['WB_HOST_DRIVER_RUNTIME'],
+                                    candidate=os.environ['WB_HOST_DRIVER_CANDIDATE'],
+                                    node=shutil.which('node'))
+        f.write()
+        rule=dict(id='home',name='Home',steps=[{'expect':{'desc':'home'}}])
+        rules=f.root/'rules'
+        rules.write_text(json.dumps(dict(rules=[rule])))
+        old=f.root/'baseline'
+        old.write_text(json.dumps(dict(schema=1,package=TARGET,issues=[
+            dict(id='one',kind='business_assertion',rule_id='home')],rule_hashes={'home':fingerprint(rule)})))
+        extra=['--rules',str(rules)]
+        if command=='retest':extra+=['--report',str(old),'--issue','one']
+        if mode=='nav-discover':extra=['--max-depth','1','--max-actions','1']
+        args=f.args(command,extra)
+        guest=Endpoint('nav-discover')
+        station=Ticket(mode)
+        host=enroll(stack,f.root,station)
+
+        @contextmanager
+        def selection(serial,live,end):
+            a,b=socket.socketpair()
+            with a,b:
+                yield a,dict(reply='OKAY',transport_id=7),lambda limit=None:None,os.getpid()
+
+        @contextmanager
+        def owned(lease,platform,end,*,sealed):
+            assert sealed and lease.acquired
+            yield _Endpoint(None,selection,guest.measurement,guest.generation,('sealed-unix','c'*64),True)
+
+        def bind(endpoint,sock,tid,end):
+            station.endpoint=endpoint
+            station.events.append('bind')
+            return sock.family==socket.AF_UNIX and tid==7
+        station.bind=bind
+        # Only the test issuer consumes this synthetic trace. This exercises
+        # the join, not independent device-side witnessing.
+        request=DeadlineHTTP.request
+        def traced(http,method,path,*a,**kw):
+            value=request(http,method,path,*a,**kw)
+            if path=='/session':
+                station.url=f'http://127.0.0.1:{http.port}'
+                station.observed_session='/session/'+value['value']['sessionId']
+                station.creation=http.creation_nonce
+            elif method=='DELETE':
+                station.deletion=http.cleanup_exchange[1]
+            return value
+        stack.enter_context(patch.object(DeadlineHTTP,'request',traced))
+        stack.enter_context(patch('workbench.run_resource.host_owner',owned))
+        if mode=='wrong-peer':
+            stack.enter_context(patch('workbench.mac_guest_preflight._peer',return_value=-1))
+        for module in ('driver_runtime','driver_session'):
+            stack.enter_context(patch('workbench.'+module+'.verify_toolchain'))
+        native=stack.enter_context(patch('workbench._mac_attended',create=True))
+        native.console_session.return_value=1
+        native.perform_run_resource.side_effect=lambda op:op._consume()
+        code,folder=execute(args)
+        data=json.loads((folder/'report.json').read_bytes())
+        private=folder.with_name(folder.name+'-driver-private')
+        self.assertEqual(host.activated,[command],data['errors'])
+        self.assertEqual(station.events.count('installed'),2,data['errors'])
+        self.assertEqual(station.events[-2:],['unbind','release'],data['errors'])
+        if mode=='wrong-peer':
+            self.assertEqual(code,2)
+            self.assertNotIn('launch',station.events)
+            self.assertFalse(guest.requests)
+            self.assertTrue(data['cleanup_status']['quarantined'])
+            return
+        self.assertEqual(station.events.count('launch'),1,data['errors'])
+        self.assertEqual(guest.requests,[] if mode=='wrong-start' else [POST,DELETE],data['errors'])
+        self.assertLessEqual(2+len(guest.services),32) # version + selection
+        final=json.loads((private/'lifecycle-final.json').read_bytes())
+        self.assertTrue(final['server_stopped'])
+        if mode in ('wrong-start','wrong-session'):
+            self.assertEqual(code,2)
+            self.assertTrue(data['cleanup_status']['quarantined'])
+            self.assertFalse(final['clean_decision'])
+            self.assertNotIn('terminal',station.events)
+            return
+        self.assertEqual(code,2 if mode=='wrong-home' else 0,data['errors'])
+        self.assertEqual(final['server_returncode'],0)
+        self.assertTrue(final['clean_decision'] and final['cleanup_acknowledged'])
+        self.assertEqual(station.events[-4:],['exit','terminal','unbind','release'])
+        self.assertEqual(data['environment']['start_mode'],'observed_home')
+        if mode=='nav-discover':
+            self.assertEqual(guest.moves,['tap','back'])
+            self.assertEqual(len(data['exploration']['pages']),2)
+            seen=data['exploration']['coverage'][0]['return_observation']
+            tap=data['exploration']['coverage'][0]['action_receipt']
+            self.assertEqual(tap['session'],seen['receipt']['session'])
+            self.assertNotEqual(tap['dispatch_id'],seen['receipt']['dispatch_id'])
+            self.assertTrue(seen['home_observed'])
+            self.assertEqual(seen['cause'],'unverified')
+        else:
+            self.assertEqual(guest.moves,[])
+            row,=data['validation']['coverage']
+            if mode=='wrong-home':
+                self.assertEqual(row['status'],'blocked')
+                self.assertNotIn('assertions',row['attempts'][0])
+                return
+            self.assertEqual(row['status'],'passed')
+            self.assertEqual(row['attempts'][0]['steps'][0],'核对当前首页（未重启）')
+            self.assertEqual(len(row['attempts'][0]['assertions']),1)
