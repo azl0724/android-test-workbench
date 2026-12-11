@@ -59,7 +59,12 @@ class FinalizationTests(unittest.TestCase):
                 with next(lease.directory.glob('*.lock')).open('rb') as probe:
                     try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     except BlockingIOError:lock_samples.append('busy')
-                    time.sleep(1.12)
+                    # Sample after the CLI has returned and independently
+                    # reacquired the lock, not at a guessed teardown time.
+                    # Keep the 1.5s CLI bound and withhold the reply throughout.
+                    if not finished.wait(1.5):
+                        lock_samples.append('cli_timeout')
+                        return
                     try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     except BlockingIOError:lock_samples.append('still_busy')
                     else:lock_samples.append('free')
