@@ -76,3 +76,27 @@ flowchart LR
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## 单次导航页面证据
+
+在获准保存截图的测试数据上给普通 `python -m workbench run` 加
+`--page-evidence`。默认关闭，不增加点击、返回或会话。报告记录首页、首个点击后观察到的
+不同页面，以及再次观察到首页的时刻；重启恢复不算点击。Home 控件点击确认与随后
+观察到首页是两项事实，不能据此确定是点击造成页面变化。不会把 Home 控件记作系统 Back。
+启用时，报告的 `navigation_dispatches` 按客户端动作派发顺序编号：定位拦截无号，
+请求已派发但回复丢失仍占号并记 `unknown`，不是服务端已执行的证明。
+在 `coverage.md` 查看链接，或按 `report.json` 中的 `page_evidence` 核对步骤、会话摘要和 PNG 哈希。
+开启后，定位前核对源页，定位后在同一会话读原元素的选择属性、可用状态和最新页面树。
+源页或控件变化时停止该次点击，不换控件补点，不据此归因为返回。这里核对的是分立的
+WebDriver 请求和已完成点击，并非 Android 提供的原子“比较页面并点击”操作。
+标准 UiAutomator2 的元素 PNG 可能包含系统覆盖层像素；仅有前台包或 XML 不能证明像素归属。
+该后端只保存结构 XML，并记录 `window_pixel_source_unavailable`，不请求元素或全屏截图。
+窗口专用适配器必须直接从该应用窗口的表面取像；PNG 仅接受完整可解码的非交错 8 位 RGB/RGBA 子集。可保存的已观察
+结构 XML 在截图失败时仍保留。PNG 不是脱敏图片，仅在允许留存的页面开启，默认保持私有。
+
+已核对的 UiAutomator2 8.7.3 接口：`mobile: viewportScreenshot` 从屏幕截图裁剪，
+`mobile: screenshots` 按 displayId 取显示器图像；二者都不绑定应用窗口表面。
+Android 14 SDK 有 `PixelCopy.request(Window, ...)` 与 `UiAutomation.takeScreenshot(Window)`，
+均需真实 Window 对象。现有 scroll 夹具没有导出窗口取像协议，普通 Appium 会话也不持有
+该 Java 对象。未来若由自有夹具实现窗口回执，须先绑定该窗口、任务会话与本次请求；
+这种证明限于该夹具，不能推及未知应用。

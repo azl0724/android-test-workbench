@@ -1,6 +1,7 @@
 """Run explicit, repeatable business checks against an installed Android app."""
 
 import json
+import hashlib
 import os
 import re
 import time
@@ -11,6 +12,18 @@ ATTR = {"text": "text", "desc": "content-desc", "id": "resource-id"}
 ASSERTIONS = {"expect", "expect_absent"}
 RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def rule_kind(rule, package):
+    """Classify a validated definition, independently of its exact evidence hash."""
+    steps = rule['steps']
+    if (len(steps) >= 2 and set(steps[-1]) == {'expect'}
+            and all(len(s) == 1 and next(iter(s)) in {'tap', 'back', 'scroll'} for s in steps[:-1])):
+        anchor = steps[-1]['expect']
+        identity = hashlib.sha256(json.dumps([package, steps[:-1], anchor], sort_keys=True).encode()).hexdigest()[:12]
+        if rule['id'] == 'nav-' + identity:
+            return 'navigation_reachability'
+    return 'business'
 
 
 def _text(value):
@@ -152,6 +165,11 @@ def _describe_step(step):
     return {"restart": "保留数据并重启应用", "back": "返回上一页"}[op]
 
 
+class InterruptedAttempt(KeyboardInterrupt):
+    def __init__(self, record):
+        self.record = record
+
+
 def _attempt(device, package, rule, number, evidence):
     record = {"attempt": number, "status": "passed", "step": 0, "steps": [], "evidence": []}
     has_input = False
@@ -185,6 +203,10 @@ def _attempt(device, package, rule, number, evidence):
                 record["evidence"] = list(evidence(f"{rule['id']}-step{record['step']}-run{number}") or [])
             except Exception as capture_error:
                 record["evidence_note"] = f"现场保存失败 ({type(capture_error).__name__})"
+            except KeyboardInterrupt:
+                record['evidence_note'] = '现场保存中断 (KeyboardInterrupt)'
+                record['interrupted'] = True
+                raise InterruptedAttempt(record)
         elif has_input:
             record["evidence_note"] = "本次已输入测试数据，仅记录操作轨迹"
     except Blocked as error:
@@ -195,16 +217,32 @@ def _attempt(device, package, rule, number, evidence):
     return record
 
 
-def run_rules(device, package, rules, *, repeats=1, evidence=None):
+def run_rules(device, package, rules, *, repeats=1, evidence=None, progress=None):
     """Restart without clearing app data for each attempt and aggregate actual observations."""
     validate_rules(rules)
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")
     coverage, issues = [], []
     for rule in rules:
-        attempts = [_attempt(device, package, rule, i, evidence) for i in range(1, repeats + 1)]
+        attempts = []
+        interrupted = None
+        for i in range(1, repeats + 1):
+            try:
+                # Only the live loop knows the dispatch ordinal. Never infer it
+                # from array position while rebuilding an archived report.
+                observation = _attempt(device, package, rule, i, evidence)
+                attempts.append({"attempt": i, **observation})
+            except KeyboardInterrupt as error:
+                attempts.append(error.record if isinstance(error, InterruptedAttempt) else
+                                dict(attempt=i, status='unknown', step=0, steps=[], evidence=[],
+                                     interrupted=True, actual='interrupted_attempt_outcome_unknown'))
+                interrupted = error
+                break
         statuses = {a["status"] for a in attempts}
         coverage.append({"rule_id": rule["id"], "name": rule["name"],
+                         "rule_hash": hashlib.sha256(json.dumps(rule, sort_keys=True, ensure_ascii=False,
+                                                               separators=(',', ':')).encode()).hexdigest(),
+                         "assertion_kind": rule_kind(rule, package), "planned_attempts": repeats,
                          "status": next(iter(statuses)) if len(statuses) == 1 else "mixed",
                          "attempts": attempts})
         failed_steps = sorted({a["step"] for a in attempts if a["status"] == "failed"})
@@ -217,7 +255,12 @@ def run_rules(device, package, rules, *, repeats=1, evidence=None):
             issues.append({"id": f"rule:{rule['id']}:{pos}", "rule_id": rule["id"],
                            "kind": "business_assertion", "title": rule["name"] + " · " + first["expected"],
                            "expected": first["expected"], "actual": first["actual"],
-                           "steps": first["steps"], "attempts": repeats, "failures": len(failed),
+                           "steps": first["steps"], "attempts": len(attempts), "planned_attempts": repeats,
+                           "failures": len(failed),
                            "observed": observed, "severity": "待评估",
                            "evidence": [p for a in failed for p in a["evidence"]]})
+        if progress:
+            progress({"coverage": coverage, "issues": issues})
+        if interrupted is not None:
+            raise interrupted
     return {"coverage": coverage, "issues": issues}

@@ -38,6 +38,8 @@ def _step(value):
 
 
 def _path(steps):
+    if steps is None:
+        return "路径未验证"
     return " → ".join(["启动首页", *(_step(step) for step in steps)])
 
 
@@ -91,7 +93,16 @@ def _coverage(folder, data):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
-    rules = data["validation"].get("coverage", [])
+    from .business_html import attempt_id, attempt_rows, case_results, projected_rules
+    groups = {}
+    projected = projected_rules(data)
+    for r in projected:
+        groups.setdefault(r["assertion_kind"], []).append(r)
+    slots = attempt_rows(projected)[0]
+    business = [case for case in case_results(projected, slots) if case["record"]["assertion_kind"] == "business"]
+    rules = [case for case in business
+             if any(a.get("status") != "not_run"
+                    for row in case["records"] for a in row.get("attempts", []))]
     lines = _header("功能覆盖清单", data)
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]
@@ -106,11 +117,39 @@ def _coverage(folder, data):
     lines += ["", "## 业务功能验证", ""]
     if not rules:
         lines.append("暂无业务规则结果。")
-    for row in rules:
-        lines += [f"### {_literal(row['name'])}", "",
+    def detail_rows():
+        # One verdict per case. Keep the raw variants in report.json and
+        # show their observations here without promoting them to verdicts.
+        for case in business:
+            attempts = [a for row in case["records"] for a in row.get("attempts", [])]
+            if attempts:
+                yield dict(case["record"], status=case["status"], attempts=attempts,
+                           verdict_reason=case["reason"])
+        for kind, heading in (("navigation_reachability", "自动导航回放"), ("unknown", "分类待定")):
+            group = groups.get(kind, [])
+            if group:
+                count = sum(a["assertion_kind"] == kind for a in slots)
+                lines.extend(["", f"## {heading}（不计业务判定）", "", f"尝试次数：{count}。"])
+                shown = set()
+                for row in group:
+                    rid = row.get("rule_id")
+                    if rid in shown:
+                        continue
+                    shown.add(rid)
+                    items = [a for a in slots if a["rule"] == rid and a["source_kind"] == kind]
+                    reasons = ["同一尝试身份的记录冲突" if a.get("conflict") else "编号待定"
+                               for a in items if a.get("conflict") or type(a["attempt"]) is not int]
+                    yield dict(row, attempts=[v for a in items for v in a["variants"]],
+                               status="unknown" if reasons else row["status"],
+                               verdict_reason="；".join(dict.fromkeys(reasons)))
+
+    for row in detail_rows():
+        lines += [f"### {_literal(row.get('name', row['rule_id']))}", "",
                   f"规则 {_literal(row['rule_id'])} · {_literal(STATUS.get(row['status'], row['status']))}", ""]
-        for i, attempt in enumerate(row.get("attempts", []), 1):
-            lines.append("- " + _attempt_line(i, attempt))
+        if row.get("verdict_reason"):
+            lines.append("裁决依据：" + _literal(row["verdict_reason"]))
+        for attempt in row.get("attempts", []):
+            lines.append("- 原始记录：" + _attempt_line(attempt_id(attempt), attempt))
             if attempt.get("steps"):
                 lines.append("  - 路径　" + " → ".join(_step(x) for x in attempt["steps"]))
             links = _links(folder, attempt.get("evidence", []))
@@ -119,7 +158,27 @@ def _coverage(folder, data):
             if attempt.get("evidence_note"):
                 lines.append("  - " + _literal(attempt["evidence_note"]))
         lines.append("")
+    if data.get("replay_steps"):
+        lines += ["## 故障复测逐步回执", ""]
+        for item in data["replay_steps"]:
+            lines.append(f"- 第 {_literal(item['attempt'])} 次，第 {_literal(item['position'])} 步："
+                         f"{_literal(item['dispatch_state'])}；随后观测 {_literal(item['observed_page'] or '未知')}。")
     lines += ["## 可达页面", ""]
+    if "page_evidence" in data:
+        lines += ["### 本轮实际页面证据", ""]
+        for op in data.get("navigation_dispatches", []):
+            lines.append(f"- #{_literal(op['number'])} {_literal(str(op['step']))}："
+                         f"最近观测 {_literal(op['last_observed_page'] or '未知')}；"
+                         f"请求{'已确认' if op['receipt']=='acknowledged' else '已派发，结果未知'}；"
+                         f"随后观测 {_literal(op['subsequently_observed_page'] or '未知')}；变化原因未证。")
+        for item in data["page_evidence"]:
+            links = _links(folder, [item.get("png"), item.get("xml")])
+            lines.append(f"- {_literal(item['phase'])} · 操作 {_literal(item['navigation_operation'])}"
+                         f" · {_literal(item['target'])} · " +
+                         " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
+        if not any(x["phase"] in ("home_observed_again","return") for x in data["page_evidence"]):
+            lines.append("- 没有“点击获确认后再次观察到首页”的页面记录。")
+        lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")
     if not pages:
@@ -132,8 +191,12 @@ def _coverage(folder, data):
         lines += [f"- {_literal(STATUS.get(row['status'], row['status']))}　{_literal(row['label'])}",
                   f"  - 起点　{_literal(title)}；路径　{_path(row.get('path', []))}",
                   "  - 结果　" + _literal(row.get("reason", "未记录原因"))]
+        if row["status"] == "blocked" and "last_observed_page" in row:
+            lines.append("  - 最近观测　" + _literal(row["last_observed_page"] or "未知"))
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("  - " + _attempt_line(i, attempt))
+            if attempt.get("exit_observation"):
+                lines.append("    - 独立退出观察（不计复现）：" + _literal(attempt["exit_observation"]))
     if not rows:
         lines.append("本轮未记录可达入口。")
     return lines
@@ -177,7 +240,7 @@ def _issues(folder, data):
     return lines
 
 
-def write_report(folder, data):
+def write_report(folder, data, *, html_report=False, rule_definitions=(), live_frames=None):
     """Write to an existing, fresh run directory and preserve earlier report sets."""
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir() or any(item.name != "evidence" for item in folder.iterdir()):
@@ -185,6 +248,9 @@ def write_report(folder, data):
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
+    if html_report:
+        from .business_html import render
+        contents["report.html"] = render(data, run_root=folder, rule_definitions=rule_definitions, live_frames=live_frames)
     created = []
     try:
         for name, body in contents.items():
