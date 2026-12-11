@@ -28,8 +28,8 @@ class _ReadOnlyLease(DeviceLease):
     """Same lock namespace. Only this no-session control flow can finish it."""
     def finish_read_only_preflight(self):
         check(self.acquired and not self.finished,'guest_lease_changed')
-        self.write_state('clean')
-        self.finished=True
+        self.finish(cleanup_confirmed=True,transport_quarantined=False,
+                    server_stopped=True,require_clean=True)
 
 
 def _lsof(args, deadline):

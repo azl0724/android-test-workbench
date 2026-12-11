@@ -28,6 +28,19 @@ class DeviceLeaseTests(unittest.TestCase):
         for path in self.root.iterdir():
             self.assertNotIn("synthetic-device", path.name + path.read_text())
 
+    def test_stale_or_missing_commit_never_releases_a_prepared_lease(self):
+        for prior in (False,True):
+            name=str(prior)
+            if prior:
+                with self.lease(name) as lease:self.clean(lease)
+            with self.lease(name) as lease:
+                lease.finish(cleanup_confirmed=True,transport_quarantined=False,
+                             server_stopped=True,defer_commit=True)
+            with self.assertRaisesRegex(LeaseBlocked,'device_quarantined'):
+                self.lease(name).inspect_prior_state()
+            with self.assertRaisesRegex(LeaseBlocked,'device_quarantined'):
+                with self.lease(name):self.fail('uncommitted state reused')
+
     def test_live_process_excludes_same_device_but_not_other_device(self):
         code = """
 import sys

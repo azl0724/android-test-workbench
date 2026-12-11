@@ -212,21 +212,39 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             if clean:
                 try:
                     lease.finish(cleanup_confirmed=True, transport_quarantined=False,
-                                 server_stopped=True, require_clean=True)
+                                 server_stopped=True, require_clean=True, defer_commit=True)
                 except BaseException as exc:
                     clean=False
                     cleanup_failure('lease_finish',exc,'driver_lease_unverified')
-            state["clean"] = clean
+                    if hasattr(exc,'lease_restore_error'):
+                        cleanup_failure('lease_restore',exc.lease_restore_error,'lease_restore_failed')
+            prepared=clean
             try:
-                record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
-                             cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,clean=clean)
+                if clean:journal.decision=lease.decision
                 journal.append("health", status="finished" if clean else "quarantined")
             except BaseException as exc:
-                state['clean'] = False
-                cleanup_failure('lifecycle_finalize', exc)
+                cleanup_failure('journal_health',exc,'journal_health_failed')
                 if clean:
-                    try:lease.write_state('active',phase='lifecycle_finalize_failed')
-                    except BaseException as rollback:cleanup_failure('lease_restore',rollback)
+                    try:journal.append("health", status="quarantined")
+                    except BaseException as audit:cleanup_failure('quarantine_audit',audit)
+                clean=False
+            # The formal ledger closes while the lease is still provisional.
+            finalize=getattr(type(journal),'finalize',None)
+            if finalize is not None:
+                for phase,exc in finalize(journal):
+                    clean=False
+                    cleanup_failure(phase,exc,phase+'_failed')
+            try:
+                record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
+                             cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,
+                             clean=clean,decision=lease.decision if clean else None)
+                if clean:lease.commit_finish()
+                state["clean"] = clean
+            except BaseException as exc:
+                cleanup_failure('lifecycle_finalize', exc)
+            if prepared and not state['clean']:
+                try:lease.write_state('active',phase='lifecycle_finalize_failed')
+                except BaseException as rollback:cleanup_failure('lease_restore',rollback)
     details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
                for phase,exc,reason in cleanup_errors]
     cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,

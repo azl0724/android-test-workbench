@@ -33,6 +33,7 @@ class DeviceLease:
         self.finished = False
         self._verification_lock = threading.RLock()
         self.verification_key = None
+        self.decision = None
 
     @contextmanager
     def verification_claim(self, attempt_key, binding_digest, deadline, clock):
@@ -85,6 +86,8 @@ class DeviceLease:
         try:
             with os.fdopen(fd, "wb") as stream:
                 state={"schema": "device-lease/1", "status": status}
+                if status == "clean" and self.decision is not None:
+                    state.update(schema="device-lease/2", decision=self.decision)
                 if phase is not None:state["phase"]=phase
                 stream.write((json.dumps(state) + "\n").encode())
                 stream.flush()
@@ -96,6 +99,50 @@ class DeviceLease:
                 os.unlink(temporary, dir_fd=self.dirfd)
             except FileNotFoundError:
                 pass
+
+    def _require_committed(self, raw, directory):
+        if raw == (json.dumps({"schema":"device-lease/1","status":"clean"})+"\n").encode():
+            return  # Historical records predate the two-phase protocol.
+        try:
+            state=json.loads(raw)
+        except (ValueError,UnicodeError):
+            raise LeaseBlocked("lease_state_damaged") from None
+        token=state.get("decision") if isinstance(state,dict) else None
+        if (type(token) is not str or len(token)!=64 or any(c not in "0123456789abcdef" for c in token)
+                or raw!=(json.dumps(dict(schema="device-lease/2",status="clean",decision=token))+"\n").encode()):
+            raise LeaseBlocked("device_quarantined")
+        try:
+            fd=os.open(self.key+".commit",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
+        except FileNotFoundError:
+            raise LeaseBlocked("device_quarantined") from None
+        try:
+            self.private(os.fstat(fd))
+            if os.pread(fd,65,0)!=token.encode("ascii"):
+                raise LeaseBlocked("device_quarantined")
+            # A visible rename is accepted on recovery only after re-sync.
+            os.fsync(directory)
+        finally:
+            os.close(fd)
+
+    def commit_finish(self):
+        """Last publication under the same flock; old seals never match a new intent."""
+        with self._verification_lock:
+            if not self.acquired or not self.finished or not self.decision or not self.verification_key:
+                raise LeaseBlocked("lease_not_prepared")
+            name=self.key+".commit"
+            tmp=name+"."+secrets.token_hex(12)
+            fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=self.dirfd)
+            try:
+                with os.fdopen(fd,"wb") as stream:
+                    stream.write(self.decision.encode("ascii"))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(self.dirfd)
+                os.replace(tmp,name,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd)
+            except BaseException:
+                try:os.unlink(tmp,dir_fd=self.dirfd)
+                except FileNotFoundError:pass
+                raise
 
     def inspect_prior_state(self):
         """Read-only veto for normal session entry. Never a grant or reservation.
@@ -124,8 +171,7 @@ class DeviceLease:
             except FileNotFoundError:raise LeaseBlocked('lease_state_missing') from None
             self.private(os.fstat(fd))
             raw=os.pread(fd,4097,0)
-            if raw!=(json.dumps({'schema':'device-lease/1','status':'clean'})+'\n').encode():
-                raise LeaseBlocked('device_quarantined')
+            self._require_committed(raw,d)
             if not all(os.path.samestat(os.fstat(f),s) for f,s in (
                     (d,os.stat(self.directory,follow_symlinks=False)),
                     (lock,os.stat(self.key+'.lock',dir_fd=d,follow_symlinks=False)),
@@ -140,8 +186,13 @@ class DeviceLease:
         try:
             self.dirfd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             self.private(os.fstat(self.dirfd), directory=True)
-            self.fd = os.open(self.key + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
-                              0o600, dir_fd=self.dirfd)
+            try:
+                self.fd = os.open(self.key + ".lock", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                  0o600, dir_fd=self.dirfd)
+                new_lock=True
+            except FileExistsError:
+                self.fd=os.open(self.key+".lock",os.O_RDWR|os.O_NOFOLLOW,dir_fd=self.dirfd)
+                new_lock=False
             self.private(os.fstat(self.fd))
             try:
                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -150,18 +201,14 @@ class DeviceLease:
             try:
                 statefd = os.open(self.key + ".state", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=self.dirfd)
             except FileNotFoundError:
-                state = None
+                if not new_lock:raise LeaseBlocked("lease_state_missing") from None
             else:
                 with os.fdopen(statefd, "rb") as stream:
                     self.private(os.fstat(stream.fileno()))
-                    try:
-                        state = json.loads(stream.read(4097))
-                    except (ValueError, UnicodeError):
-                        raise LeaseBlocked("lease_state_damaged") from None
-                if state != {"schema": "device-lease/1", "status": "clean"}:
-                    raise LeaseBlocked("device_quarantined")
+                    self._require_committed(stream.read(4097),self.dirfd)
             # Durable intent precedes every device operation/session creation.
             self.write_state("active")
+            self.decision = None
             self.acquired = True
             self.finished = False
             self.verification_key = secrets.token_hex(32)
@@ -170,12 +217,15 @@ class DeviceLease:
             self.release()
             raise
 
-    def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped, require_clean=False):
+    def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped, require_clean=False,
+               defer_commit=False):
         with self._verification_lock:
             clean = self._finish(cleanup_confirmed=cleanup_confirmed,transport_quarantined=transport_quarantined,
                                  server_stopped=server_stopped)
             if require_clean and clean is not True:
                 raise LeaseBlocked("lease_finish_quarantined")
+            if clean and not defer_commit:
+                self.commit_finish()
 
     def _finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
         if not self.acquired or self.finished:
@@ -189,6 +239,7 @@ class DeviceLease:
             self.finished=True
             self.verification_key=None
             return False
+        self.decision=secrets.token_hex(32)
         try:
             self.write_state("clean")
         except BaseException as first:
@@ -196,6 +247,7 @@ class DeviceLease:
             try:
                 self.write_state("active", phase="finish_write_failed")
             except BaseException as rollback:
+                first.lease_restore_error=rollback
                 first.add_note("lease_restore_failed: " + type(rollback).__name__)
             raise
         self.finished = True

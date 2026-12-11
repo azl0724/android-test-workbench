@@ -21,6 +21,7 @@ class NativeCleanupTests(unittest.TestCase):
             ('double-ack',ValueError('original-work'),{'value':'bad'},2,False)):
             with self.subTest(name=name):
                 lease=MagicMock();lease.__enter__.return_value=lease
+                lease.decision='1'*64
                 runtime=MagicMock();runtime.__enter__.return_value=runtime;runtime.process.poll.return_value=0
                 lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'
                 http=Mock(quarantined=False,may_have_sent=True)
@@ -59,6 +60,7 @@ class NativeCleanupTests(unittest.TestCase):
                 stack.enter_context(patch('workbench.driver_session.time.monotonic',side_effect=lambda:clock[0]))
                 stack.enter_context(patch('workbench.driver_session.threading.Timer',Timer))
                 lease=MagicMock();lease.__enter__.return_value=lease
+                lease.decision='2'*64
                 runtime=MagicMock();runtime.__enter__.return_value=runtime
                 runtime.process.poll.return_value=None
                 lease.verification_key='fixture-lease';runtime.url='fixture-endpoint'

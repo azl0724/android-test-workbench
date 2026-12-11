@@ -111,6 +111,41 @@ class FinalizationTests(unittest.TestCase):
                 s.enter_context(patch('workbench.driver_session.DeadlineHTTP',capture))
             s.enter_context(patch.dict(os.environ,HOME=str(e.root)))
             lease=DeviceLease(e.profile['serial'])
+            if mode in ('sync_restore','health_sync'):
+                import stat
+                original_sync=os.fsync
+                injected=[]
+                def sync(fd):
+                    if not injected:
+                        if mode=='sync_restore' and stat.S_ISDIR(os.fstat(fd).st_mode):
+                            files=list(lease.directory.glob('*.state'))
+                            if files and json.loads(files[0].read_bytes())['status']=='clean':
+                                injected.append(mode)
+                                raise OSError('fixture state sync')
+                        if mode=='health_sync':
+                            for file in (e.root/'out').glob('*-driver-private/journal.jsonl'):
+                                if os.path.samestat(file.stat(),os.fstat(fd)) and b'"finished"' in file.read_bytes():
+                                    injected.append(mode)
+                                    raise OSError('fixture health sync')
+                    original_sync(fd)
+                s.enter_context(patch('os.fsync',sync))
+                write_state=DeviceLease.write_state
+                def restore(obj,status,**kw):
+                    if mode=='sync_restore' and injected and status=='active':
+                        raise OSError('fixture rollback')
+                    return write_state(obj,status,**kw)
+                s.enter_context(patch.object(DeviceLease,'write_state',restore))
+            if mode in ('work_finish','work_close'):
+                from workbench.driver_entry import TransportLedger
+                append,close=TransportLedger.append,TransportLedger.close
+                def append_event(obj,kind,**data):
+                    if mode=='work_finish' and kind=='finish':raise OSError('fixture finish')
+                    append(obj,kind,**data)
+                def close_log(obj):
+                    close(obj)
+                    if mode=='work_close':raise OSError('fixture close')
+                s.enter_context(patch.object(TransportLedger,'append',append_event))
+                s.enter_context(patch.object(TransportLedger,'close',close_log))
             for name in ('verify_code','verify_toolchain'):
                 s.enter_context(patch('workbench.driver_session.'+name))
             s.enter_context(patch('workbench.driver_session.verify_preinstalled_helpers',return_value=pending))
@@ -135,7 +170,7 @@ class FinalizationTests(unittest.TestCase):
             elif mode!='late_prepare':s.enter_context(patch('workbench.run_resource.bound_run',binding))
             else:
                 never=s.enter_context(patch('workbench._mac_attended',create=True))
-            s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode in ('both','work') else None,
+            s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode=='both' or mode.startswith('work') else None,
                                   return_value=dict(pages=[{'id':'home','title':'Fixture'}],coverage=[],issues=[])))
             if mode.startswith('late'):
                 worker=threading.Thread(target=slow,daemon=True);worker.start()
@@ -155,7 +190,13 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(peers,['checked'])
                 self.assertEqual(requests,[])
             clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
-            self.assertEqual(json.loads(next(lease.directory.glob('*.state')).read_text())['status'],'clean' if clean else 'active')
+            persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
+            if mode!='sync_restore':
+                self.assertEqual(persisted['status'],'clean' if clean else 'active')
+            if clean:
+                self.assertEqual(lease.inspect_prior_state(),'prior_clean_record')
+            else:
+                with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.inspect_prior_state()
             if not clean:
                 with self.assertRaisesRegex(ValueError,'device_quarantined'):
                     with DeviceLease(e.profile['serial']):self.fail('unexpected admission')
@@ -178,8 +219,25 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(report['errors'],['driver_run_provider_deadline']);return
             final=json.loads(next((e.root/'out').glob('*-driver-private/lifecycle-final.json')).read_bytes())
             self.assertEqual(final['clean_decision'],clean)
+            if clean:
+                self.assertEqual(final['requires_commit'],persisted['decision'])
+                self.assertEqual(next(lease.directory.glob('*.commit')).read_text(),persisted['decision'])
             health=[json.loads(line)['data']['status'] for line in next((e.root/'out').glob('*-driver-private/journal.jsonl')).read_bytes().splitlines() if json.loads(line)['kind']=='health']
             self.assertEqual(health[-1],'finished' if clean else 'quarantined')
+            if mode in ('sync_restore','health_sync','work_finish','work_close'):
+                self.assertTrue(report['cleanup_status']['quarantined'])
+                self.assertFalse(report['cleanup_status']['clean'])
+                phases=[item['phase'] for item in report['cleanup_errors']]
+                if mode.startswith('work'):
+                    self.assertEqual(report['errors'],['first-work'])
+                    self.assertIn('journal_'+mode.split('_')[1],phases)
+                else:
+                    self.assertEqual(injected,[mode])
+                    self.assertNotIn('finished',health)
+                    self.assertEqual(report['errors'],['fixture state sync' if mode=='sync_restore' else 'fixture health sync'])
+                    if mode=='sync_restore':
+                        self.assertEqual(phases,['lease_finish','lease_restore'])
+                return
             if mode in ('work','write'):
                 self.assertEqual(requests,['POST','DELETE'])
                 self.assertTrue(report['cleanup_status']['quarantined'])
@@ -213,6 +271,10 @@ class FinalizationTests(unittest.TestCase):
 
     def test_attended_denial_release_receipt(self):
         for mode in ('deny_ok','deny_refused','deny_eof'):
+            with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_commit_and_ledger_failure_boundaries(self):
+        for mode in ('sync_restore','health_sync','work_finish','work_close'):
             with self.subTest(mode=mode):self.exercise(mode)
 
     def test_binding_expires_while_waiting_for_send_lock(self):

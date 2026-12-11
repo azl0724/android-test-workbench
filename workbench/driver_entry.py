@@ -85,15 +85,42 @@ class TransportLedger:
     """Private durable wire facts, never a page/coverage/success report."""
     def __init__(self, root):
         self.root, self.seq = root, 0
+        self.finalized = False
         fd = os.open(root/'journal.jsonl', os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
         self.stream = os.fdopen(fd,'w')
 
     def append(self, kind, **data):
+        if kind=='health' and data.get('status')=='finished':
+            data['requires_commit']=self.decision
+        start=self.stream.tell()
         self.stream.write(json.dumps(dict(event_seq=self.seq+1,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n')
-        self.stream.flush(); os.fsync(self.stream.fileno()); self.seq += 1
+        self.stream.flush()
+        try:
+            os.fsync(self.stream.fileno())
+        except BaseException as first:
+            if kind=='health':
+                try:
+                    self.stream.seek(start)
+                    self.stream.truncate()
+                    os.fsync(self.stream.fileno())
+                except Exception as rollback:
+                    first.add_note('health_truncate_failed: '+type(rollback).__name__)
+            raise
+        self.seq += 1
 
     def close(self):
         self.stream.close()
+
+    def finalize(self):
+        if self.finalized:
+            return []
+        self.finalized=True
+        failures=[]
+        for phase, action in (('journal_finish',lambda:self.append('finish',complete=False)),
+                              ('journal_close',self.close)):
+            try:action()
+            except BaseException as error:failures.append((phase,error))
+        return failures
 
 
 class ScopedLegacyDevice:
@@ -134,13 +161,19 @@ class ScopedLegacyDevice:
                 navigation=[tuple(s) for s in self.profile['navigation']],anchors=[tuple(self.profile['home_anchor'])])
             self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal)
             return self
-        except BaseException:
+        except BaseException as first:
             try:
                 if entered: self.context.__exit__(*sys.exc_info())
-            finally: self.journal.close()
+            finally:
+                if not self.journal.finalized:
+                    try:self.journal.close()
+                    except BaseException as error:
+                        first.driver_cleanup_errors=getattr(first,'driver_cleanup_errors',[])+[
+                            dict(phase='journal_close',type=type(error).__name__,reason='journal_close_failed')]
             raise
 
     def __exit__(self,*exc):
+        first=exc[1]
         try:
             result = self.context.__exit__(*exc)
             # contextmanager returns False (rather than raising) when the inner
@@ -150,9 +183,18 @@ class ScopedLegacyDevice:
                 return False
             require(self.state['clean'],'driver_cleanup_unverified')
             return result
+        except BaseException as error:
+            first=error
+            raise
         finally:
-            try: self.journal.append('finish',complete=False)
-            finally: self.journal.close()
+            failures=self.journal.finalize()
+            if failures:
+                primary=first if first is not None else failures[0][1]
+                prior=getattr(primary,'driver_cleanup_errors',[])
+                primary.driver_cleanup_errors=prior+[
+                    dict(phase=phase,type=type(err).__name__,reason=phase+'_failed')
+                    for phase,err in failures]
+                if first is None:raise primary
 
     def restart(self):
         reply = self.http.request('POST',self.session+'/appium/device/terminate_app',

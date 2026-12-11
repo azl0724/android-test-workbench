@@ -75,7 +75,8 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         # Unknown formats are not copied to the audit record.
         valid=[{'schema':'device-lease/1','status':'active'}]
         valid += [dict(valid[0],phase=p) for p in
-                  ('finish_with_pending_exception','exception_after_finish')]
+                  ('finish_with_pending_exception','exception_after_finish',
+                   'finish_write_failed','lifecycle_finalize_failed')]
         if raw not in [(json.dumps(v)+'\n').encode() for v in valid]:
             raise LeaseBlocked('lease_recovery_unrecognized_state')
         def stable():

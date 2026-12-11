@@ -22,7 +22,7 @@ def record_start(root, process, url, identity):
 
 
 def record_final(root, profile, runtime, *, create_attempted, session, http,
-                 cleanup_confirmed, no_creation_sent, clean):
+                 cleanup_confirmed, no_creation_sent, clean, decision=None):
     process=runtime.process
     pid=getattr(process,'pid',None)
     code=process.poll() if process is not None else None
@@ -36,6 +36,8 @@ def record_final(root, profile, runtime, *, create_attempted, session, http,
         cleanup_acknowledged=cleanup_confirmed is True,
         transport_quarantined=bool(http.quarantined) if http is not None else False,
         clean_decision=clean is True)
+    if clean:
+        data['requires_commit']=decision
     url=getattr(runtime,'url',None)
     data['server_endpoint_key']=digest(url) if isinstance(url,str) else None
     journal=Path(root)/'journal.jsonl'
@@ -48,4 +50,8 @@ def record_final(root, profile, runtime, *, create_attempted, session, http,
     start=Path(root)/'runtime-private/runtime-start.json'
     data['runtime_start_sha256']=hashlib.sha256(start.read_bytes()).hexdigest() if start.exists() else None
     write_exclusive(Path(root)/'lifecycle-final.json',data)
+    if clean:
+        directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(directory)
+        finally:os.close(directory)
     return data
