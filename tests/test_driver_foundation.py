@@ -64,7 +64,7 @@ class FoundationTests(unittest.TestCase):
         http.cleanup_exchange=('/session/fixture','a'*32,'http-2',200)
         http.request.side_effect = responses
         journal = Mock(); state = None; error = None
-        with patch('workbench.driver_session.verify_preinstalled_helpers'), \
+        with patch('workbench.driver_session.prepare_run_channel'), \
              patch('workbench.driver_session.verify_code'), patch('workbench.driver_session.verify_toolchain'), \
              patch('workbench.driver_session.trusted_receipt',side_effect=owned_end), \
              patch('workbench.driver_session.DeviceLease',return_value=lease), \

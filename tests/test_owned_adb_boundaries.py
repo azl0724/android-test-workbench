@@ -170,19 +170,27 @@ class OwnershipBoundaryTests(unittest.TestCase):
         stack.callback(a.close)
         stack.callback(b.close)
         channel=RunProviderChannel(a)
-        channel.exchange=Mock(return_value=True)
+        def exchange(op,request,end):
+            if op!='helper_authority':
+                return True
+            return dict(scope=request,authorization_ref='fixture-grant',components={
+                b.package:dict(version_code=b.version,installed_apk_sha256s=[b.sha256],
+                    signer_sha256=b.artifact_signer,authorization_ref='fixture-grant') for b in _BUILDS})
+        channel.exchange=Mock(side_effect=exchange)
         native=stack.enter_context(patch('workbench._mac_attended',create=True))
         native.console_session.return_value=1
         native.perform_run_resource.side_effect=lambda choice:choice._consume()
         for name,value in [('verify_code',None),('verify_toolchain',None),
-                           ('verify_preinstalled_helpers',channel),('ManagedAppium',runtime)]:
+                           ('prepare_run_channel',channel),('ManagedAppium',runtime)]:
             stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
         http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
         code,folder=execute(args)
         self.assertEqual(code,2)
         errors=json.loads((folder/'report.json').read_bytes())['errors']
         self.assertEqual(errors,['helper_build_transport_changed' if mode=='changed'
-                                 else 'driver_downstream_transport_unbound'])
+                                 else 'driver_owned_endpoint_policy_unsupported'])
+        phases=[c.args[1]['phase'] for c in channel.exchange.call_args_list if c.args[0]=='helper_authority']
+        self.assertEqual(phases,['before'] if mode=='changed' else ['before','after'])
         http.assert_not_called()
         self.assertEqual([c.args[0] for c in channel.exchange.call_args_list][-2:],['unbind','release'])
 

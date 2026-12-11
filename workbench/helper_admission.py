@@ -5,6 +5,8 @@ import copy
 import threading
 import hashlib
 import json
+import secrets
+import time
 
 # R2 lifecycle scope. Package names define coverage, never installation proof.
 PACKAGES = ('io.appium.uiautomator2.server','io.appium.uiautomator2.server.test',
@@ -45,10 +47,12 @@ def validate_helper_identities(expected, observed, authorization_ref):
     return True
 
 
-def verify_preinstalled_helpers(profile):
-    # No static profile flag, package-name list, old receipt, or successful command
-    # is evidence of current installed version/signature/ownership. Until a trusted
-    # read-only verifier is integrated, all production sessions stop here.
+def prepare_run_channel(profile):
+    """Pre-lease availability gate, not a verification of installed packages.
+
+    No enrolled launcher supplies a channel in this build. The native attended
+    selector alone is not an independent grant; never use profile data as one.
+    """
     raise ValueError('helper_live_verifier_unavailable: no session created')
 
 
@@ -74,11 +78,7 @@ def validate_bound_observation(expected, observation, *, device_key, lease_key,
 
 
 class HelperVerificationAttempt:
-    """Single-use interface for a future admitted read-only provider.
-
-    Injection is for host contract testing only. No production provider registry
-    exists, and verify_preinstalled_helpers never instantiates this class.
-    """
+    """Single-use comparison of authority and observation under a live binding."""
     def __init__(self, expected, *, device_key, lease_key, attempt_key, authorization_ref,
                  provider, active_context, clock):
         if not all(callable(f) for f in (provider,active_context,clock)):
@@ -107,7 +107,7 @@ class HelperVerificationAttempt:
 
 
 class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
-    """Coordinator boundary, still not connected to production admission."""
+    """Durable claim and two authority reads bracketing a single measurement."""
     def __init__(self, expected, *, lease, attempt_key, authorization_ref, provider, clock, deadline, authority):
         if not callable(authority):raise ValueError('helper_authority_required')
         self._authority=authority
@@ -151,3 +151,80 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
         now=self._fresh_time()
         return validate_bound_observation(self._expected,observed,**self._context,
                    authorization_ref=self._authorization,now=now)
+
+
+def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endpoint=None,
+                                transport=None, check=None, measure=None, end=None):
+    """Verify one selected, locked measurement against an independent channel.
+
+    The channel must already be provisioned by the host, not selected by the
+    caller. Its private replies include the live signer and complete APK set.
+    The fixed shell read independently verifies versions and installed bytes.
+    """
+    from .run_provider_channel import RunProviderChannel
+    from .run_helper_builds import _BUILDS, Measurement
+    if type(channel) is not RunProviderChannel or lease is None or endpoint is None:
+        raise ValueError('helper_live_verifier_unavailable: no session created')
+    if (not lease.acquired or lease.finished or not lease.verification_key or
+            type(transport) is not int or not 0 < transport < 2**64 or
+            type(authorization) is not str or not authorization.strip()):
+        raise ValueError('helper_observation_binding')
+    deadline=min(end,time.monotonic()+15)
+    attempt='helper-live:'+lease.verification_key
+    scope=dict(resource=lease.key,lease=lease.verification_key,attempt=attempt,
+               transport=str(transport),peer=list(endpoint.address),user=0)
+    expected={}
+    for b in _BUILDS:
+        entry=dict(version_code=b.version,signer_sha256=b.artifact_signer,
+                   authorization_ref=authorization)
+        if b.version==0:
+            entry['installed_apk_sha256s']=[b.sha256]
+        expected[b.package]=entry
+    measurement=None
+
+    def authority():
+        check(deadline)
+        request=dict(scope,phase='before' if measurement is None else 'after',
+                     nonce=secrets.token_hex(32))
+        reply=channel.exchange('helper_authority',request,deadline)
+        check(deadline)
+        if (type(reply) is not dict or set(reply)!={'scope','authorization_ref','components'}
+                or json.dumps(reply['scope'],sort_keys=True)!=json.dumps(request,sort_keys=True)
+                or reply['authorization_ref']!=authorization):
+            raise ValueError('helper_authority_binding')
+        components=copy.deepcopy(reply['components'])
+        if type(components) is not dict or set(components)!=set(PACKAGES):
+            raise ValueError('helper_missing_or_extra')
+        for build in _BUILDS:
+            item=components[build.package]
+            if type(item) is not dict or item.get('installed_apk_sha256s')!=[build.sha256]:
+                raise ValueError('helper_installed_set_mismatch')
+            if build.version!=0:
+                del item['installed_apk_sha256s']
+        return dict(authorization_ref=authorization,components=components)
+
+    def observe(context):
+        nonlocal measurement
+        start=time.monotonic()
+        measurement=measure(deadline)
+        if (type(measurement) is not Measurement or measurement.generation is not endpoint.generation
+                or not 0 < measurement.deadline <= deadline):
+            raise ValueError('helper_measurement_binding')
+        measurement.handoff()
+        observed={}
+        for b in measurement.builds:
+            row=dict(version_code=b.version,signer_sha256=b.artifact_signer,
+                     authorization_ref=authorization)
+            if b.version==0:
+                row['installed_apk_sha256s']=[b.sha256]
+            observed[b.package]=row
+        if measurement.builds!=_BUILDS:
+            raise ValueError('helper_build_mismatch')
+        return dict(context,observed_at=start,expires_at=measurement.deadline,components=observed)
+
+    LeaseBoundHelperVerificationAttempt(expected,lease=lease,attempt_key=attempt,
+        authorization_ref=authorization,provider=observe,clock=time.monotonic,
+        deadline=deadline,authority=authority).consume()
+    check(deadline)
+    measurement.handoff()
+    return measurement

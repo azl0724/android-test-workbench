@@ -12,7 +12,9 @@ from workbench import appium_build_reader as reader
 
 CHILD = """
 import hashlib,json,sys
-port,tid,script=json.loads(input())
+options,tid,script=json.loads(input())
+port=options['appium:adbPort']
+assert options=={'appium:adbPort':40123,'appium:remoteAdbHost':'127.0.0.1','appium:suppressKillServer':True}
 mode=sys.argv[1]
 request=['-H','127.0.0.1','-P',str(port),'-t',tid,'shell',script]
 if mode=='port':request[3]='5037'

@@ -2,6 +2,14 @@
 import re
 
 
+def owned_adb_options(address):
+    """Internal only: derive the reader and candidate options from one listener."""
+    host, port = address
+    if host!='127.0.0.1' or type(port) is not int or not 1024<=port<=65535 or port==5037:
+        raise ValueError('driver_reader_binding')
+    return {'appium:remoteAdbHost':host, 'appium:adbPort':port, 'appium:suppressKillServer':True}
+
+
 def policy_capabilities(serial, package, activity, system_port):
     if (not isinstance(serial, str) or not serial or any(ord(c) <= 32 for c in serial) or
             not isinstance(package, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", package) or

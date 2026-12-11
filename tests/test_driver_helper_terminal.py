@@ -92,7 +92,7 @@ class HelperTerminalTests(unittest.TestCase):
                 return {'value':None}  # Same outer success even when the peer failed.
             http.request.side_effect=request
             for target, replacement in [('ManagedAppium',runtime),('DeviceLease',lease),('DeadlineHTTP',http),
-                    ('verify_preinstalled_helpers',None),('verify_code',None),('verify_toolchain',None),
+                    ('prepare_run_channel',None),('verify_code',None),('verify_toolchain',None),
                     ('record_final',None),('trusted_receipt',receipt)]:
                 stack.enter_context(patch('workbench.driver_session.'+target,return_value=replacement))
             error=None

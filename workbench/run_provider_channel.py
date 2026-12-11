@@ -48,14 +48,19 @@ class RunProviderChannel:
             if self.sock.send(wire)!=len(wire):raise ValueError('driver_run_provider_short_write')
             n,=struct.unpack('!I',read(4))
             if not 0<n<=16384:raise ValueError('driver_run_provider_frame')
-            reply=json.loads(read(n))
+            def unique(pairs):
+                result=dict(pairs)
+                if len(result)!=len(pairs):
+                    raise ValueError('driver_run_provider_duplicate')
+                return result
+            reply=json.loads(read(n),object_pairs_hook=unique)
             remaining()
             if (operation=='release' and type(reply) is list and len(reply)==3
                     and type(reply[0]) is int and reply[:2]==[self.seq,operation] and reply[2] is False):
                 raise ValueError('driver_run_release_denied')
             if (type(reply)!=list or len(reply)!=3 or type(reply[0])!=int or
                     reply[:2]!=[self.seq,operation] or
-                    (type(reply[2]) is not dict if operation=='terminal' else reply[2] is not True)):
+                    (type(reply[2]) is not dict if operation in ('terminal','helper_authority') else reply[2] is not True)):
                 raise ValueError('driver_run_binding_unverified')
             return reply[2]
         except BaseException:

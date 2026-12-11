@@ -14,10 +14,10 @@ recheck the state before any session. No guest reads or reconciliation occur her
 
 - Resource coordinator: independently bind this task, operation and selected
   transport to the live exclusive lease. Profile equality is not an issuer.
-- Helper verifier: independently obtain the installed identities and start/stop
-  ownership of the fixed helpers under that same lease and before POST.
-  `verify_preinstalled_helpers` has no live implementation; process-name signals,
-  past component receipts and host code pins do not implement it.
+- Helper verifier: the installed build comparison now runs under the lease,
+  bracketed by two independent coordinator reads. Their production source,
+  including authorization and live package signer information, is not deployed.
+  Process-name signals, past component receipts and host pins cannot supply it.
 - Lifecycle observer: bind the created session, DELETE acknowledgement and actual
   helper terminal events to the same attempt. `trusted_receipt` has no production
   source. Do not start first to discover whether cleanup is possible.
@@ -65,6 +65,28 @@ separately trusted provider, not ownership signals. A host child exit or
 outer WebDriver acknowledgement is not the required device-side exit/peer
 receipt. A future coordinator must be reviewed at both ends before dispatch;
 these host hooks, fixture tests and the local prompt do not supply those facts.
+
+### Locked verification and driver admission
+
+Pre-lease preparation checks availability only. There is no coordinator
+factory in this release; the CLI still stops before requesting attendance.
+For an already authenticated channel, the protected branch reserves one
+verification per lease. Its helper_authority exchanges carry a fresh nonce,
+phase, resource, attempt, lease, current listener, user 0 and decimal transport.
+The peer must independently check this scope and return that exact scope, the
+approved authorization_ref and all three current components with version_code,
+signer_sha256, installed_apk_sha256s and authorization_ref. Neither command
+line arguments nor an echoed challenge confer this authority. Both reads
+must agree with the pinned builds and the locked shell measurement. This
+comparison covers identity, not process ownership or permission to stop.
+
+Only the owned listener supplies remoteAdbHost, adbPort and suppressKillServer.
+The reader consumes these internally. Before server startup the supervisor
+also runs the pinned driver's own policy on the original and proposed envelope
+in a network-denied child. The current driver rejects the latter
+(driver_owned_endpoint_policy_unsupported). Even future option acceptance
+is insufficient without independent enforcement of all downstream commands.
+No POST or retry against the shared daemon is performed at either veto.
 
 ### Local read-only build witness (additional veto, not an issuer)
 

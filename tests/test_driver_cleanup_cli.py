@@ -34,7 +34,7 @@ class CleanupCliTests(unittest.TestCase):
                     def __exit__(self,*exc):return self.context.__exit__(*exc)
                 args=parser().parse_args(['run','--package','fixture.app','--output',str(root/'out')])
                 with patch('workbench.driver_session.verify_code'),patch('workbench.driver_session.verify_toolchain'), \
-                     patch('workbench.driver_session.verify_preinstalled_helpers'), \
+                     patch('workbench.driver_session.prepare_run_channel'), \
                      patch('workbench.driver_session.trusted_receipt',side_effect=owned_end), \
                      patch('workbench.driver_session.DeviceLease',return_value=lease), \
                      patch('workbench.driver_session.ManagedAppium',return_value=runtime), \

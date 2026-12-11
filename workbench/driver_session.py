@@ -12,7 +12,7 @@ from .driver_runtime import ManagedAppium, verify_code, verify_toolchain
 from .ui_http import DeadlineHTTP
 from .ui_profile import policy_capabilities
 from .lifecycle_evidence import record_final
-from .helper_admission import verify_preinstalled_helpers
+from .helper_admission import prepare_run_channel
 from .guest_baseline import LockedGuestBaseline, bounded_claim
 from .helper_terminal import trusted_receipt, terminal_confirmed
 
@@ -94,7 +94,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     prepared=None
     if guest_transport is None:
         # No broker/transport configured: preserve the pre-lease failure path.
-        prepared=verify_preinstalled_helpers(profile)
+        prepared=prepare_run_channel(profile)
     error = None
     cleanup_errors = []
     def cleanup_failure(phase, exc, reason=None):
@@ -117,7 +117,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             require('present_owner_unknown' not in facts.values(), 'guest_preexisting_owner_unknown')
             # Even an empty pidof result is not ownership. Retain all previous
             # mandatory identity checks; no production provider is admitted.
-            verify_preinstalled_helpers(profile)
+            prepare_run_channel(profile)
             # This read-only integration supplies no causal launch/exit token.
             # Keep it read-only even if the separate identity gate later opens.
             raise ValueError('guest_launch_ownership_unverified')
@@ -133,7 +133,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             from .run_resource import bound_run
             check_resource,run_terminal=bindings.enter_context(bound_run(
                 profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',
-                capabilities, runtime=runtime))
+                capabilities, runtime=runtime, authorization=profile.get('authorization_ref')))
         binding_uncertain=False
         try:
             with runtime:

@@ -6,8 +6,12 @@ const lines = createInterface({input:process.stdin, terminal:false})[Symbol.asyn
 const read = async () => JSON.parse((await lines.next()).value);
 const send = value => process.stdout.write(JSON.stringify(value)+'\n');
 const {ADB} = await import(pathToFileURL(process.argv[2]));
-const [port,tid,script] = await read();
-const adb = new ADB({remoteAdbHost:'127.0.0.1', adbPort:port, suppressKillServer:true,
+const [options,tid,script] = await read();
+const remoteAdbHost=options['appium:remoteAdbHost'], adbPort=options['appium:adbPort'];
+if (remoteAdbHost!=='127.0.0.1' || !Number.isInteger(adbPort) || adbPort<1024 ||
+    adbPort>65535 || adbPort===5037 || options['appium:suppressKillServer']!==true)
+  throw Error('unbound reader');
+const adb = new ADB({remoteAdbHost, adbPort, suppressKillServer:true,
                      executable:{path:'',defaultArgs:[]}});
 const args = Object.freeze([...adb.executable.defaultArgs,'-t',tid]);
 let used = false;

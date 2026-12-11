@@ -66,7 +66,7 @@ class BaselineTests(unittest.TestCase):
                                         side_effect=lambda s:DeviceLease(s,locks)))
             service=patches.enter_context(patch('workbench.driver_session.ManagedAppium'))
             if name=='identity-only':
-                patches.enter_context(patch('workbench.driver_session.verify_preinstalled_helpers'))
+                patches.enter_context(patch('workbench.driver_session.prepare_run_channel'))
             profile=dict(serial='fixture',package='fixture.app',activity='.Main',system_port=8297,
                 runtime={k:tmp for k in ('runtime','candidate','sdk','node','java')})
             with self.assertRaisesRegex(ValueError,error):

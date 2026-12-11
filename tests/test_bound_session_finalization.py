@@ -72,7 +72,8 @@ class FinalizationTests(unittest.TestCase):
                     try:peer.sendall(b'late')
                     except OSError:pass
         @contextmanager
-        def binding(serial,lease,prepared,seconds,platform_tools,capabilities,*,runtime):
+        def binding(serial,lease,prepared,seconds,platform_tools,capabilities,*,runtime,authorization):
+            self.assertEqual(authorization,'fixture-grant')
             self.assertEqual(platform_tools.name,'platform-tools')
             self.assertNotIn('appium:adbPort',capabilities)
             # Isolate the lifecycle following admission; no native confirmation
@@ -186,7 +187,7 @@ class FinalizationTests(unittest.TestCase):
                 s.enter_context(patch.object(TransportLedger,'close',close_log))
             for name in ('verify_code','verify_toolchain'):
                 s.enter_context(patch('workbench.driver_session.'+name))
-            s.enter_context(patch('workbench.driver_session.verify_preinstalled_helpers',return_value=pending))
+            s.enter_context(patch('workbench.driver_session.prepare_run_channel',return_value=pending))
             s.enter_context(patch('workbench.driver_session.ManagedAppium',return_value=Runtime()))
             if mode=='write':
                 original=DeviceLease.write_state

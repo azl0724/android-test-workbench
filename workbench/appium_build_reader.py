@@ -8,12 +8,13 @@ import subprocess
 from .guest_baseline import _remaining
 from .driver_runtime import verify_code
 from .owned_adb import _POLICY, _reap
+from .ui_profile import owned_adb_options
 
 
 def read(runtime, address, transport, script, deadline, execute):
     host, port = address
-    if (host != '127.0.0.1' or type(port) is not int or not 0 < port < 65536 or port == 5037
-            or type(transport) is not int or not 0 < transport < 2**64):
+    options=owned_adb_options(address)
+    if type(transport) is not int or not 0 < transport < 2**64:
         raise ValueError('driver_reader_binding')
     verify_code(runtime.runtime, runtime.candidate, runtime.node)
     module = runtime.runtime / 'node_modules/appium-uiautomator2-driver/node_modules/appium-adb/build/lib/adb.js'
@@ -44,7 +45,7 @@ def read(runtime, address, transport, script, deadline, execute):
                                  env={'LANG':'en_US.UTF-8'}, cwd='/', close_fds=True)
         try:
             client.close()
-            send([port, str(transport), script])
+            send([options, str(transport), script])
             if receive() != ['-H', host, '-P', str(port), '-t', str(transport), 'shell', script]:
                 raise ValueError('driver_reader_request')
             # Never execute strings supplied by the child. The callback sends

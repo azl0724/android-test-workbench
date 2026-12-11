@@ -68,7 +68,7 @@ class ProcessDeadlineTests(unittest.TestCase):
                 try:
                     with owned_session(profile,dict(max_seconds=10,max_actions=10),Path(d),journal):pass
                 except Exception as error:errors.append(str(error))
-            with patch('workbench.driver_session.verify_preinstalled_helpers'), \
+            with patch('workbench.driver_session.prepare_run_channel'), \
                  patch('workbench.driver_session.verify_code'),patch('workbench.driver_session.verify_toolchain'), \
                  patch('workbench.driver_session.ManagedAppium',return_value=runtime), \
                  patch('workbench.driver_session.DeviceLease',return_value=lease), \

@@ -184,6 +184,45 @@ def verify_code(runtime, candidate, node):
     return actual
 
 
+def require_owned_downstream(runtime, capabilities, end):
+    """Exercise the installed policy before server startup, never createSession."""
+    from .guest_baseline import _remaining
+    from .owned_adb import _POLICY
+    verify_code(runtime.runtime,runtime.candidate,runtime.node)
+    policy=runtime.candidate/'build/lib/workbench-policy.js'
+    code="""
+        import {readFileSync} from 'node:fs';
+        import {pathToFileURL} from 'node:url';
+        const {validatePolicyCaps}=await import(pathToFileURL(process.argv[1]));
+        const caps=JSON.parse(readFileSync(0,'utf8'));
+        const check=alwaysMatch=>validatePolicyCaps({alwaysMatch,firstMatch:[{}]});
+        const base={...caps};
+        for (const key of ['remoteAdbHost','adbPort','suppressKillServer'])
+          delete base['appium:'+key];
+        check(base);
+        try { check(caps); } catch (error) {
+          if (error.message!=='policy_profile: unsupported capability') throw error;
+          process.exitCode=42;
+        }
+    """
+    command=['/usr/bin/sandbox-exec','-p',_POLICY,str(runtime.node),'--input-type=module',
+             '-e',code,str(policy)]
+    try:
+        result=subprocess.run(command,input=json.dumps(capabilities,allow_nan=False).encode(),
+                              env={'LANG':'en_US.UTF-8'},cwd='/',close_fds=True,
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                              timeout=_remaining(end))
+    except subprocess.TimeoutExpired:
+        raise RuntimeMismatch('driver_policy_deadline') from None
+    _remaining(end)
+    if result.returncode==42:
+        raise RuntimeMismatch('driver_owned_endpoint_policy_unsupported')
+    if result.returncode:
+        raise RuntimeMismatch('driver_policy_unverified')
+    # Policy acceptance alone does not mediate exec, instrumentation and stop.
+    raise RuntimeMismatch('driver_downstream_transport_unbound')
+
+
 def toolchain_identity(sdk, java):
     """Bind complete SDK/JDK contents, including executable modes and links.
 

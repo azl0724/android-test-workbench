@@ -12,6 +12,8 @@ from .run_provider_channel import RunProviderChannel
 from .run_helper_builds import observe_builds
 from .run_selection_watch import watch_selection
 from .owned_adb import host_owner
+from .helper_admission import verify_preinstalled_helpers
+from .ui_profile import owned_adb_options
 
 
 @dataclass(frozen=True,slots=True)
@@ -22,12 +24,14 @@ class _RunChoice(_Nomination):
 
 
 @contextmanager
-def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime):
+def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,authorization):
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
     end=time.monotonic()+limit
     if type(prepared) is not RunProviderChannel:
         raise ValueError('driver_run_coordinator_unavailable')
+    if type(authorization) is not str or not authorization.strip():
+        raise ValueError('helper_observation_binding')
     key=lease.verification_key
     if (type(serial)!=str or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',serial)
             or lease.key!=hashlib.sha256(serial.encode()).hexdigest()
@@ -59,17 +63,21 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime)
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
         live()
         with host_owner(lease,platform_tools,end) as endpoint:
-            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=runtime) as binding:
-                # Check only internally constructed capabilities. Never let an
-                # otherwise valid selection fall through to the driver's 5037.
-                # Equality is necessary, not a substitute for provider binding.
-                if (capabilities.get('appium:remoteAdbHost'),capabilities.get('appium:adbPort')) != endpoint.address:
-                    raise ValueError('driver_downstream_transport_unbound')
+            options=owned_adb_options(endpoint.address)
+            if options.keys() & capabilities.keys():
+                raise ValueError('driver_endpoint_override')
+            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=runtime,
+                                 authorization=authorization) as binding:
+                binding[0]()
+                from .driver_runtime import require_owned_downstream
+                require_owned_downstream(runtime,{**capabilities,**options},end)
+                binding[0]()
+                capabilities.update(options)
                 yield binding
 
 
 @contextmanager
-def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None):
+def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,authorization=None):
     with ExitStack() as stack:
         selection = (endpoint.selection(serial,live,end) if endpoint is not None else
                      retained_selection(serial,live,lambda _:None,end))
@@ -104,7 +112,13 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None):
             options={} if endpoint is None else {'endpoint':endpoint}
             if runtime is not None:
                 options['runtime']=runtime
-            measurement=observe_builds(serial, lease, sock, tid, check, end, **options)
+            def measure(limit):
+                return observe_builds(serial,lease,sock,tid,check,limit,**options)
+            if authorization is not None:
+                measurement=verify_preinstalled_helpers(sources,lease=lease,authorization=authorization,
+                    endpoint=endpoint,transport=tid,check=check,measure=measure,end=end)
+            else:
+                measurement=measure(end)
             measurement.handoff()
             check(measurement.deadline)
             def terminal(runtime,session,exchange):

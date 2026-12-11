@@ -28,7 +28,7 @@ class NativeCleanupTests(unittest.TestCase):
                 http.request.side_effect=[{'value':{'sessionId':'synthetic-session'}},cleanup]
                 http.cleanup_exchange=('/session/synthetic-session','a'*32,'http-2',200)
                 with patch('workbench.driver_session.verify_code'),patch('workbench.driver_session.verify_toolchain'), \
-                     patch('workbench.driver_session.verify_preinstalled_helpers'), \
+                     patch('workbench.driver_session.prepare_run_channel'), \
                      patch('workbench.driver_session.trusted_receipt',side_effect=owned_end), \
                      patch('workbench.driver_session.DeviceLease',return_value=lease), \
                      patch('workbench.driver_session.ManagedAppium',return_value=runtime), \
@@ -75,7 +75,7 @@ class NativeCleanupTests(unittest.TestCase):
                     timers[-1].fn(*timers[-1].args)
                     return False
                 runtime.__exit__.side_effect=exit_runtime
-                for name,value in [('verify_code',None),('verify_toolchain',None),('verify_preinstalled_helpers',None),
+                for name,value in [('verify_code',None),('verify_toolchain',None),('prepare_run_channel',None),
                                    ('DeviceLease',lease),('ManagedAppium',runtime),('DeadlineHTTP',http),('record_final',None)]:
                     stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
                 stack.enter_context(patch('workbench.driver_entry.ScopedObserver'))
