@@ -275,6 +275,12 @@ def execute(args, device_factory=AndroidDevice):
             result['cleanup_errors'] = error.driver_cleanup_errors
         if getattr(error,'driver_cleanup_status',None):
             result['cleanup_status'] = error.driver_cleanup_status
+    # A context exit may itself raise after reconciliation. Keep the actual
+    # verdict even then; never overwrite an exception's quarantine decision.
+    if 'observed_trace' in result:
+        status_receipt = getattr(device, 'state', {}).get('cleanup_status')
+        if status_receipt:
+            result['cleanup_status'] = {**status_receipt, **result.get('cleanup_status', {})}
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)

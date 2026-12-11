@@ -12,6 +12,36 @@ from workbench.report import _trace_lines
 
 
 class TraceTests(unittest.TestCase):
+    def test_private_view_filters_fields_and_separates_cleanup(self):
+        from workbench.observed_html import render
+        trace=ObservedTrace('raw-session')
+        node=dict.fromkeys(('clickable','enabled','displayed','scrollable'),True)
+        trace.snapshot(Mock(nodes=[('handle',node)],last_links={
+            'before':'http-1','inventory':'http-2','after':'http-3'}),'a'*64)
+        trace.acknowledged('back','semantic-1','http-4')
+        state=dict(clean=True,quarantined=False,session=trace.report['session'],
+                   delete_confirmed=True,delete_accepted=False,server_stopped=True,
+                   watchdog_expired=False,helper_terminal_verified=True)
+        data=dict(mode='run',exit_code=2,errors=['private message'],observed_trace=trace.report,
+                  cleanup_status=state)
+        html=render(data)
+        self.assertIn('租约已确认清理',html)
+        self.assertIn('后续页面待证',html)
+        self.assertIn('退出码 2',html)
+        self.assertIn('&lt;hierarchy',html)
+        self.assertNotIn('private message',html)
+        self.assertNotIn('raw-session',html)
+        for change in [dict(session='b'*64),dict(delete_accepted=True),
+                       dict(helper_terminal_verified=False),dict(quarantined=True)]:
+            self.assertNotIn('租约已确认清理',render(dict(data,cleanup_status=state|change)))
+        trace.events[0]['sha256']='f'*64
+        self.assertNotIn('&lt;hierarchy',render(data))
+        payload='<script>private-data</script>'
+        trace.events[0].update(xml=payload,sha256=hashlib.sha256(payload.encode()).hexdigest())
+        trace.events[1]['dispatch_id']=payload
+        self.assertNotIn('private-data',render(data))
+        self.assertIn('未展示 XML',render(data))
+
     def test_wire_confirmation_and_destination_are_independent(self):
         package='fixture.app'
         for mode in ('healthy','lost-ack','destination-interrupted','foreign'):

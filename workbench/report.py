@@ -123,6 +123,7 @@ def _coverage(folder, data):
         lines.append("运行预算：" + "，".join(f"{_literal(LIMITS.get(k, k))} {_literal(v)}"
                                               for k, v in exploration["limits"].items()) + "。")
     if data.get('observed_trace'):
+        lines += ['', '[查看同会话结构证据](observed-home.html)']
         lines += _trace_lines(data['observed_trace'])
     lines += ["", "## 业务功能验证", ""]
     if not rules:
@@ -206,6 +207,9 @@ def write_report(folder, data):
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
+    if data.get('observed_trace'):
+        from .observed_html import render
+        contents['observed-home.html'] = render(data)
     created = []
     try:
         for name, body in contents.items():

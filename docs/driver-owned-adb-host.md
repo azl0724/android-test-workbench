@@ -270,3 +270,20 @@ leaves the confirmation intact and the following page unknown. A home
 match records a check, not the cause of the transition. The coverage
 Markdown presents that order separately from business verdicts. This is
 in-memory reporting through CLI finalization, not crash recovery.
+
+An entered observed-home run or retest also writes `observed-home.html`
+in the private report directory. Open it offline from `coverage.md`.
+The single file includes guarded inventory request IDs, links on each
+acknowledged action, expandable structure XML and its SHA-256. It does
+not copy selectors, labels, exception text or raw session IDs. It reports
+only this restricted mode's single expect receipt, if linked to the same
+session, page and inventory; it does not calculate a business pass rate.
+Treat even these fingerprints as private. A failed admission with no trace
+has no session page.
+
+The session fingerprint in `cleanup_status` joins the observation to the
+actual post-lease result, not a provisional file. DELETE, helper terminal,
+server shutdown, lease disposition and command exit are distinct. A later
+local cleanup error need not reverse a committed lease. A missing destination
+remains unknown even when Back was acknowledged. The HTML is a view of
+the report, never an authorization, release receipt or recovery input.

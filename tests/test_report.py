@@ -32,6 +32,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("No connected devices", self.read("issues.md"))
         self.assertIn("0 个问题", self.read("issues.md"))
         self.assertIn("实际验证的范围", self.read("issues.md"))
+        self.assertFalse((self.root/"observed-home.html").exists())
 
     def test_issues_contain_ordered_steps_repro_frequency_and_safe_evidence(self):
         data = report()

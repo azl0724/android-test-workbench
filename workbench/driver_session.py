@@ -136,6 +136,7 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
         session = None
         create_attempted = False
         cleanup_confirmed = False
+        terminal_verified = False
         watchdog = None
         runtime = ManagedAppium(**paths, directory=root / "runtime-private")
         if profile['package']=='com.pengyou.cloneapp':
@@ -227,6 +228,7 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                     if check_resource:
                         check_resource(limit)
                         require(time.monotonic()<limit,'driver_run_provider_deadline')
+                    terminal_verified = True
                 except BaseException as exc:
                     clean = False
                     cleanup_failure('helper_terminal', exc, 'driver_helper_terminal_unverified')
@@ -288,6 +290,12 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                           delete_accepted=getattr(http,'delete_accepted',False) is True,
                           watchdog_expired=bool(watchdog and watchdog.expired),
                           quarantined=not state['clean'],clean=state['clean'])
+    # Report the reconciled verdict, never the provisional lifecycle file.
+    if profile.get('_observed_home') is True and session:
+        from .ui_elements import fingerprint
+        cleanup_status.update(session=fingerprint(session.split('/')[2]),
+                              helper_terminal_verified=terminal_verified)
+        state['cleanup_status'] = cleanup_status
     if error is not None:
         error.driver_cleanup_status = cleanup_status
         if cleanup_errors:

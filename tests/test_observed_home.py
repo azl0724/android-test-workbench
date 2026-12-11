@@ -171,6 +171,22 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertEqual(2+len(guest.services)-len(guest.pair_checks),32)
         final=json.loads((private/'lifecycle-final.json').read_bytes())
         self.assertTrue(final['server_stopped'])
+        if mode!='wrong-start':
+            from workbench.observed_html import render
+            html=(folder/'observed-home.html').read_text(encoding='utf-8')
+            self.assertEqual(html,render(data))
+            self.assertEqual(data['cleanup_status']['session'],data['observed_trace']['session'])
+            self.assertIn(data['observed_trace']['session'],html)
+            self.assertNotIn('uia2-7',html)
+            if mode in ('wrong-session','missing-terminal','busy-after'):
+                self.assertIn('租约隔离',html)
+                self.assertNotIn('租约已确认清理',html)
+                self.assertIn('助手终态待证',html)
+                if mode=='missing-terminal':
+                    self.assertIn('DELETE 已确认',html)
+            elif mode!='nav-missing-return':
+                self.assertIn('租约已确认清理',html)
+                self.assertIn('助手终态已确认',html)
         self.assertEqual(guest.pair_checks, ['baseline'] if mode in ('wrong-start','wrong-session')
                          else ['baseline','terminal'])
         if mode in ('wrong-start','wrong-session','missing-terminal','busy-after'):
@@ -191,6 +207,7 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertTrue(events[0]['home_verified'])
             for e in actions:
                 self.assertIn(e['dispatch_id'],md)
+                self.assertIn(e['dispatch_id'],html)
                 self.assertEqual(e['source_observation'],e['seq']-1)
                 self.assertEqual(e['cause'],'unverified')
             self.assertNotEqual(events[actions[0]['next_observation']-1]['page'],events[0]['page'])
@@ -198,9 +215,17 @@ class ObservedHomeTests(unittest.TestCase):
                 self.assertEqual(code,2)
                 self.assertIsNone(actions[-1]['next_observation'])
                 self.assertIn('后续页面待证',md)
+                self.assertIn('后续页面待证',html)
+                self.assertIn('租约隔离',html)
                 self.assertEqual(events[-1],actions[-1])
                 return
             self.assertTrue(events[-1]['home_verified'])
+            self.assertIn('点击获确认',html)
+            self.assertIn('返回获确认',html)
+            self.assertIn('href="#s'+str(events[-1]['seq'])+'"',html)
+            for event in events:
+                if event['kind']=='snapshot':
+                    self.assertIn(event['sha256'],html)
             self.assertEqual(events[actions[-1]['next_observation']-1]['page'],events[0]['page'])
         else:
             self.assertFalse(actions)
@@ -210,6 +235,7 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertEqual(station.events[-4:],['exit','terminal','unbind','release'])
         self.assertEqual(data['environment']['start_mode'],'observed_home')
         if mode=='nav-discover':
+            self.assertIn('无断言结果记录',html)
             self.assertEqual(guest.moves,['tap','back'])
             self.assertEqual(len(data['exploration']['pages']),2)
             seen=data['exploration']['coverage'][0]['return_observation']
@@ -225,9 +251,13 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertEqual(guest.moves,[])
             row,=data['validation']['coverage']
             if mode=='wrong-home':
+                self.assertIn('断言受阻',html)
                 self.assertEqual(row['status'],'blocked')
                 self.assertNotIn('assertions',row['attempts'][0])
                 return
             self.assertEqual(row['status'],'passed')
+            self.assertIn('首页断言匹配',html)
+            row['attempts'][0]['assertions'][0]['receipt']['session']='f'*64
+            self.assertIn('断言回执待核',render(data))
             self.assertEqual(row['attempts'][0]['steps'][0],'核对当前首页（未重启）')
             self.assertEqual(len(row['attempts'][0]['assertions']),1)

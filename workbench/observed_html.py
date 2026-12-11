@@ -1,0 +1,133 @@
+"""Self-contained private session evidence, not a business pass-rate renderer."""
+from hashlib import sha256
+from html import escape
+import re
+
+
+_HEADER = """<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>同会话结构证据</title>
+<style>
+body{margin:2rem auto;max-width:54rem;padding:0 1rem;background:#f3f6fa;color:#172641;
+font:16px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}
+article,section{margin:1rem 0;padding:1rem;background:white;border-radius:.6rem}
+h1,h2,p{margin:.3rem 0}h2{font-size:1.1rem}code,pre{font-size:.88rem}
+summary,a{color:#005a74}summary{cursor:pointer}pre{white-space:pre-wrap}
+.action{border-left:4px solid #08778a}small{color:#435571}
+</style><body><h1>同会话结构证据</h1>
+<p>仅列已完成的观察和获确认的动作。无回执不等于未发送；先后顺序不证明因果。
+窗口像素归属未证，未截图。结构 XML 不是原始页面或业务通过证明。</p>"""
+
+# Accept only the bounded, label-free structure emitted by ObservedTrace.
+_NODE = r'<node(?: (?:clickable|enabled|displayed|scrollable)="(?:true|false)"){0,4} />'
+_STRUCTURE = re.compile(r'<hierarchy source="scoped-structure/1">(?:'+_NODE+r'){1,500}</hierarchy>')
+
+
+def _digest(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) is not None
+
+
+def _dispatch(value):
+    return value if isinstance(value, str) and re.fullmatch('http-[1-9][0-9]{0,9}', value) else '待证'
+
+
+def _cleanup(data, session):
+    state = data.get('cleanup_status', {})
+    if not _digest(session) or session != state.get('session'):
+        return '同会话收尾待证'
+    deleted = state.get('delete_confirmed') is True and state.get('delete_accepted') is False
+    terminal = state.get('helper_terminal_verified') is True
+    stopped = state.get('server_stopped') is True
+    verdict = '租约裁决待证'
+    if state.get('quarantined') is True:
+        verdict = '租约隔离'
+    elif (deleted and terminal and stopped and state.get('clean') is True
+          and state.get('quarantined') is False and state.get('watchdog_expired') is False):
+        verdict = '租约已确认清理'
+    parts = [name + ('已确认' if ok else '待证') for name, ok in
+             [('DELETE ', deleted), ('助手终态', terminal), ('服务停止', stopped)]]
+    if data.get('cleanup_errors'):
+        parts.append('另有收尾异常，详见私有报告')
+    return ' · '.join([verdict, *parts])
+
+
+def _snapshot(event):
+    xml = event.get('xml')
+    if not (isinstance(xml, str) and len(xml) <= 65536 and _STRUCTURE.fullmatch(xml)
+            and sha256(xml.encode()).hexdigest() == event.get('sha256')):
+        return '<p>结构或摘要不符，未展示 XML。</p>'
+    home = event.get('home_verified')
+    label = '首页匹配' if home is True else '与首页不符' if home is False else '未核对首页'
+    links = event['links']
+    calls = ' → '.join(_dispatch(links.get(k)) for k in ('before','inventory','after'))
+    page = event.get('page')
+    return (f'<p>{label} · <code>{calls}</code></p>'
+            f'<small>页面指纹 {page if _digest(page) else "待证"}</small>'
+            f'<details><summary>结构 XML · {xml.count("<node")} 个可见控件</summary>'
+            f'<pre>{escape(xml)}</pre><small>SHA-256 {event["sha256"]}</small></details>')
+
+
+def _assertion(data, trace):
+    # This entry admits at most one rule with one expect step and no repeats.
+    # Link a receipt to its actual guarded inventory, never to the last page by default.
+    rows = data.get('validation', {}).get('coverage', [])
+    if not rows:
+        return '无断言结果记录'
+    pending = '断言回执待核'
+    if len(rows) != 1 or len(rows[0].get('attempts', [])) != 1:
+        return pending
+    attempt = rows[0]['attempts'][0]
+    status = attempt.get('status')
+    if (type(attempt.get('attempt')) is not int or attempt['attempt'] != 1
+            or rows[0].get('status') != status):
+        return pending
+    if status in ('failed','blocked'):
+        return '断言失败' if status == 'failed' else '断言受阻'
+    proofs = attempt.get('assertions', [])
+    if status != 'passed' or len(proofs) != 1:
+        return pending
+    proof = proofs[0]['receipt']
+    if not (proof.get('schema') == 'android-business-assertion/1'
+            and _digest(trace['session']) and proof.get('session') == trace['session']
+            and proof.get('package') == data.get('package') and proof.get('operation') == 'expect'
+            and type(proof.get('match_count')) is int and proof['match_count'] > 0):
+        return pending
+    matches = [i for i, e in enumerate(trace['events'],1)
+               if e['kind'] == 'snapshot' and e['seq'] == i and e.get('home_verified') is True
+               and e['links'] == proof.get('links') and _digest(e['page'])
+               and proof.get('observation') == dict(allowed=True, page=e['page'], viewport=0)]
+    if len(matches) != 1:
+        return pending
+    return f'首页断言匹配 · <a href="#s{matches[0]}">观察 #{matches[0]}</a>'
+
+
+def render(data):
+    trace = data['observed_trace']
+    session = trace.get('session')
+    events = trace['events']
+    command = {'run':'探索', 'retest':'复测'}.get(data.get('mode'), '运行')
+    code = data.get('exit_code')
+    code = code if type(code) is int and code in (0,1,2) else '未知'
+    parts = [_HEADER, f'<section><h2>{command} · 退出码 {code}</h2>',
+             f'<p>{_assertion(data, trace)}</p>',
+             f'<p>{_cleanup(data, session)}</p>',
+             f'<small>会话指纹 {session if _digest(session) else "待证"}</small></section>']
+    if not events:
+        parts.append('<p>没有完整页面观察。</p>')
+    for seq, event in enumerate(events, 1):
+        if event['kind'] == 'snapshot':
+            parts.append(f'<article id="s{seq}"><h2>#{seq} 页面观察</h2>{_snapshot(event)}</article>')
+        elif event['kind'] == 'acknowledged':
+            def link(key, n):
+                if (type(event.get(key)) is int and event[key] == n and 1 <= n <= len(events)
+                        and events[n-1]['seq'] == n and events[n-1]['kind'] == 'snapshot'):
+                    return f'<a href="#s{n}">观察 #{n}</a>'
+                return '待证'
+            op = {'tap':'点击','back':'返回'}.get(event['operation'], '动作')
+            parts.append(f'<article class="action"><h2>#{seq} {op}获确认 · '
+                         f'{_dispatch(event.get("dispatch_id"))}</h2>'
+                         f'<p>前序{link("source_observation",seq-1)} · '
+                         f'后续页面{link("next_observation",seq+1)} · 因果未证</p></article>')
+    return '\n'.join([*parts, '</body></html>\n'])

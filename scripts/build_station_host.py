@@ -18,7 +18,7 @@ component_commit.py component_journal.py device_lease.py driver_entry.py
 driver_errors.py driver_runtime.py driver_runtime_pin.json driver_session.py
 driver_toolchain_pin.json explore.py guest_baseline.py helper_admission.py
 helper_terminal.py identity_observation.py lease_recovery.py lifecycle_evidence.py
-local_run_provider.py mac_guest_preflight.py observed_trace.py owned_adb.py
+local_run_provider.py mac_guest_preflight.py observed_html.py observed_trace.py owned_adb.py
 owned_appium_child.mjs owned_appium_child.py peer_bridge.py peer_observation.py
 probes.py qt_adb_release.py reader_config.py reader_scratch.py recovery_helpers.py
 recovery_identity.py recovery_listener.py report.py resource_nomination.py
