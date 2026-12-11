@@ -169,6 +169,24 @@ class DeviceLease:
                 except FileNotFoundError:pass
                 raise
 
+    def committed_here(self):
+        """Resolve an interrupted publication under the original exclusive lock."""
+        with self._verification_lock:
+            if not self.acquired or not self.finished or not self.decision:
+                return False
+            try:
+                fd=os.open(self.key+'.state',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,
+                           dir_fd=self.dirfd)
+                try:
+                    self.private(os.fstat(fd))
+                    raw=os.pread(fd,4097,0)
+                    self._require_committed(raw,self.dirfd)
+                    return json.loads(raw)['decision']==self.decision
+                finally:
+                    os.close(fd)
+            except LeaseBlocked:
+                return False
+
     def inspect_prior_state(self):
         """Read-only veto for normal session entry. Never a grant or reservation.
 

@@ -72,7 +72,9 @@ class FinalizationTests(unittest.TestCase):
                     try:peer.sendall(b'late')
                     except OSError:pass
         @contextmanager
-        def binding(serial,lease,prepared,seconds):
+        def binding(serial,lease,prepared,seconds,platform_tools,capabilities):
+            self.assertEqual(platform_tools.name,'platform-tools')
+            self.assertNotIn('appium:adbPort',capabilities)
             # Isolate the lifecycle following admission; no native confirmation
             # is called, simulated or used as evidence by this fixture.
             def check(end=None):
@@ -120,12 +122,19 @@ class FinalizationTests(unittest.TestCase):
                 import errno
                 import signal
                 replace, sync, write = os.replace, os.fsync, DeviceLease.write_state
+                unlink = os.unlink
+                def publication(path, **kw):
+                    if str(path).endswith('.pending') and mode=='seal_before':
+                        signal.raise_signal(signal.SIGINT)
+                    unlink(path,**kw)
+                    if str(path).endswith('.pending') and mode=='seal_after':
+                        signal.raise_signal(signal.SIGINT)
                 renamed = []
                 def interrupt(src, dst, **kw):
                     replace(src, dst, **kw)
                     if str(dst).endswith('.commit'):
                         renamed.append(True)
-                        if mode != 'seal_sync':
+                        if mode not in ('seal_sync','seal_before','seal_after'):
                             signal.raise_signal(signal.SIGINT)
                 def fault(fd):
                     if renamed and mode == 'seal_sync' and os.path.samestat(
@@ -137,6 +146,7 @@ class FinalizationTests(unittest.TestCase):
                         raise OSError(errno.EROFS,'restore read only')
                     return write(obj,status,**kw)
                 s.enter_context(patch('os.replace',interrupt))
+                s.enter_context(patch('os.unlink',publication))
                 s.enter_context(patch('os.fsync',fault))
                 s.enter_context(patch.object(DeviceLease,'write_state',restore))
             if mode in ('sync_restore','health_sync'):
@@ -219,6 +229,30 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(requests,[])
             clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
+            if mode in ('seal_before','seal_after'):
+                import subprocess, sys
+                self.assertEqual(requests,['POST','DELETE'])
+                self.assertEqual(report['errors'],['KeyboardInterrupt'])
+                # Independent interpreter; no injected filesystem errors.
+                child=subprocess.run([sys.executable,'-c',"""
+from workbench.device_lease import DeviceLease, LeaseBlocked
+import sys
+lease=DeviceLease(sys.argv[1],sys.argv[2])
+try: print(lease.inspect_prior_state())
+except LeaseBlocked as e: print(e)
+try:
+    with lease: print('acquired')
+except LeaseBlocked as e: print(e)
+""",e.profile['serial'],str(lease.directory)],capture_output=True,text=True,check=True,timeout=5)
+                committed=mode=='seal_after'
+                self.assertEqual(child.stdout.splitlines(),['prior_clean_record','acquired'] if committed
+                                 else ['device_quarantined']*2)
+                self.assertEqual(report['cleanup_status']['clean'],committed)
+                self.assertEqual(report['cleanup_status']['quarantined'],not committed)
+                if not committed:
+                    self.assertEqual([x['phase'] for x in report['cleanup_errors']],
+                                     ['lifecycle_finalize','lease_restore'])
+                return
             if mode not in ('sync_restore','seal_readonly','seal_sync'):
                 self.assertEqual(persisted['status'],'clean' if clean else 'active')
             if clean:
@@ -312,6 +346,10 @@ class FinalizationTests(unittest.TestCase):
                     self.assertTrue((lease.directory/(lease.key+'.state')).is_file())
                     with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.inspect_prior_state()
                     with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.__enter__()
+
+    def test_interrupt_on_both_sides_of_publication(self):
+        for mode in ('seal_before','seal_after'):
+            with self.subTest(mode=mode):self.exercise(mode)
 
     def test_unsealed_legacy_clean_is_not_a_release(self):
         import tempfile

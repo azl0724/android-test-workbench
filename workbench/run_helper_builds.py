@@ -1,5 +1,6 @@
 """Local read-only build witness. Never authorizes a session or helper stop."""
 import hashlib
+from contextlib import ExitStack
 import os
 import re
 import select
@@ -98,7 +99,7 @@ class Measurement:
         self.validate(self.deadline)
 
 
-def observe_builds(serial, lease, selection, transport, check, end):
+def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=None):
     """Internal additional veto under the already admitted, retained selection."""
     key = lease.verification_key
     if (type(serial) is not str or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
@@ -107,29 +108,36 @@ def observe_builds(serial, lease, selection, transport, check, end):
         raise ValueError('helper_build_binding')
     deadline = min(end, time.monotonic() + 15)
     _remaining(deadline)
-    generation = _service_owner_generation()
+    generation = _service_owner_generation() if endpoint is None else endpoint.generation
     if type(generation) is not ServiceGeneration:
         raise ValueError('guest_generation_required')
     binding = hashlib.sha256(f'{lease.key}:{key}:{transport}'.encode()).hexdigest()
     with lease.verification_claim('run-builds:' + key, binding, deadline, time.monotonic):
         check(deadline)
-        with official_qt_adb() as (exe, stable):
-            image = os.fstat(exe.fileno())
-            owner = _peer(selection, image, deadline)
+        with ExitStack() as stack:
+            if endpoint is None:
+                exe, stable = stack.enter_context(official_qt_adb())
+                image = os.fstat(exe.fileno())
+                owner = _peer(selection, image, deadline)
+            else:
+                sock, stable = stack.enter_context(endpoint.measurement(selection, deadline))
 
             def live():
                 stable()
                 check(deadline)
-                if _peer(selection, image, deadline) != owner:
+                if endpoint is None and _peer(selection, image, deadline) != owner:
                     raise ValueError('helper_build_owner_changed')
                 if not lease.acquired or lease.finished or lease.verification_key != key:
                     raise ValueError('guest_lease_changed')
                 _remaining(deadline)
 
-            with _open_peer(lease, key, deadline, live) as sock:
+            if endpoint is None:
+                sock = stack.enter_context(_open_peer(lease, key, deadline, live))
+
+            def read_measurement():
                 def before_send():
                     live()
-                    if _peer(sock, image, deadline) != owner:
+                    if endpoint is None and _peer(sock, image, deadline) != owner:
                         raise ValueError('helper_build_owner_changed')
                     if select.select([sock], [], [sock], 0) != ([], [], []):
                         raise ValueError('helper_build_unsolicited_reply')
@@ -147,8 +155,10 @@ def observe_builds(serial, lease, selection, transport, check, end):
                 if struct.unpack('=Q', _recv(sock, 8, deadline))[0] != transport:
                     raise ValueError('helper_build_transport_changed')
                 _service(sock, _SERVICE, deadline, guard)
-                result = _read(sock, deadline)
-            live()
+                return _read(sock, deadline)
+            result = read_measurement()
+            if endpoint is None:
+                live()
     # Context exits themselves may invalidate the service or consume the
     # remaining time. No admission decision inside those contexts survives.
     measurement = Measurement(result, generation, deadline)

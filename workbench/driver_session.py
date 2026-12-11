@@ -131,7 +131,8 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
         runtime = ManagedAppium(**paths, directory=root / "runtime-private")
         if profile['package']=='com.pengyou.cloneapp':
             from .run_resource import bound_run
-            check_resource,run_terminal=bindings.enter_context(bound_run(profile['serial'],lease,prepared,limits['max_seconds']))
+            check_resource,run_terminal=bindings.enter_context(bound_run(
+                profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',capabilities))
         binding_uncertain=False
         try:
             with runtime:
@@ -242,6 +243,13 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
                 state["clean"] = clean
             except BaseException as exc:
                 cleanup_failure('lifecycle_finalize', exc)
+                # An interrupted unlink can have committed. Use the same
+                # decision and sync as a fresh opener, before any rollback.
+                if clean:
+                    try:
+                        state['clean']=lease.committed_here()
+                    except BaseException as read_error:
+                        cleanup_failure('lease_reconcile',read_error)
             if prepared and not state['clean']:
                 try:lease.write_state('active',phase='lifecycle_finalize_failed')
                 except BaseException as rollback:cleanup_failure('lease_restore',rollback)

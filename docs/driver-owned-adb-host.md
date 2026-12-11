@@ -18,8 +18,17 @@ The owner passes the **listening** socket on a fresh IPv4 loopback port to
 the pinned executable via -L acceptfd:<fd> server nodaemon. It retains the
 listener for the lifetime of the child. A child-only sandbox prohibits
 outbound connections, new binds and file writes. No key provisioning.
-Only host:version is implemented. Its 0029 is the protocol revision, not
-a build identity or evidence of a transport.
+The real host test uses host:version. Its 0029 is the protocol revision,
+not a build identity or evidence of a transport. The internal bound_run
+path now opens the owner only after the independent coordinator, locked
+resource and attended selection gates. It selects by the locked serial
+on that listener, obtains a fresh transport ID and requires a second echo
+from the same child before the fixed three-build read. The socket tests
+exercise this path with an isolated Python peer, not with a device.
+No fallback to the shared server is allowed on the owned path. The
+current child denies outbound connections: it cannot contact a phone.
+The current pinned capabilities lack an endpoint; even a successful
+measurement alone cannot proceed to Appium.
 
 ## Fixed build evidence
 
@@ -56,3 +65,6 @@ the extra link persists through rename and directory sync. A visible token
 with a pending link is provisional even if a lifecycle record mentions it.
 The next opener re-syncs before relying on publication. Legacy unbound
 clean records stay intact for independent recovery.
+If publication is interrupted, the CLI rechecks the original decision
+under the same flock using that same recovery rule. A confirmed seal
+survives a command interruption; the command still exits with an error.
