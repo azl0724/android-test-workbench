@@ -138,6 +138,11 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
             @synchronized(state) {
                 if(state->value.ok!=1 || state->value.domain!=0)return fail("attended_not_authorized");
             }
+            if(scope==WBComponent) {
+                PyObject *mark=PyObject_CallMethod(op,"_final_guard",NULL);
+                if(!mark)return NULL;
+                Py_DECREF(mark);
+            }
             if(!consoleUser())return fail("attended_console_changed");
             if(!current(op))return NULL;
             return PyObject_CallMethod(op,"_consume",NULL);

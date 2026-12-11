@@ -2,6 +2,8 @@
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
+import {join} from 'node:path';
+import {registerHooks} from 'node:module';
 const lines = createInterface({input:process.stdin, terminal:false})[Symbol.asyncIterator]();
 const read = async () => JSON.parse((await lines.next()).value);
 const send = value => process.stdout.write(JSON.stringify(value)+'\n');
@@ -24,6 +26,25 @@ adb.adbExec = async (cmd,opts) => {
   send([...args,...cmd]);
   return await read();
 };
-const output = await adb.shell([script]);
+let reader=adb;
+if (process.argv[3]) {
+  // Detached, independently pinned host review core. No server start, raw
+  // network, SDK binary or owner handle. Resolve peers from the pinned tree.
+  const parentURL=pathToFileURL(join(process.argv[4],'package.json')).href;
+  const roots=[process.argv[3],join(process.argv[4],'node_modules')].map(p=>pathToFileURL(p).href+'/');
+  registerHooks({resolve(name,ctx,next){
+    const result=next(name,name==='appium'||name.startsWith('appium/')?{...ctx,parentURL}:ctx);
+    if (!result.url.startsWith('node:') && !roots.some(prefix=>result.url.startsWith(prefix)))
+      throw Error('reader import outside pinned roots');
+    return result;
+  }});
+  const {UiAutomator2Server}=await import(pathToFileURL(join(process.argv[3],
+    'build/lib/uiautomator2-server/core.js')));
+  const server=new UiAutomator2Server({debug(){}},
+    {adb,host:'127.0.0.1',systemPort:0,disableWindowAnimation:false});
+  if (server.adb!==adb || server.instrumentationProcess!==null) throw Error('reader core changed');
+  reader=server.adb;
+}
+const output = await reader.shell([script]);
 send(createHash('sha256').update(output).digest('hex'));
 process.stdin.destroy();

@@ -53,8 +53,10 @@ Failure timing is diagnostic only. Selection send/reply refers to the host,
 not the package query. native_call marks invocation of perform_component.
 In this fixed extension the third pending check is in the semaphore loop
 after evaluatePolicy; native_poll_guard and native_poll_return delimit its
-latest recheck. Only entry to _consume or attended_not_authorized identifies
-the observed callback branch. Missing markers do not prove callback absence.
+latest Python recheck. A signalled wait still goes through the loop guard.
+After the loop and affirmative reply check, native_final_guard marks entry
+to the last console and current checks, before _consume. It is neither a
+send nor evidence of visible UI. Older traces lack this marker.
 The API does not attest visible UI. No new authorization, retry or timeout
 extension follows from these fields.
 

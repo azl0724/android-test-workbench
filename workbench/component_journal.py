@@ -21,7 +21,7 @@ _STAGES=frozenset(('intent','lock_check','native_import','verifying_image','chec
     'watching_owner','opening_loopback','before_send','sending','awaiting_reply','verifying_reply',
     'selection_reply','selection_verified','console','initial_guard','native_call','native_wait_loop',
     'approval_callback_path','negative_callback_path','pre_send_guard','guest_send','guest_reply',
-    'post_send_guard','publication_guard','native_poll_guard','native_poll_return'))
+    'post_send_guard','publication_guard','native_poll_guard','native_poll_return','native_final_guard'))
 
 
 _NATIVE=set(('can_enter can_return can_domain can_code evaluate_call evaluate_return '

@@ -16,10 +16,13 @@ def read(runtime, address, transport, script, deadline, execute):
     options=owned_adb_options(address)
     if type(transport) is not int or not 0 < transport < 2**64:
         raise ValueError('driver_reader_binding')
-    verify_code_before(runtime.runtime, runtime.candidate, runtime.node, deadline)
+    core = getattr(runtime, 'reader_core', None)
+    verify_code_before(runtime.runtime, runtime.candidate, runtime.node, deadline, reader_core=core)
     module = runtime.runtime / 'node_modules/appium-uiautomator2-driver/node_modules/appium-adb/build/lib/adb.js'
     worker = Path(__file__).resolve().with_suffix('.mjs')
     command = ['/usr/bin/sandbox-exec', '-p', _POLICY, str(runtime.node), str(worker), str(module)]
+    if core is not None:
+        command.extend([str(core),str(runtime.runtime)])
     control, client = socket.socketpair()
     with control, client:
         def send(value):

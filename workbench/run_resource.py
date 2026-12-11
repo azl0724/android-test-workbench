@@ -68,11 +68,13 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             current=native.console_session()
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
         live()
+        reader=stack.enter_context(runtime.measurement_runtime(end))
+        live()
         with host_owner(lease,platform_tools,end) as endpoint:
             options=owned_adb_options(endpoint.address)
             if options.keys() & capabilities.keys():
                 raise ValueError('driver_endpoint_override')
-            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=runtime,
+            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=reader,
                                  authorization=authorization) as binding:
                 binding[0]()
                 from .driver_runtime import require_owned_downstream

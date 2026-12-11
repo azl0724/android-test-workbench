@@ -95,6 +95,20 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
             finally:client.close()
         def console():return 7
         def perform(op):
+            if fault.startswith('signalled_'):
+                from workbench.component_journal import _NATIVE
+                op.pending()
+                op.pending()
+                op.native_snapshot=dict.fromkeys(_NATIVE,0)
+                op.native_snapshot.update(signalled=1,reply_seen=1,ok=1,wait_count=1,guard_count=1)
+                def expire():
+                    with patch('workbench.guest_baseline.time.monotonic',return_value=op.deadline+1):
+                        op.pending()
+                if fault=='signalled_poll':expire()
+                op.pending()
+                op._final_guard()
+                if fault=='signalled_final':expire()
+                op.pending()
             if fault=='peer_timeout':
                 def timeout():raise subprocess.TimeoutExpired(['/usr/sbin/lsof','fixture'],1)
                 op.guard=lambda:ts.measured(op.stage,'peer',timeout)
@@ -252,6 +266,18 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                     trace['elapsed_us']+=1
                     forged=json.dumps(data,sort_keys=True,separators=(',',':')).encode()+b'\n'
                     self.assertNotIn('fields',interpret(raw,forged))
+
+    def test_signalled_poll_and_affirmative_final_guard_are_distinct(self):
+        for point,last,count in [('poll','native_poll_guard',0),('final','native_final_guard',0),
+                                 ('healthy','publication_guard',1)]:
+            with self.subTest(point=point):
+                result,sent=self.run_case(fault='signalled_'+point,lease=True)
+                trace=json.loads(self.journal_receipt[1])['timing']
+                self.assertEqual(trace['terminal_stage'],last)
+                self.assertEqual(trace['native_us']['signalled'],1)
+                self.assertEqual(trace['ui_display'],'unobserved')
+                self.assertEqual('native_final_guard' in trace['stages_us'],point!='poll')
+                self.assertEqual((len(sent),result['send_phase']),(count,'confirmed' if count else 'not_sent'))
 
     def test_original_timeout_source_is_private_and_bounded(self):
         for fault,source in [('codesign_timeout','codesign'),('peer_timeout','peer')]:

@@ -135,6 +135,13 @@ class _Attempt:
                 self.cancel()
                 raise
 
+    def _final_guard(self):
+        # Only native code knows that the signalled iteration passed both
+        # checks. This marker is diagnostic, not a grant or a send.
+        with self.lock:
+            self.native_checks=None
+            self.stage('native_final_guard')
+
     def _consume(self):
         # LA approval is only an input. Local cancellation accepted first
         # wins; one nonblocking send is the only commit syscall.

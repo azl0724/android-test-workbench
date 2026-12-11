@@ -1,5 +1,6 @@
 """Synthetic station and loopback WebDriver peer. Never installed by Workbench."""
 import hashlib
+from contextlib import nullcontext
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -109,6 +110,7 @@ def serve_fixture(station,stack):
     class Fixture:
         process=None
         url=station.url
+        def measurement_runtime(self,end):return nullcontext(self)
         def verify_live(self):pass
         def __enter__(self):return self
         def __exit__(self,*args):pass

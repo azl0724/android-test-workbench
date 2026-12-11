@@ -46,6 +46,27 @@ of --one-device. In the pinned arm64 slice (otool -arch arm64 -tvV):
 
 ## Boundaries
 
+The installed server pin and the detached measurement pin are distinct.
+After reservation and attended selection, before starting the foreground
+owner, the run/retest binding builds a private reader copy from the
+verified runtime. It checks the original runtime, Node and server candidate,
+the three bundled APKs against the role-specific digests, and the extra
+reader tree (6e80b7e607fbf6530944c596ad5667a3c87433079b35089cd68559d508fcce8d).
+The child loads that UiAutomator2Server core with its one constrained ADB
+object. Only the fixed measurement goes through its shell; the parent still
+owns both sockets and checks the exact command and reply. No registration,
+instrumentation, or authority is obtained from constructing this object.
+ManagedAppium still rejects the detached copy as a server candidate.
+
+Host reproduction with the pinned dependencies above:
+
+    PYTHONPATH=tests python3.12 -m unittest test_owned_adb_boundaries.OwnershipBoundaryTests.test_detached_reader_core_in_both_entries
+
+That case has a synthetic station and transport. It measures the fixture,
+stops at the endpoint policy, and checks the changed-transport case separately.
+Without an enrolled station the normal CLI stops before reservation.
+Signer metadata describes the pinned artifacts only, not installed identity.
+
 The endpoint is not a per-client authentication mechanism. Do not enable
 outbound access on this host trial. A device-capable successor needs
 exclusive access to the listener, independently authorized original wireless

@@ -73,6 +73,17 @@ class RuntimeTests(unittest.TestCase):
                 with self.assertRaises(RuntimeMismatch):
                     verify_code("runtime", "candidate", "node")
 
+    def test_bundled_helper_role_drift(self):
+        from workbench.driver_runtime import _bundled_helpers
+        from workbench.run_helper_builds import _BUILDS
+        with patch.object(Path,'is_file',return_value=True),patch.object(Path,'is_symlink',return_value=False):
+            for index in range(3):
+                hashes=[b.sha256 for b in _BUILDS]
+                hashes[index]=hashes[(index+1)%3]
+                with patch('workbench.driver_runtime.digest',side_effect=hashes):
+                    with self.assertRaisesRegex(RuntimeMismatch,'runtime_helper_artifact_drift'):
+                        _bundled_helpers(self.tree)
+
     def test_kernel_listener_requires_only_owned_pid(self):
         for output, code, expected in [("p123\n", 0, True), ("p456\n", 0, False),
                                         ("p123\np456\n", 0, False), ("", 1, False)]:

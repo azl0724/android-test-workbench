@@ -4,6 +4,10 @@ No arbitrary server URL or inherited Node/Appium configuration is admitted.
 Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
 """
 import hashlib
+from contextlib import contextmanager
+from types import SimpleNamespace
+import sys
+import tempfile
 from http.client import HTTPConnection
 from functools import partial
 import json
@@ -175,6 +179,20 @@ def _tree_digest(root, external_links=None, *, sdk_inventory=False):
     return h.hexdigest()
 
 
+def _bundled_helpers(upstream):
+    # Exact APKs to which the reviewed signer/version metadata refers.
+    # This is never evidence of what's installed or running on a device.
+    from .run_helper_builds import _BUILDS
+    for build, name in zip(_BUILDS, (
+        'appium-uiautomator2-server/apks/appium-uiautomator2-server-v10.7.6.apk',
+        'appium-uiautomator2-server/apks/appium-uiautomator2-server-debug-androidTest.apk',
+        'io.appium.settings/apks/settings_apk-debug.apk',
+    ), strict=True):
+        apk=upstream/'node_modules'/name
+        if apk.is_symlink() or not apk.is_file() or digest(apk)!=build.sha256:
+            raise RuntimeMismatch('runtime_helper_artifact_drift')
+
+
 def code_identity(runtime, candidate, node):
     runtime, candidate, node = (Path(p).resolve(strict=True) for p in (runtime, candidate, node))
     modules = runtime / "node_modules"
@@ -187,6 +205,7 @@ def code_identity(runtime, candidate, node):
         if (package.get("name"), package.get("version")) != (name, version):
             raise RuntimeMismatch("runtime_package_identity")
         packages.append([name, version])
+    _bundled_helpers(upstream)
     return dict(schema="workbench-runtime-code/1", packages=packages,
                 lock_sha256=digest(runtime / "package-lock.json"), node_sha256=digest(node),
                 modules_sha256=tree_digest(modules),
@@ -201,7 +220,16 @@ def verify_code(runtime, candidate, node):
     return actual
 
 
-def verify_code_before(runtime,candidate,node,end):
+def _verify_reader_core(runtime, root):
+    # Additional detached host review input, never an alternative server pin.
+    upstream=Path(runtime)/'node_modules/appium-uiautomator2-driver'
+    if (root.is_symlink() or not (root/'node_modules').is_symlink() or
+            tree_digest(root, {'node_modules': upstream/'node_modules'}) !=
+            '6e80b7e607fbf6530944c596ad5667a3c87433079b35089cd68559d508fcce8d'):
+        raise RuntimeMismatch('runtime_reader_core_drift')
+
+
+def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
     """Bound waiting on even a blocked filesystem; no worker owns a lease or dispatch."""
     from .guest_baseline import _remaining
     _remaining(end)
@@ -212,6 +240,8 @@ def verify_code_before(runtime,candidate,node,end):
             _hash_work.deadline=end
             _remaining(end)
             verify_code(runtime,candidate,node)
+            if reader_core is not None:
+                _verify_reader_core(runtime,reader_core)
         except BaseException as exc:
             failures.append(exc)
         finally:
@@ -313,6 +343,28 @@ class ManagedAppium:
         self.process = None
         self.log = None
         self.url = None
+
+    @contextmanager
+    def measurement_runtime(self,end):
+        """Build privately from the verified installation; never register this copy."""
+        from .guest_baseline import _remaining
+        verify_code_before(self.runtime,self.candidate,self.node,end)
+        builder=Path(__file__).resolve().parents[1]/'scripts/prepare_policy_driver.py'
+        upstream=self.runtime/'node_modules/appium-uiautomator2-driver'
+        with tempfile.TemporaryDirectory() as tmp:
+            core=Path(tmp).resolve()/'reader'
+            try:
+                subprocess.run([sys.executable,'-I','-B',str(builder),'--route-a-candidate',
+                                '--source',str(upstream),'--output',str(core)],
+                               check=True,cwd='/',env={},stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                               timeout=_remaining(end))
+            except (OSError,subprocess.SubprocessError):
+                raise RuntimeMismatch('runtime_reader_build') from None
+            # The reader repeats both checks at its own dispatch boundary.
+            verify_code_before(self.runtime,self.candidate,self.node,end,reader_core=core)
+            yield SimpleNamespace(runtime=self.runtime,node=self.node,candidate=self.candidate,
+                                  reader_core=core)
 
     def __enter__(self):
         # Verify before creating output, executing code or opening a socket.

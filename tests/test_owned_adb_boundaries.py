@@ -215,9 +215,31 @@ class OwnershipBoundaryTests(unittest.TestCase):
         for mode in ('measured','changed'):
             with self.subTest(mode=mode):
                 self.exercise(mode,runtime)
-            for command in ('run','retest'):
-                with self.subTest(mode=mode,command=command):
-                    self.exercise(mode,runtime,command)
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_CANDIDATE'),
+                         'requires pinned host dependencies and Darwin sandbox')
+    def test_detached_reader_core_in_both_entries(self):
+        from test_driver_candidate import builder
+        from workbench.driver_runtime import ManagedAppium, RuntimeMismatch, verify_code, _verify_reader_core
+        root=Path(os.environ['WB_HOST_DRIVER_RUNTIME']).resolve()
+        with tempfile.TemporaryDirectory() as d:
+            core=Path(d)/'candidate'
+            builder.build(root/'node_modules/appium-uiautomator2-driver',core,route_a=True)
+            runtime=ManagedAppium(root,os.environ['WB_HOST_DRIVER_CANDIDATE'],
+                                   shutil.which('node'),Path(d)/'unused',d,d)
+            with self.assertRaisesRegex(RuntimeMismatch,'runtime_code_drift'):
+                verify_code(root,core,runtime.node)
+            with patch.object(runtime,'measurement_runtime',wraps=runtime.measurement_runtime) as prepare:
+                for mode in ('measured','changed'):
+                    for command in ('run','retest'):
+                        with self.subTest(mode=mode,command=command):
+                            self.exercise(mode,runtime,command)
+                self.assertEqual(prepare.call_count,4)
+            self.assertIsNone(runtime.process)
+            peer=core/'build/lib/uiautomator2-server/owned-peer.js'
+            peer.write_bytes(peer.read_bytes()+b' ')
+            with self.assertRaisesRegex(RuntimeMismatch,'runtime_reader_core_drift'):
+                _verify_reader_core(root,core)
 
     def test_interrupt_wait_reaps_foreground_and_listener(self):
         self.exercise('wait')
