@@ -260,7 +260,10 @@ class ScopedLegacyDevice:
         snapshot=self.observer.snapshot()
         root = ET.Element('hierarchy',source='flat-package-element-projection')
         for _, node in self.observer.nodes:
-            ET.SubElement(root,'node',{k:str(v).lower() if isinstance(v,bool) else str(v) for k,v in node.items()})
+            # A null accessibility attribute is absent, not a literal
+            # "None" selector, title or entry label.
+            ET.SubElement(root,'node',{k:str(v).lower() if isinstance(v,bool) else str(v)
+                                       for k,v in node.items() if v is not None})
         xml=ET.tostring(root,encoding='unicode')
         self._assertion_snapshot=(snapshot,dict(self.observer.last_links),list(self.observer.nodes))
         return xml

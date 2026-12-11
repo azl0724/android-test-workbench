@@ -132,7 +132,7 @@ def _navigation_structure(node, kids, parents):
                            for ident in identifiers)
 
 
-def _screen(xml, package):
+def _screen(xml, package, *, preferred_entry=None):
     root = ET.fromstring(xml)
     visible = []
     parents = {}
@@ -186,8 +186,13 @@ def _screen(xml, package):
                                               if (v := n.get(attr, "").strip())))
         rid = node.get("resource-id", "")
         label = (descendant_labels or [rid or node.get("class") or "无标识入口"])[0]
-        selector = next(({key: node.get(attr)} for key, attr in _FIELDS
-                         if counts[key][node.get(attr)] == 1), None)
+        selectors = [{key: node.get(attr)} for key, attr in _FIELDS
+                     if counts[key][node.get(attr)] == 1]
+        selector = selectors[0] if selectors else None
+        # Only rank unique aliases on this very node, before dispatch.
+        # Keep every label and id for the independent risk checks below.
+        if preferred_entry is not None and len(selectors) > 1:
+            selector = next((s for s in selectors if preferred_entry({"tap": s})), selector)
         if not selector:
             selector = next(({key: n.get(attr)} for n in kids[1:] for key, attr in _FIELDS[1:]
                              if counts[key][n.get(attr)] == 1), None)
@@ -315,7 +320,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     try:
         if observed:
             xml=device.observe_home()
-            first=_screen(xml,package)
+            first=_screen(xml,package,preferred_entry=device.observed_entry)
         else:
             navigation += 1
             first, xml = _observe(device, package, device.restart)

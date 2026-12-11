@@ -475,6 +475,15 @@ destination. A changed source disables Back. The two-second inventory
 limit also bounds the final guarded device send. Consume before sending;
 missing acknowledgement is not a retry opportunity.
 
+During observed-home discovery, a single visible node can have a unique
+resource ID and a separately approved content description or text. Rank
+only its own unique selectors against the signed scope before dispatch.
+An identical value on another visible node, even disabled or non-clickable,
+disqualifies that selector. Keep the full risk check over the original ID
+and labels. Null UI attributes are absent in the projection, not literal
+strings. This adds no locator retries, actions or new profile grants; both
+the fresh source check and the downstream scope check still apply.
+
 The pinned Android driver normally implements Back via adb.keyevent(4).
 The detached adapter instead uses the UIA2 server's session-specific
 POST /back and /element/:id/click routes. Both require an HTTP 200 null

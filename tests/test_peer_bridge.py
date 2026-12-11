@@ -175,6 +175,16 @@ class Endpoint:
                                     value.append({**row,ELEMENT:'link','attribute/content-desc':
                                                   'Help' if self.mode in ('nav-discover','nav-missing-return') else 'Open',
                                                   'attribute/enabled':True,'attribute/clickable':True})
+                                    if self.mode.startswith('nav-alias-'):
+                                        value[-1].update({'attribute/content-desc':'Help',
+                                            'attribute/text':None,'attribute/resource-id':TARGET+':id/detail'})
+                                        if self.mode=='nav-alias-duplicate':
+                                            value.append({**value[-1],ELEMENT:'second',
+                                                          'attribute/resource-id':TARGET+':id/more'})
+                                        if self.mode=='nav-alias-risk':
+                                            value[-1]['attribute/resource-id']=TARGET+':id/delete'
+                                        if self.mode=='nav-alias-drift' and self.observed.count('inventory')>1:
+                                            value[-1]['attribute/resource-id']=TARGET+':id/changed'
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)
                         peer.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n'.encode()+answer)

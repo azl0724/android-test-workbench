@@ -30,6 +30,33 @@ def setup_case(stack):
 
 
 class ObservedHomeTests(unittest.TestCase):
+    def test_unique_home_aliases_do_not_grant_another_node(self):
+        from workbench.driver_entry import ScopedLegacyDevice
+        from workbench.explore import _screen
+        from types import SimpleNamespace
+        with ExitStack() as stack:
+            f=setup_case(stack)
+            device=ScopedLegacyDevice(TARGET,f.p,f.t,f.root/'private')
+            node={'package':TARGET,'resource-id':'title','content-desc':'Help',
+                  'text':None,'clickable':True,'enabled':True}
+            nodes=[('one',node)]
+            device.observer=SimpleNamespace(nodes=nodes,snapshot=lambda:{},last_links={})
+            source=device.source()
+            self.assertNotIn('None',source)
+            self.assertEqual(_screen(source,TARGET).entries[0].step,{'tap':{'id':'title'}})
+            def candidates():
+                screen=_screen(device.source(),TARGET,preferred_entry=device.observed_entry)
+                return [e.step for e in screen.entries if not e.reason and device.observed_entry(e.step)]
+            self.assertEqual(candidates(),[{'tap':{'desc':'Help'}}])
+            nodes.append(('two',dict(node,clickable=False,**{'resource-id':'another'})))
+            self.assertEqual(candidates(),[])
+            nodes.pop()
+            node['text']='Delete'
+            self.assertEqual(candidates(),[])
+            node['text']=None
+            node['content-desc']='Other'
+            self.assertEqual(candidates(),[])
+
     def test_missing_authority_never_falls_back(self):
         with ExitStack() as stack:
             f=setup_case(stack)
@@ -89,6 +116,13 @@ class ObservedHomeTests(unittest.TestCase):
                              ('run','nav-missing-return'),('run','busy-before'),('retest','busy-after')):
             with self.subTest(command=command,mode=mode),ExitStack() as stack:
                 self.exercise(stack,command,mode)
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_scoped_discovery(self):
+        for mode in ('nav-alias-unique','nav-alias-duplicate','nav-alias-risk','nav-alias-drift'):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                self.exercise(stack,'run',mode)
 
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
@@ -167,7 +201,7 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertEqual(station.events.count('launch'),1,data['errors'])
         self.assertEqual(guest.requests,[] if mode=='wrong-start' else [POST,DELETE],data['errors'])
         self.assertLessEqual(2+len(guest.services),SealedListener.CAPACITY) # version + selection
-        if mode=='nav-discover':
+        if mode in ('nav-discover','nav-alias-unique'):
             self.assertEqual(2+len(guest.services)-len(guest.pair_checks),32)
         final=json.loads((private/'lifecycle-final.json').read_bytes())
         self.assertTrue(final['server_stopped'])
@@ -201,6 +235,15 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertFalse(list(folder.rglob('*.png')))
         events=trace['events']
         actions=[e for e in events if e['kind']=='acknowledged']
+        if mode in ('nav-alias-duplicate','nav-alias-risk','nav-alias-drift'):
+            self.assertEqual((code,guest.moves,actions),(2,[],[]))
+            rows=data['exploration']['coverage']
+            self.assertEqual(len(rows),2 if mode=='nav-alias-duplicate' else 1)
+            self.assertTrue(all(row['status']=='blocked' for row in rows))
+            expected={'nav-alias-duplicate':'入口不在本轮导航范围','nav-alias-risk':'可能改变业务数据',
+                      'nav-alias-drift':'driver_observed_source_changed'}
+            for row in rows:self.assertIn(expected[mode],row['reason'])
+            return
         if mode.startswith('nav-'):
             self.assertEqual(guest.moves,['tap','back'])
             self.assertEqual([e['operation'] for e in actions],guest.moves)
@@ -234,7 +277,9 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertTrue(final['clean_decision'] and final['cleanup_acknowledged'])
         self.assertEqual(station.events[-4:],['exit','terminal','unbind','release'])
         self.assertEqual(data['environment']['start_mode'],'observed_home')
-        if mode=='nav-discover':
+        if mode in ('nav-discover','nav-alias-unique'):
+            self.assertEqual(data['exploration']['coverage'][0]['path'],[{'tap':{'desc':'Help'}}])
+            self.assertEqual(data['exploration']['coverage'][0]['label'],'Help')
             self.assertIn('无断言结果记录',html)
             self.assertEqual(guest.moves,['tap','back'])
             self.assertEqual(len(data['exploration']['pages']),2)
