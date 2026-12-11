@@ -1,6 +1,8 @@
 """Exercise the selected-scope path with local streams, no Android daemon."""
 from contextlib import contextmanager, ExitStack
 import hashlib
+import json
+import select
 import os
 from pathlib import Path
 import shutil
@@ -195,6 +197,9 @@ class BridgeTests(unittest.TestCase):
             errors=[]
             if mode!='unarmed':
                 pipes=stack.enter_context(terminal.bridge.pipes())
+                if mode!='missing-dispatch':
+                    dispatch=stack.enter_context(terminal.bridge.dispatch_pipes())
+                    for pipe in dispatch:pipe.settimeout(3)
                 for pipe in pipes:pipe.settimeout(3)
             if root:
                 fds=tuple(s.fileno() for s in pipes)
@@ -209,6 +214,9 @@ class BridgeTests(unittest.TestCase):
                 if mode=='early-'+method:return
                 try:
                     deleting=method=='DELETE'
+                    grant=json.loads(dispatch[int(deleting)].recv(1024))
+                    self.assertEqual(grant[:3],[method,'/session/fixture' if deleting else '/session',
+                                                 station.deletion if deleting else station.creation])
                     if root:
                         child.stdin.write(method.encode()+b'\n')
                         child.stdin.flush()
@@ -229,12 +237,12 @@ class BridgeTests(unittest.TestCase):
             caps={'appium:remoteAdbHost':host,'appium:adbPort':port}
             def create():
                 return http.request('POST','/session',{'capabilities':{'alwaysMatch':caps}})
-            if mode in ('early-POST','unarmed'):
+            if mode in ('early-POST','unarmed','missing-dispatch'):
                 with self.assertRaises(Halt):create()
                 self.assertEqual(endpoint.requests,[])
                 self.assertIsNone(http.creation_nonce)
                 self.assertTrue(http.quarantined)
-                self.assertEqual(http.may_have_sent,mode!='unarmed')
+                self.assertEqual(http.may_have_sent,mode=='early-POST')
                 return
             self.assertEqual(create()['value']['sessionId'],'fixture')
             session='/session/fixture'
@@ -256,8 +264,98 @@ class BridgeTests(unittest.TestCase):
             if root:self.assertEqual(child.wait(timeout=3),0)
 
     def test_outer_wait_pumps_only_matching_inner_exchange(self):
-        for mode in ('healthy','early-POST','early-DELETE','unarmed'):
+        for mode in ('healthy','early-POST','early-DELETE','unarmed','missing-dispatch'):
             with self.subTest(mode=mode):self.pump(mode)
+
+    def appium(self, root, mode):
+        from workbench.ui_profile import policy_capabilities
+        endpoint,station=Endpoint('healthy'),Ticket('healthy')
+        caps=policy_capabilities('synthetic','com.pengyou.cloneapp','.Home',8201)
+        with self.scope(endpoint,station) as (terminal,end),terminal.bridge.pipes() as pipes,ExitStack() as stack:
+            pipes+=stack.enter_context(terminal.bridge.dispatch_pipes())
+            fds=tuple(s.fileno() for s in pipes)
+            child=subprocess.Popen([shutil.which('node'),'tests/owned_appium_case.mjs',str(root),*map(str,fds)],
+                cwd=ROOT,pass_fds=fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                bufsize=0,env={'WB_HOST_DRIVER_RUNTIME':os.environ['WB_HOST_DRIVER_RUNTIME']})
+            def reap():
+                if child.poll() is None:child.kill()
+                child.communicate()
+            stack.callback(reap)
+            for s in pipes:s.close()
+            def read():
+                self.assertTrue(select.select([child.stdout],[],[],3)[0])
+                line=child.stdout.readline()
+                self.assertTrue(line,'Appium child exited')
+                return json.loads(line)
+            child.stdin.write(json.dumps(dict(caps=caps,mode=mode)).encode()+b'\n')
+            port=read()
+            self.assertIs(type(port),int)
+            station.url=f'http://127.0.0.1:{port}'
+            http=DeadlineHTTP(station.url,Mock(),5,8)
+            stack.callback(http.close)
+            http.resource_guard=terminal.check
+            http.peer_bridge=terminal.bridge
+            deliver=terminal.bridge.dispatched
+            def dispatch(conn,method,path,nonce,limit):
+                if mode=='unbound-'+method:
+                    other=Mock(wraps=conn)
+                    other.getsockname.return_value=('127.0.0.1',conn.getsockname()[1]^1)
+                    conn=other
+                if mode=='nonce-'+method:
+                    nonce=('1' if nonce[0]=='0' else '0')+nonce[1:]
+                deliver(conn,method,path,nonce,limit)
+            terminal.bridge.dispatched=dispatch
+            if mode=='wrong-target':caps['appium:appPackage']='other.fixture'
+            def create():
+                return http.request('POST','/session',dict(capabilities=dict(alwaysMatch=caps,firstMatch=[{}])))
+            if mode in ('wrong-target','unbound-POST','nonce-POST'):
+                with self.assertRaises(Halt):create()
+                self.assertTrue(http.quarantined)
+                self.assertEqual(endpoint.requests,[])
+                self.assertIsNone(http.creation_nonce)
+                self.assertRegex(read(),r'^[a-f0-9]{32}$')
+                self.assertEqual(terminal.bridge.attempted,[])
+                return
+            session='/session/'+create()['value']['sessionId']
+            station.creation=read()
+            self.assertEqual([read(),read()],['launch','opening'])
+            station.observed_session='/session/'+read()['id']
+            self.assertNotEqual(session,'/session/uia2-7')
+            terminal.started(station,session,http.creation_nonce,end)
+            def close():
+                return http.request('DELETE',session,cleanup=True,category='cleanup')
+            if mode in ('unbound-DELETE','nonce-DELETE','lost-exit'):
+                with self.assertRaises(Halt):close()
+                self.assertTrue(http.quarantined)
+                self.assertIsNone(http.cleanup_exchange)
+                self.assertRegex(read(),r'^[a-f0-9]{32}$')
+                if mode=='lost-exit':
+                    self.assertEqual([read(),read()],['closing','exited'])
+                self.assertEqual(endpoint.requests,[POST,DELETE] if mode=='lost-exit' else [POST])
+                self.assertNotIn('terminal',station.events)
+                return
+            self.assertEqual(close(),{'value':None})
+            station.deletion=read()
+            self.assertEqual([read(),read()],['closing','exited'])
+            self.assertEqual(endpoint.requests,[POST,DELETE])
+            self.assertEqual(terminal(station,session,http.cleanup_exchange,end)['generation'],'G')
+            child.stdin.write(b'finish\n')
+            self.assertEqual(child.wait(timeout=3),0)
+
+    @unittest.skipUnless(os.getenv('WB_HOST_DRIVER_RUNTIME') and os.getenv('WB_HOST_DRIVER_CANDIDATE')
+                         and shutil.which('node'),'pinned host only')
+    def test_pinned_appium_lifecycle_router(self):
+        from workbench.driver_runtime import verify_code, _verify_reader_core
+        runtime=Path(os.environ['WB_HOST_DRIVER_RUNTIME']).resolve()
+        verify_code(runtime,os.environ['WB_HOST_DRIVER_CANDIDATE'],shutil.which('node'))
+        with tempfile.TemporaryDirectory() as d:
+            dest=Path(d)/'driver'
+            builder.build(runtime/'node_modules/appium-uiautomator2-driver',dest,route_a=True)
+            _verify_reader_core(runtime,dest)
+            for mode in ('healthy','wrong-target','unbound-POST','unbound-DELETE',
+                         'nonce-POST','nonce-DELETE','lost-exit'):
+                with self.subTest(mode=mode):
+                    self.appium(dest/'build/lib/uiautomator2-server',mode)
 
     def test_transport_and_instance(self):
         for mode in ('healthy','changed','changed-body','foreign','short','disconnect','revoked','expired',

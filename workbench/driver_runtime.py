@@ -224,7 +224,7 @@ def _verify_reader_core(runtime, root):
     upstream=Path(runtime)/'node_modules/appium-uiautomator2-driver'
     if (root.is_symlink() or not (root/'node_modules').is_symlink() or
             tree_digest(root, {'node_modules': upstream/'node_modules'}) !=
-            'a2dfdc88443d08b2613b53003f3702bc1f7957e389389dc64994460ec26ab031'):
+            'f0d7e169fcb91f980f6b7ade67a95d834b2bb28e72a8c0466b11189d1d6d4421'):
         raise RuntimeMismatch('runtime_reader_core_drift')
 
 

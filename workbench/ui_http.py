@@ -223,6 +223,8 @@ class DeadlineHTTP:
                             count = connection.send(wire)
                             sent = count > 0
                             self.decisions[key] = "pending"
+                            if bridge is not None and count == len(wire):
+                                bridge.dispatched(connection, method, path, nonce, min(binding_end,end))
                     if status != "not_sent_deadline":
                         if count != len(wire):
                             raise Halt("partial_http_send")

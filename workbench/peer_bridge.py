@@ -92,6 +92,7 @@ class PeerBridge:
         self.instance = None
         self.generation = None
         self.attempted = []
+        self.dispatch = None
 
     @contextmanager
     def pipes(self):
@@ -110,11 +111,38 @@ class PeerBridge:
                 if self.phase != 'deleted':
                     self.phase = 'uncertain'
 
+    @contextmanager
+    def dispatch_pipes(self):
+        """Child ends for the outer router only. Never expose them in a profile."""
+        _require(self.phase == 'ready' and self.dispatch is None and threading.get_ident() == self.thread)
+        with ExitStack() as stack:
+            pairs = []
+            for _ in range(2):
+                parent, child = socket.socketpair()
+                pairs.append((stack.enter_context(parent), stack.enter_context(child)))
+                parent.setblocking(False)
+            self.dispatch = [p[0] for p in pairs]
+            yield tuple(p[1] for p in pairs)
+
     def before_outer(self, deleting):
         _require(threading.get_ident() == self.thread and
-                 self.phase == ('opened' if deleting else 'ready'))
-        local = self.local[int(deleting)]
-        _require(select.select([local], [], [local], 0) == ([], [], []))
+                 self.phase == ('opened' if deleting else 'ready') and self.dispatch is not None)
+        watch = [self.local[int(deleting)], self.dispatch[int(deleting)]]
+        _require(select.select(watch, [], watch, 0) == ([], [], []))
+
+    def dispatched(self, conn, method, route, nonce, end):
+        # Called under the same send commit, only after a complete outer send.
+        # A copied HTTP request on another connection cannot spend this record.
+        deleting = method == 'DELETE'
+        self.before_outer(deleting)
+        source, dest = conn.getsockname(), conn.getpeername()
+        _require(source[0] == dest[0] == '127.0.0.1')
+        token = json.dumps([method, route, nonce, source[1], dest[1]], separators=(',', ':')).encode()
+        pipe = self.dispatch[int(deleting)]
+        _require(len(token) <= 1024)
+        _remaining(min(end, self.end))
+        _require(pipe.send(token) == len(token))
+        pipe.shutdown(socket.SHUT_WR)
 
     def exchange(self, deadline, *, outer=None):
         _require(threading.get_ident() == self.thread and self.phase in ('ready', 'opened'))

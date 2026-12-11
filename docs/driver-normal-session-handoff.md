@@ -306,8 +306,31 @@ before reading Appium's reply. An early outer response or disconnect is
 not authority to forward a nested command. Ordinary observations do not
 consume either lifecycle stream.
 
-The host test uses a real Node process and pinned detached driver with
-synthetic outer WebDriver, ADB and station peers. Deployment still needs
-the live issuer, instance and connection provenance, a reviewed driver
-host to hand the child its streams and equivalent confinement for all
-other operations. The normal server admission check remains closed.
+The detached build also includes owned-routes.js. Its Appium BaseDriver
+adapter accepts only the expected creation envelope and deletion of that
+exact outer W3C session. The inner UiAutomator2 session has a separate ID.
+The adapter has no ordinary proxy, SDK discovery, install or stop commands.
+It neither starts a listener nor grants authority.
+
+Before child launch the host must retain PeerBridge.pipes() for the inner
+HTTP requests and PeerBridge.dispatch_pipes() for two independent outer
+dispatch records. Only the intended child gets the four corresponding ends.
+Under the send commit, after the complete outer request is sent, DeadlineHTTP
+writes method, route, nonce and both loopback ports to the corresponding
+one-shot pipe. The router requires the complete matching record and EOF.
+This joins the request to the lease holder's send; it is not proof of the
+listener executable, an Android transport or a helper's ownership.
+
+With the pinned Mac dependencies, run
+`PYTHONPATH=tests python3.12 -m unittest test_peer_bridge`. The router test
+uses the pinned Appium Express server and BaseDriver with an ephemeral
+loopback port and the detached UiAutomator2 core. It tests a healthy
+lifecycle, a changed target, wrong client port and wrong nonce on either
+operation, and missing instance exit. The other pump test uses a synthetic
+outer HTTP peer for early-response cases. Both use synthetic ADB, station
+and instrumentation evidence, never a handset. An inner HTTP 200 does
+not establish outer deletion or device exit.
+
+Deployment still needs the live issuer, instance and connection provenance,
+a reviewed host to pass only these child endpoints and equivalent confinement
+for actual application commands. The normal server admission check remains closed.

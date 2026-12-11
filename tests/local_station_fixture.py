@@ -49,8 +49,9 @@ class Station:
 
     def observe(self,op,end):
         self.events.append(op)
-        receipt=owned_end(None,None,'/session/fixture')
-        receipt.update(binding=[self.key,self.url,'/session/fixture'],creation_nonce=self.creation)
+        session=getattr(self,'observed_session','/session/fixture')
+        receipt=owned_end(None,None,session)
+        receipt.update(binding=[self.key,self.url,session],creation_nonce=self.creation)
         for row in receipt['events'][:4]:
             row[2]=self.key
         if op=='started':
