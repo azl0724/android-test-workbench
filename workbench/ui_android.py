@@ -51,23 +51,28 @@ class AndroidExplorerTransport:
         intent = dict(dispatch_id=key, layer="semantic", reserved=0, operation=op, category=category,
                       source=semantic_context, action=action, package=self.observer.package,
                       session=fingerprint(self.observer.session.split("/")[2]))
+        trace = getattr(self.observer, 'trace', None)
+        cursor=(self.journal.navigation_cursor() if isinstance(trace,ObservedTrace) and
+                callable(getattr(self.journal,'navigation_cursor',None)) else None)
         self.journal.append("intent", **intent)
         command = None
-        trace = getattr(self.observer, 'trace', None)
         # Fresh and local to this semantic action. A prior click or a
         # subsequent observation must never supply a missing dispatch ID.
         delivery = {}
         evidence = {'delivery': delivery} if isinstance(trace, ObservedTrace) else {}
+        calling=False
         try:
             if op == "restart":
                 response = self.http.request("POST", self.observer.session + "/appium/device/activate_app",
                                   {"appId": self.observer.package}, category="recovery")
             elif op == "tap":
                 self.observer.guard()
+                calling=True
                 response = self.http.request("POST", self.observer.session + "/element/" + quote(element["element"], safe="") +
                                   "/click", {}, category=category, **evidence)
             elif op == "back":
                 self.observer.guard()
+                calling=True
                 response = self.http.request("POST", self.observer.session + "/back", {},
                                              category="user_action" if category == "user_action" else "recovery", **evidence)
             if op != "observe":
@@ -88,8 +93,32 @@ class AndroidExplorerTransport:
             self.last_completed_dispatch = key
             self.last_completed_command = command
             return destination
-        except BaseException:
-            if command is None and delivery.get('downstream_write') == 'complete':
-                trace.unconfirmed(op, key, delivery)
-            self.journal.append("terminal", dispatch_id=key, status="execution_unknown")
+        except BaseException as first:
+            if evidence and not calling and op in ('tap','back'):
+                delivery['downstream_write']='not_sent'
+            def note(phase,error):
+                first.driver_cleanup_errors=getattr(first,'driver_cleanup_errors',[])+[
+                    dict(phase=phase,type=type(error).__name__,reason=phase+'_failed')]
+            if evidence and op in ('tap','back') and not any(
+                    e.get('semantic_dispatch_id')==key for e in trace.events):
+                confirmed=False
+                if cursor is not None and delivery.get('inner_acknowledged') is True:
+                    try:
+                        confirmed=self.journal.confirmed_navigation(cursor,key,intent['session'],op,
+                            delivery.get('dispatch_id'),fingerprint(element['element']) if op=='tap' else None) is True
+                    except BaseException as error:note('receipt_read',error)
+                try:
+                    if confirmed:
+                        trace.acknowledged(op,key,delivery['dispatch_id'])
+                    elif delivery.get('downstream_write') in ('not_sent','unknown','complete'):
+                        if delivery['downstream_write']!='not_sent':
+                            self.http.quarantined=True
+                        trace.unconfirmed(op,key,delivery)
+                except BaseException as error:note('trace_accounting',error)
+            try:
+                self.journal.append("terminal", dispatch_id=key,
+                                    status="not_sent" if delivery.get('downstream_write')=='not_sent' else "execution_unknown")
+            except BaseException as error:note('semantic_terminal',error)
+            if evidence and getattr(first,'driver_cleanup_errors',None):
+                trace.report.setdefault('accounting_errors',[]).extend(first.driver_cleanup_errors)
             raise

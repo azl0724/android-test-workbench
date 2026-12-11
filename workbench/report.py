@@ -100,17 +100,21 @@ def _trace_lines(trace):
             home = {True:' · 首页匹配', False:' · 与首页不符'}.get(event.get('home_verified'),'')
             lines.append(f"- {seq} 观察 {_literal(event['links']['inventory'])}{home} · "
                          f"结构 XML 摘要 {_literal(event['sha256'])}")
-        elif event['kind']=='execution_unknown':
+        elif event['kind'] in ('execution_unknown','not_sent'):
+            from .observed_trace import delivery_label
             inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
-            lines.append(f"- {seq} {_literal(event['operation'])} {_literal(event['dispatch_id'])} · "
+            physical = _literal(event['dispatch_id']) if event.get('dispatch_id') else '无动作 HTTP 编号'
+            lines.append(f"- {seq} {_literal(event['operation'])} {physical} · "
                          f"前序观察 {_literal(event['source_observation'])} · "
-                         f"下游请求已写入，动作结果未知 · {inner}")
+                         f"{delivery_label(event)} · {inner}")
         elif event['kind']=='acknowledged':
             nxt = event['next_observation']
             after = '后续页面待证' if nxt is None else '随后观察 '+_literal(nxt)
             lines.append(f"- {seq} {_literal(event['operation'])} 获确认 "
                          f"{_literal(event['dispatch_id'])} · 前序观察 "
                          f"{_literal(event['source_observation'])} · {after}")
+    if trace.get('accounting_errors'):
+        lines.append('动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。')
     return lines
 
 

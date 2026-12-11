@@ -280,6 +280,18 @@ replace the outer receipt. Partial writes, preflight failures and shutdown
 do not synthesize this record. Its absence is not proof of non-dispatch;
 never retry on that basis. There is no inferred destination or extra read.
 
+On an interrupted navigation, the report can recover a completed action
+from the same open journal. It checks a bounded, contiguous interval after
+the semantic cursor: one matching semantic intent, one matching HTTP action
+intent and one synchronized HTTP terminal for its exact dispatch ID, session
+and command (including the element digest for a click). This also requires
+the matching inner acknowledgement, full send and HTTP 200/null evidence.
+A duplicate terminal gives no confirmation. Recovery dispatches nothing
+and never marks the next page as home. An explicit pre-send veto is
+`not_sent`; an attempted write of uncertain length is `execution_unknown`.
+Secondary journal failures are recorded by phase and type, separately from
+the original interruption, without exception text or private paths.
+
 An entered observed-home run or retest also writes `observed-home.html`
 in the private report directory. Open it offline from `coverage.md`.
 The single file includes guarded inventory request IDs, links on each

@@ -48,9 +48,18 @@ class ObservedTrace:
         self.pending = event
 
     def unconfirmed(self, operation, semantic, delivery):
-        self.events.append(dict(seq=len(self.events)+1, kind='execution_unknown',
+        write=delivery['downstream_write']
+        self.events.append(dict(seq=len(self.events)+1, kind='not_sent' if write=='not_sent' else 'execution_unknown',
                                 operation=operation, semantic_dispatch_id=semantic,
-                                dispatch_id=delivery['dispatch_id'], downstream_write='complete',
+                                dispatch_id=delivery.get('dispatch_id'), downstream_write=write,
                                 inner_acknowledged=delivery.get('inner_acknowledged') is True,
                                 source_observation=self.last['seq'], next_observation=None,
                                 cause='unverified'))
+
+
+def delivery_label(event):
+    if event.get('kind')=='not_sent' and event.get('downstream_write')=='not_sent':
+        return '下游动作未发送'
+    if event.get('downstream_write')=='complete':
+        return '下游请求已写入，动作结果未知'
+    return '下游派发待证，动作结果未知'

@@ -94,8 +94,8 @@ class TransportLedger:
     def __init__(self, root):
         self.root, self.seq = root, 0
         self.finalized = False
-        fd = os.open(root/'journal.jsonl', os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
-        self.stream = os.fdopen(fd,'w')
+        fd = os.open(root/'journal.jsonl', os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
+        self.stream = os.fdopen(fd,'w+')
 
     def append(self, kind, **data):
         if kind=='health' and data.get('status')=='finished':
@@ -118,6 +118,35 @@ class TransportLedger:
 
     def close(self):
         self.stream.close()
+
+    def navigation_cursor(self):
+        return self.stream.tell(), self.seq
+
+    def confirmed_navigation(self,cursor,semantic,session,op,physical,element_hash):
+        """One bounded interval of this already-open journal, no new device read."""
+        if not physical:return False
+        offset,seq=cursor
+        fd=self.stream.fileno()
+        size=os.fstat(fd).st_size-offset
+        if not 0<size<=262144:return False
+        data=os.pread(fd,size,offset)
+        if len(data)!=size or not data.endswith(b'\n'):return False
+        rows=[json.loads(line) for line in data.splitlines()]
+        if [r['event_seq'] for r in rows]!=list(range(seq+1,self.seq+1)):return False
+        intents=[r['data'] for r in rows if r['kind']=='intent']
+        sem=[v for v in intents if v.get('layer')=='semantic']
+        if not sem or rows[0]['kind']!='intent' or rows[0]['data'] is not sem[0]:return False
+        if len(sem)!=1 or not all(sem[0].get(k)==v for k,v in
+                [('dispatch_id',semantic),('session',session),('operation',op)]):return False
+        actions=[v for v in intents if v.get('command',{}).get('kind') in ('back','tap')]
+        command=dict(kind=op,session=session)
+        if op=='tap':command['element_hash']=element_hash
+        if len(actions)!=1 or actions[0].get('dispatch_id')!=physical or actions[0]['command']!=command:return False
+        matches=[r for r in rows if r['data'].get('dispatch_id')==physical]
+        if [r['kind'] for r in matches]!=['intent','terminal']:return False
+        final=matches[1]['data']
+        return (final.get('status')=='completed' and final.get('http_status')==200
+                and final.get('transport_sent') is True and final.get('evidence',{}).get('acknowledged') is True)
 
     def finalize(self):
         if self.finalized:

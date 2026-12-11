@@ -174,7 +174,7 @@ class Observations:
             else:
                 self.source=fingerprint([n for _,n in self.inventory])
             self.inventory=None
-        with b._transport(pipe,[outer],end,'started') as (sock,send,identity,commit):
+        with b._transport(pipe,[outer],end,'started',**({'nav_delivery':delivery} if moving and delivery is not None else {})) as (sock,send,identity,commit):
             value=_focus(sock,send,end) if op=='focus' else _uia(sock,send,end,b.session,op,delivery)
             if op!='focus':
                 identity()  # shell-v2 has already closed after its exit frame

@@ -330,7 +330,7 @@ class PeerBridge:
         self.phase = 'deleted' if deleting else 'opened'
 
     @contextmanager
-    def _transport(self, local, watch, end, state, *, cleanup=False):
+    def _transport(self, local, watch, end, state, *, cleanup=False, nav_delivery=None):
         owner, ticket = self.owner, self.ticket
         endpoint, held, tid = self.selected
         @contextmanager
@@ -357,7 +357,9 @@ class PeerBridge:
                     _remaining(limit)
                     if http:
                         self.attempted.append(frame.split(b' ',1)[0].decode())
+                        if nav_delivery is not None:nav_delivery['downstream_write']='unknown'
                     _require(target.send(frame) == len(frame))
+                    if http and nav_delivery is not None:nav_delivery['downstream_write']='complete'
             _service(sock, 'host:tport:serial:' + self.serial, end, send)
             _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
             yield sock, send, identity, commit

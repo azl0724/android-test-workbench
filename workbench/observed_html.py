@@ -119,21 +119,25 @@ def render(data):
     for seq, event in enumerate(events, 1):
         if event['kind'] == 'snapshot':
             parts.append(f'<article id="s{seq}"><h2>#{seq} 页面观察</h2>{_snapshot(event)}</article>')
-        elif event['kind'] in ('acknowledged','execution_unknown'):
+        elif event['kind'] in ('acknowledged','execution_unknown','not_sent'):
             def link(key, n):
                 if (type(event.get(key)) is int and event[key] == n and 1 <= n <= len(events)
                         and events[n-1]['seq'] == n and events[n-1]['kind'] == 'snapshot'):
                     return f'<a href="#s{n}">观察 #{n}</a>'
                 return '待证'
             op = {'tap':'点击','back':'返回'}.get(event['operation'], '动作')
-            if event['kind']=='execution_unknown':
+            if event['kind']!='acknowledged':
+                from .observed_trace import delivery_label
                 inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
-                parts.append(f'<article><h2>#{seq} {op} · {_dispatch(event.get("dispatch_id"))}</h2>'
+                physical = _dispatch(event['dispatch_id']) if event.get('dispatch_id') else '无动作 HTTP 编号'
+                parts.append(f'<article><h2>#{seq} {op} · {physical}</h2>'
                              f'<p>前序{link("source_observation",seq-1)} · '
-                             f'下游请求已写入，动作结果未知 · {inner}</p></article>')
+                             f'{delivery_label(event)} · {inner}</p></article>')
                 continue
             parts.append(f'<article class="action"><h2>#{seq} {op}获确认 · '
                          f'{_dispatch(event.get("dispatch_id"))}</h2>'
                          f'<p>前序{link("source_observation",seq-1)} · '
                          f'后续页面{link("next_observation",seq+1)} · 因果未证</p></article>')
+    if trace.get('accounting_errors'):
+        parts.append('<p>动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。</p>')
     return '\n'.join([*parts, '</body></html>\n'])

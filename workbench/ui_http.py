@@ -135,6 +135,7 @@ class DeadlineHTTP:
         if delivery is not None and (type(delivery) is not dict or delivery or not scoped
                                      or category not in ('user_action','recovery')):
             raise ValueError('invalid navigation evidence sink')
+        if delivery is not None:delivery['downstream_write']='not_sent'
         nonce = secrets.token_hex(16) if cleanup or creating or scoped else None
         correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
         if creating:
@@ -165,6 +166,7 @@ class DeadlineHTTP:
             end = self.cleanup_deadline if cleanup else self.deadline
             self.used += 1
             key = "http-" + str(self.used)
+            if delivery is not None:delivery['dispatch_id']=key
             command = command_evidence(method, route, body)
             self.journal.append("intent", dispatch_id=key, operation="http", category=category,
                                 command=command,
@@ -257,8 +259,6 @@ class DeadlineHTTP:
                             # thread, outside both the send lock and commit scope.
                             bridge.exchange(end, outer=connection)
                         if scoped:
-                            if delivery is not None:
-                                delivery['dispatch_id']=key
                             expected = reader.exchange(operation, connection, nonce, end, delivery)
                         connection.settimeout(max(0.001, end - time.monotonic()))
                         response = http.client.HTTPResponse(connection)
@@ -321,11 +321,17 @@ class DeadlineHTTP:
                 self.delete_accepted = response_code == 202
                 evidence={"acknowledged": response_code == 200 and result == {"value": None},
                           "accepted": self.delete_accepted}
-            self.journal.append("terminal", dispatch_id=key, status=status,
-                                transport_sent=sent, http_status=response_code,
-                                **({'reason':failure} if status=='not_sent_binding_invalid' else {}),
-                                evidence=evidence,
-                                observation={"allowed": False})
+            try:
+                self.journal.append("terminal", dispatch_id=key, status=status,
+                                    transport_sent=sent, http_status=response_code,
+                                    **({'reason':failure} if status=='not_sent_binding_invalid' else {}),
+                                    evidence=evidence, observation={"allowed": False})
+            except BaseException as note:
+                if not interrupted and not failure:raise
+                first=KeyboardInterrupt() if interrupted else Halt(failure)
+                first.driver_cleanup_errors=[dict(phase='http_terminal',type=type(note).__name__,
+                                                  reason='http_terminal_write_failed')]
+                raise first from note
             if interrupted:
                 raise KeyboardInterrupt()
             if failure:

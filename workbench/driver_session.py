@@ -299,7 +299,7 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
     if error is not None:
         error.driver_cleanup_status = cleanup_status
         if cleanup_errors:
-            error.driver_cleanup_errors = details
+            error.driver_cleanup_errors = getattr(error,'driver_cleanup_errors',[])+details
         raise error
     if cleanup_errors:
         error=cleanup_errors[0][1]

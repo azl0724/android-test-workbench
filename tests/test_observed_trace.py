@@ -12,6 +12,30 @@ from workbench.report import _trace_lines
 
 
 class TraceTests(unittest.TestCase):
+    def test_only_one_matching_durable_navigation_counts(self):
+        import tempfile
+        from pathlib import Path
+        from workbench.driver_entry import TransportLedger
+        with tempfile.TemporaryDirectory() as directory:
+            journal=TransportLedger(Path(directory))
+            try:
+                cursor=journal.navigation_cursor()
+                journal.append('intent',layer='semantic',session='s',operation='back',dispatch_id='semantic-1')
+                journal.append('intent',command={'kind':'back','session':'s'},dispatch_id='http-4')
+                args=(cursor,'semantic-1','s','back','http-4',None)
+                terminal=dict(dispatch_id='http-4',status='completed',http_status=200,
+                              evidence={'acknowledged':True},transport_sent=True)
+                self.assertFalse(journal.confirmed_navigation(*args))
+                journal.append('terminal',**terminal)
+                self.assertTrue(journal.confirmed_navigation(*args))
+                for i,v in ((1,'semantic-2'),(2,'another-session'),(3,'tap'),(4,'http-5')):
+                    changed=list(args); changed[i]=v
+                    self.assertFalse(journal.confirmed_navigation(*changed))
+                journal.append('terminal',**terminal)
+                self.assertFalse(journal.confirmed_navigation(*args))
+            finally:
+                journal.close()
+
     def test_inner_delivery_is_not_execution(self):
         import socket
         import time
