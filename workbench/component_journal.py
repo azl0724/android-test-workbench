@@ -4,6 +4,7 @@ import os
 import hashlib
 import re
 import secrets
+import time
 from dataclasses import dataclass
 
 from .device_lease import LeaseBlocked
@@ -14,6 +15,41 @@ def _line(value):
 
 
 def _hash(data):return hashlib.sha256(data).hexdigest()
+
+
+_STAGES=frozenset(('intent','lock_check','native_import','verifying_image','checking_listener',
+    'watching_owner','opening_loopback','before_send','sending','awaiting_reply','verifying_reply',
+    'selection_reply','selection_verified','console','initial_guard','native_call','native_wait_loop',
+    'approval_callback_path','negative_callback_path','pre_send_guard','guest_send','guest_reply',
+    'post_send_guard','publication_guard','native_poll_guard','native_poll_return'))
+
+
+class _Trace:
+    """Relative times only. Never include the selector, console, or ADB reply."""
+    def __init__(self):
+        self.start=time.monotonic_ns()
+        self.events={'intent':0}
+        self.last='intent'
+
+    def mark(self,name):
+        if name in _STAGES:
+            self.events[name]=(time.monotonic_ns()-self.start)//1000
+            self.last=name
+
+    def snapshot(self):
+        return dict(stages_us=self.events.copy(),terminal_stage=self.last,
+                    elapsed_us=(time.monotonic_ns()-self.start)//1000,ui_display='unobserved')
+
+
+def _valid_trace(value):
+    if (type(value) is not dict or set(value)!={'stages_us','elapsed_us','terminal_stage','ui_display'}
+            or value['ui_display']!='unobserved' or type(value['elapsed_us']) is not int
+            or type(value['terminal_stage']) is not str):
+        return False
+    marks=value['stages_us']
+    return (type(marks) is dict and marks.keys()<=_STAGES and marks.get('intent')==0
+            and value['terminal_stage'] in marks and
+            all(type(v) is int and 0<=v<=value['elapsed_us'] for v in marks.values()))
 
 
 @dataclass(frozen=True)
@@ -52,7 +88,9 @@ def interpret(raw,receipt=None):
     def negative(v):
         return (type(v) is dict and set(v)=={'status','reason','send_phase'}
                 and v['status']=='unconfirmed' and v['send_phase'] in phases and type(v['reason']) is str)
-    bound=(type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/1'
+    timed=type(receipt) is dict and receipt.get('schema')=='workbench-component-receipt/2'
+    bound=(type(receipt) is dict and (_valid_trace(receipt.get('timing')) if timed
+           else receipt.get('schema')=='workbench-component-receipt/1')
            and receipt.get('intent_sha256')==header)
     if bound and negative(receipt.get('failure')):return dict(receipt['failure'])
     exact=raw==b''.join(_line(r) for r in rows)
@@ -60,7 +98,7 @@ def interpret(raw,receipt=None):
         return dict(rows[-1]['launcher_component_query'])
     if (exact and events==['intent','received','candidate'] and bound
             and rows[1]=={'event':'received','send_phase':'committed_unconfirmed'}
-            and set(receipt)=={'schema','intent_sha256','nonce','component'}
+            and set(receipt)=={'schema','intent_sha256','nonce','component'}|({'timing'} if timed else set())
             and type(receipt['nonce']) is str and re.fullmatch('[a-f0-9]{64}',receipt['nonce'])
             and type(receipt['component']) is str
             and re.fullmatch(r'com\.pengyou\.cloneapp/\.?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*',receipt['component'])
@@ -77,6 +115,10 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
     opening=None
     phase='possibly_sent'
     known_failure=None
+    trace=_Trace()
+    def envelope(**fields):
+        return dict(schema='workbench-component-receipt/2',intent_sha256=_hash(intent),
+                    timing=trace.snapshot(),**fields)
     def append(data):
         if os.write(fd,data)!=len(data):raise LeaseBlocked('component_audit_short_write')
         os.fsync(fd)
@@ -95,8 +137,7 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         phase='committed_unconfirmed' if success else value['send_phase']
         opening=None
         if success:
-            candidate=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),
-                           nonce=secrets.token_hex(32),component=value['fields']['launcher_component'])
+            candidate=envelope(nonce=secrets.token_hex(32),component=value['fields']['launcher_component'])
             data=_line({'event':'candidate','commitment':_hash(_line(candidate))})
         else:
             known_failure=dict(value)
@@ -145,14 +186,14 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         save(failure,lambda:None)
     else:
         try:
-            live=observe_and_publish(serial,lease.key,guard,save)
+            live=observe_and_publish(serial,lease.key,guard,save,stage=trace.mark)
             if live.get('status')!='observed':opening=None
         except (OSError,ValueError,KeyboardInterrupt) as exc:
             opening=None
             why=('component_audit_detached' if str(exc)=='component_audit_detached' else
                  'component_cancelled' if isinstance(exc,KeyboardInterrupt) else 'component_audit_unverified')
             if known_failure is None:known_failure=dict(status='unconfirmed',reason=why,send_phase=phase)
-    receipt=opening or dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),
+    receipt=opening or envelope(
                             failure=known_failure or dict(status='unconfirmed',reason='component_audit_unverified',send_phase=phase))
     wire=_line(receipt)
     try:
@@ -173,7 +214,7 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         outcome=known_failure or dict(status='unconfirmed',send_phase=phase,reason=(
             'component_audit_detached' if str(exc)=='component_audit_detached' else
             'component_cancelled' if isinstance(exc,KeyboardInterrupt) else 'component_audit_unverified'))
-    receipt=dict(schema='workbench-component-receipt/1',intent_sha256=_hash(intent),failure=outcome)
+    receipt=envelope(failure=outcome)
     wire=_line(receipt)
     # A negative receipt binds to our original durable intent even when
     # re-reading the file failed. Use the same interpreter on the final bytes.

@@ -45,6 +45,19 @@ opening nonce. Even loss or tearing of a negative appendix cannot turn the
 earlier candidate into an observation. Stderr is a human summary; exit 2
 continues to mean quarantine retained.
 
+Receipt v2 adds private timing to the original receipt (v1 remains readable).
+Times are monotonic microseconds relative to intent preparation. Each stage
+retains its last entry. Positive timing is sealed with the candidate before
+publication; the interpreter still requires the exact matching commitment.
+Failure timing is diagnostic only. Selection send/reply refers to the host,
+not the package query. native_call marks invocation of perform_component.
+In this fixed extension the third pending check is in the semaphore loop
+after evaluatePolicy; native_poll_guard and native_poll_return delimit its
+latest recheck. Only entry to _consume or attended_not_authorized identifies
+the observed callback branch. Missing markers do not prove callback absence.
+The API does not attest visible UI. No new authorization, retry or timeout
+extension follows from these fields.
+
 Keep the original CLI stdout in the private task, including its terminating LF.
 The receipt is canonical ASCII JSON plus one LF, written as binary bytes,
 independent of `PYTHONIOENCODING`. Capture a dedicated stdout pipe/file

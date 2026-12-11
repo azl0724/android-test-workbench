@@ -73,7 +73,7 @@ class RecoveryTests(unittest.TestCase):
                 os.rename(named,held)
                 os.rename(other,named)
             return original_write(fd,data)
-        def publish(serial,resource,stable,save):
+        def publish(serial,resource,stable,save,*,stage):
             journal,=self.locks.glob('*.reconcile.*')
             intent=json.loads(journal.read_bytes())
             self.assertEqual(intent['send_phase'],'possibly_sent')
@@ -125,7 +125,7 @@ class RecoveryTests(unittest.TestCase):
         write=os.write
         def short(fd,data):
             return write(fd,data[:1]) if json.loads(data)['event']=='candidate' else write(fd,data)
-        def publish(serial,resource,stable,save):
+        def publish(serial,resource,stable,save,*,stage):
             save({'status':'observed','send_phase':'confirmed','fields':{'launcher_component':'com.pengyou.cloneapp/.Main'}},lambda:None)
         with patch('workbench.component_journal.os.write',short), \
                 patch('workbench.component_commit.observe_and_publish',side_effect=publish) as dispatch:

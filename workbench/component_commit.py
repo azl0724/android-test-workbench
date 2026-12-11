@@ -75,10 +75,14 @@ class _Target:
 class _Attempt:
     _frame=_FRAME
     _read_result=staticmethod(_result)
-    def __init__(self,serial,sock,transport,guard,owner,console,deadline):
+    def __init__(self,serial,sock,transport,guard,owner,console,deadline,stage=lambda _:None):
         if type(transport) is not int or not 0<transport<2**64:raise ValueError('component_binding')
         self.sock=sock
         self.guard,self.owner,self.console=guard,owner,console
+        self.stage=stage
+        self.native_checks=None
+        stage('console')
+        _remaining(deadline)
         session=console()
         if type(session) is not int or session<0:raise ValueError('component_console')
         self.target=_Target(serial,transport,session,deadline)
@@ -103,6 +107,7 @@ class _Attempt:
 
     def _check(self,pre):
         if self.thread!=threading.get_ident() or self.cancelled:raise ValueError('component_cancelled')
+        _remaining(self.deadline)
         (self.guard if pre else self.owner)()
         session=self.console()
         if type(session) is not int or session!=self.target.session:raise ValueError('component_console')
@@ -114,7 +119,16 @@ class _Attempt:
     def pending(self):
         with self.lock:
             if self.used:raise ValueError('component_consumed')
-            try:self._check(True)
+            if self.native_checks is not None:
+                self.native_checks+=1
+                # Pinned performScoped: two current() calls precede
+                # evaluatePolicy. The third is in the semaphore loop.
+                if self.native_checks==3:self.stage('native_wait_loop')
+                if self.native_checks>=3:self.stage('native_poll_guard')
+            try:
+                self._check(True)
+                if self.native_checks is not None and self.native_checks>=3:
+                    self.stage('native_poll_return')
             except _FAIL:
                 self.cancel()
                 raise
@@ -123,16 +137,22 @@ class _Attempt:
         # LA approval is only an input. Local cancellation accepted first
         # wins; one nonblocking send is the only commit syscall.
         with self.lock:
+            self.native_checks=None
+            self.stage('approval_callback_path')
+            self.stage('pre_send_guard')
             self.pending()
             if self.cancelled or self.used:raise ValueError('component_consumed')
             self.sock.setblocking(False)
+            self.stage('guest_send')
             _remaining(self.deadline)
             self.used=True
             self.phase='possibly_sent'
             if self.sock.send(self._frame)!=len(self._frame):raise ValueError('component_short_write')
             self.phase='committed_unconfirmed'
+        self.stage('guest_reply')
         value=self._read_result(self.sock,self.deadline)
         with self.lock:
+            self.stage('post_send_guard')
             self._check(False)
             self.value=value
 
@@ -159,7 +179,7 @@ def _reason(exc):
         'component_audit_detached'} else 'component_unconfirmed'
 
 
-def observe_and_publish(serial,resource,stable,save):
+def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None):
     """save(record, last_check) checks immediately before exposing the audit."""
     attempt=None
     with ExitStack() as scope:
@@ -168,17 +188,31 @@ def observe_and_publish(serial,resource,stable,save):
                     or hashlib.sha256(serial.encode()).hexdigest()!=resource):
                 raise ValueError('component_binding')
             deadline=time.monotonic()+25
+            stage('lock_check')
             stable()
+            stage('native_import')
             try:from . import _mac_attended as native
             except ImportError:raise ValueError('component_native_unavailable') from None
             if not all(callable(getattr(native,k,None)) for k in ('perform_component','console_session')):
                 raise ValueError('component_native_unavailable')
-            sock,reply,guard,owner=scope.enter_context(retained_selection(serial,stable,lambda _:None,deadline))
+            stage('verifying_image')
+            _remaining(deadline)
+            sock,reply,guard,owner=scope.enter_context(retained_selection(serial,stable,stage,deadline))
+            stage('selection_reply')
             if reply.get('reply')!='OKAY':raise ValueError('component_binding')
-            attempt=_Attempt(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline)
+            stage('selection_verified')
+            attempt=_Attempt(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline,stage)
             scope.callback(attempt.cancel)
+            stage('initial_guard')
             attempt.pending()
-            native.perform_component(attempt)
+            stage('native_call')
+            attempt.native_checks=0
+            try:
+                native.perform_component(attempt)
+            except ValueError as exc:
+                if str(exc)=='attended_not_authorized':stage('negative_callback_path')
+                raise
+            stage('publication_guard')
             with attempt.lock:
                 attempt.validate_publication()
                 record={'status':'observed','send_phase':'confirmed',

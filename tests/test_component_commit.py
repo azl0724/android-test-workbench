@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout, ExitStack
 from pathlib import Path
@@ -80,11 +81,22 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
             guard()
         @contextmanager
         def selected(*args):
+            stage=args[2]
+            stage('checking_listener')
+            if fault=='listener_slow':
+                time.sleep(.015)
+                raise TimeoutError()
             guard()
+            stage('verifying_reply')
             try:yield sock,{'reply':'OKAY','transport_id':4},guard,owner
             finally:client.close()
         def console():return 7
         def perform(op):
+            if fault=='native_slow':
+                for _ in range(3):op.pending()
+                time.sleep(.015)
+                raise TimeoutError()
+            if fault=='native_negative':raise ValueError('attended_not_authorized')
             if fault=='cancel':
                 t=threading.Thread(target=op.cancel);t.start();t.join(1)
             if fault=='revoked':state['invalid']=True
@@ -207,6 +219,32 @@ source_stderr) echo "$C"; echo incomplete >&2;; *) echo "$C";; esac
                 r=cc.observe_and_publish('fixture',hashlib.sha256(b'fixture').hexdigest(),lambda:None,save)
                 self.assertEqual(reports,[r])
         return r,sent
+
+    def test_private_stage_receipts_without_display_assumptions(self):
+        for fault,last,delay in [('listener_slow','checking_listener',True),
+                                 ('native_slow','native_poll_return',True),
+                                 ('native_negative','negative_callback_path',False),
+                                 ('expired','pre_send_guard',False),('','publication_guard',False)]:
+            with self.subTest(fault=fault):
+                result,sent=self.run_case(fault=fault,lease=True)
+                raw,wire=self.journal_receipt
+                data=json.loads(wire)
+                trace=data['timing']
+                self.assertEqual(trace['terminal_stage'],last)
+                self.assertEqual(trace['ui_display'],'unobserved')
+                self.assertNotIn('fixture',json.dumps(trace))
+                self.assertLess(len(wire),4096)
+                self.assertEqual(result['send_phase'],'not_sent' if fault else 'confirmed')
+                self.assertEqual(len(sent),0 if fault else 1)
+                if delay:
+                    self.assertGreaterEqual(trace['elapsed_us']-trace['stages_us'][last],14000)
+                if fault=='native_slow':
+                    self.assertIn('selection_verified',trace['stages_us'])
+                    self.assertNotIn('approval_callback_path',trace['stages_us'])
+                if not fault:
+                    trace['elapsed_us']+=1
+                    forged=json.dumps(data,sort_keys=True,separators=(',',':')).encode()+b'\n'
+                    self.assertNotIn('fields',interpret(raw,forged))
 
     def test_one_frame_on_native_callback_and_same_recovery_lock(self):
         for lease in (False,True):

@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import time
+import threading
 from .lifecycle_evidence import record_start
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, HTTPHandler, Request
 
@@ -111,10 +112,21 @@ def require_loaded_driver(startup, home, driver):
             raise LoadPending("runtime_driver_missing_" + name)
 
 
+_hash_work=threading.local()
+
+
+def _hash_checkpoint():
+    limit=getattr(_hash_work,'deadline',None)
+    if limit is not None and time.monotonic()>=limit:
+        raise RuntimeMismatch('guest_read_deadline')
+
+
 def digest(path):
+    _hash_checkpoint()
     h = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            _hash_checkpoint()
             h.update(chunk)
     return h.hexdigest()
 
@@ -132,7 +144,12 @@ def _tree_digest(root, external_links=None, *, sdk_inventory=False):
     root = Path(root).resolve(strict=True)
     external_links = external_links or {}
     h = hashlib.sha256()
-    for path in sorted(root.rglob("*")):
+    def entries():
+        for path in root.rglob("*"):
+            _hash_checkpoint()
+            yield path
+    for path in sorted(entries()):
+        _hash_checkpoint()
         name = path.relative_to(root).as_posix()
         mode = path.lstat().st_mode
         if sdk_inventory and name=='package.xml':
@@ -184,11 +201,33 @@ def verify_code(runtime, candidate, node):
     return actual
 
 
+def verify_code_before(runtime,candidate,node,end):
+    """Bound waiting on even a blocked filesystem; no worker owns a lease or dispatch."""
+    from .guest_baseline import _remaining
+    _remaining(end)
+    done=threading.Event()
+    failures=[]
+    def hash_only():
+        try:
+            _hash_work.deadline=end
+            _remaining(end)
+            verify_code(runtime,candidate,node)
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            done.set()
+    threading.Thread(target=hash_only,daemon=True).start()
+    if not done.wait(_remaining(end)):
+        raise RuntimeMismatch('guest_read_deadline')
+    _remaining(end)
+    if failures:raise failures[0]
+
+
 def require_owned_downstream(runtime, capabilities, end):
     """Exercise the installed policy before server startup, never createSession."""
     from .guest_baseline import _remaining
     from .owned_adb import _POLICY
-    verify_code(runtime.runtime,runtime.candidate,runtime.node)
+    verify_code_before(runtime.runtime,runtime.candidate,runtime.node,end)
     policy=runtime.candidate/'build/lib/workbench-policy.js'
     code="""
         import {readFileSync} from 'node:fs';
