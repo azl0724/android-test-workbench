@@ -155,3 +155,19 @@ but model LA and driver policy. A separate Darwin test retains the pinned
 driver validator and actual appium-adb read: it stops before POST. Neither
 test grants ownership, imports a wireless transport into an isolated daemon
 or makes package-wide force-stop safe.
+
+### Isolated route A core adapter (not deployed)
+
+The separate `--route-a-candidate` derivative replaces the two core session
+methods and removes the standalone instrumentation spawn/stop methods.
+It consumes one in-process owner handle for one exact server, ADB object
+and proxy. A lost POST, changed object, incomplete DELETE or missing exit
+never triggers a retry, process search, package stop or cleanup of another
+session. Owner methods must enforce current transport and instance ownership
+at actual dispatch; object identity alone is not that enforcement.
+
+The review harness loads the transformed 8.7.3 JavaScript in a private
+temporary copy. Its owner is synthetic. No trusted owner is attached by the
+installed runtime; its pin, capability policy and session gate are unchanged.
+An independent station must bind the child and peer to the actual lease and
+provide live Android exit evidence before any production integration.

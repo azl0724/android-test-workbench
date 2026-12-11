@@ -76,22 +76,24 @@ def guarded_core(name,text):
         i=text.index(left)+len(left)
         j=text.index(right,i)
         text=text[:i]+"\n"+"\n".join(indent*2+s for s in lines)+"\n"+indent+"}\n"+text[j:]
+    body("async startSession("+("caps: StringRecord): Promise<void> {" if ts else "caps) {"),
+         "async deleteSession(",[
+        "await startOwned(this, caps);"])
     body("async deleteSession()"+(": Promise<void>" if ts else "")+" {",
          ("private " if ts else "")+"async prepareServerPackage",[
-        "// No authenticated peer-session DELETE or guest instance handle here.",
-        "// Leave the peer, instrumentation and helpers untouched, including on partial create.",
-        "throw new Error('route_a_terminal_owner_unverified');"])
+        "await finishOwned(this);"])
+    # Remove the standalone SDK spawn/stop helpers as well, so the isolated
+    # core has no fallback through the wrapper's mutable process slot.
+    prefix="\n"+indent+("private " if ts else "")+"async "
+    left=text.index(prefix+"startInstrumentationProcess(")
+    right=text.index(prefix+"cleanupAutomationLeftovers(",left)
+    text=text[:left]+text[right:]
     body(("private " if ts else "")+"async cleanupAutomationLeftovers("+
          ("strictCleanup: boolean = false): Promise<void> {" if ts else "strictCleanup = false) {"),
          "/**",[
         "if (strictCleanup) throw new Error('route_a_retry_not_owned');",
-        "for (const pkg of [SERVER_PACKAGE_ID, SERVER_TEST_PACKAGE_ID]) {",
-        "  const present = await this.adb.processExists(pkg);",
-        "  if (present !== false) throw new Error('route_a_helper_not_idle');",
-        "}",
-        "// Two negative lookups are snapshots, not a claim on the next guest start.",
         "throw new Error('route_a_guest_start_claim_unavailable');"])
-    return text
+    return "import {startOwned, finishOwned} from './owned-peer.js';\n"+text
 
 
 def build(source, destination, *, route_a=False):
@@ -124,7 +126,16 @@ def build(source, destination, *, route_a=False):
                     admission="not_granted", guard_sha256=digest(guard),
                     edits={name:dict(before=inputs[name], after=digest(data))
                                                       for name, data in transformed.items()})
-    if route_a:manifest["variant"]="route-a-no-unowned-cleanup"
+    if route_a:
+        manifest["variant"]="route-a-no-unowned-cleanup"
+        peer=Path(__file__).with_name("owned_peer_session.mjs").read_bytes()
+        manifest["peer_sha256"]=digest(peer)
+        for base in ("lib","build/lib"):
+            (destination/base/"uiautomator2-server/owned-peer.js").write_bytes(peer)
+        (destination/"lib/uiautomator2-server/owned-peer.d.ts").write_text(
+            "export function startOwned(server: object, caps: object): Promise<void>;\n"
+            "export function finishOwned(server: object): Promise<void>;\n"
+            "export function attachOwnedPeer(server: object, owner: object): void;\n")
     (destination / "workbench-policy-build.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

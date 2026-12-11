@@ -23,7 +23,28 @@ class CandidateTests(unittest.TestCase):
         for forbidden in ('this.adb.forceStop(', 'this.adb.killProcessesByName(', 'axios.delete('):
             self.assertNotIn(forbidden,core)
         self.assertIn("route_a_guest_start_claim_unavailable",core)
-        self.assertIn("route_a_terminal_owner_unverified",core)
+        self.assertIn("await finishOwned(this)",core)
+        self.assertIn("await startOwned(this, caps)",core)
+        self.assertNotIn("this.adb.createSubProcess(",core)
+        self.assertNotIn("this.instrumentationProcess.stop(",core)
+
+    @unittest.skipUnless(shutil.which("node"),"Node required")
+    def test_instance_only_adapter(self):
+        subprocess.run(['node','tests/owned_peer_cases.mjs'],cwd=ROOT,check=True,timeout=10)
+
+    def test_detached_exact_core(self):
+        import os
+        runtime=os.getenv("WB_HOST_DRIVER_RUNTIME")
+        if not runtime:self.skipTest("pinned local runtime required")
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=Path(tmp)/'candidate'
+            manifest=builder.build(Path(runtime)/'node_modules/appium-uiautomator2-driver',dest,route_a=True)
+            self.assertEqual(manifest['admission'],'not_granted')
+            core=(dest/'build/lib/uiautomator2-server/core.js').read_text()
+            for forbidden in ('this.adb.forceStop(', 'this.adb.killProcessesByName(', 'axios.delete(',
+                              'this.adb.createSubProcess(', 'this.instrumentationProcess.stop('):
+                self.assertNotIn(forbidden,core)
+            subprocess.run(['node','tests/owned_peer_cases.mjs',str(dest)],cwd=ROOT,check=True,timeout=20)
 
     def test_unrecognized_source_never_creates_output(self):
         with tempfile.TemporaryDirectory() as tmp:
