@@ -1,0 +1,76 @@
+"""Compiled into the Mac launcher; no site, user import path or script argument."""
+import hashlib
+import os
+from pathlib import Path
+import stat
+import sys
+
+
+def verify():
+    root = Path(sys.executable).parent / 'payload'
+    flags = sys.flags
+    if not (flags.isolated and flags.no_site and flags.safe_path and flags.dont_write_bytecode):
+        raise ValueError
+    for directory in (root, root/'scripts', root/'workbench'):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o022:
+            raise ValueError
+        expected = {p.name for p in map(Path, PAYLOAD) if p.parent == directory.relative_to(root)}
+        if directory == root:
+            expected.update(('scripts', 'workbench'))
+        if {p.name for p in directory.iterdir()} != expected:
+            raise ValueError
+    for rel, digest in PAYLOAD.items():
+        path = root / rel
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o022
+                or hashlib.sha256(path.read_bytes()).hexdigest() != digest):
+            raise ValueError
+    sys.path.append(str(root))
+    from workbench import _mac_attended
+    from workbench.mac_guest_preflight import _mapped_image
+    from workbench import station_worker
+    station_worker.worker_sha = WORKER_SHA
+    import time
+    if (_mac_attended.__spec__.origin != 'built-in'
+            or _mapped_image(os.getpid(), os.stat(sys.executable), time.monotonic()+3) != os.getpid()
+            or station_worker.interpreter() != WORKER):
+        raise ValueError
+
+
+def stop(reason):
+    print(reason, file=sys.stderr)
+    raise SystemExit(2)
+
+
+try:
+    verify()
+except Exception:
+    stop('station_host_integrity')
+
+from workbench.cli import main, parser
+
+if sys.argv[1:] == ['--check-build']:
+    import subprocess
+    check = subprocess.run([WORKER, '-I', '-S', '-B', '-c',
+        'import sys;sys.exit(int(any(x in sys.builtin_module_names for x in '
+        '("_workbench_station_v1","workbench._mac_attended"))))'],
+        cwd='/', env={}, timeout=5, stdin=subprocess.DEVNULL)
+    if check.returncode:
+        stop('station_worker_identity')
+    builder = Path(sys.executable).parent/'payload/scripts/prepare_policy_driver.py'
+    probe = subprocess.run([WORKER, '-I', '-S', '-B', str(builder), '--help'],
+                           cwd='/', env={}, timeout=5, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE)
+    if probe.returncode or b'--route-a-candidate' not in probe.stdout:
+        stop('station_builder_identity')
+    print('isolated host; attended built-in; separate worker; no activation')
+elif sys.argv[1:2] in (['run'], ['retest']):
+    args = parser().parse_args()
+    if (not args.device_profile or not args.task_config or args.serial is not None
+            or args.guest_read_config or args.guest_qtscrcpy_peer or args.guest_read_preflight
+            or args.driver_route != 'B'):
+        stop('station_requires_protected_task')
+    sys.exit(main())
+else:
+    stop('station_command_scope')

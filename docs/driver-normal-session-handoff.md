@@ -66,6 +66,42 @@ outer WebDriver acknowledgement is not the required device-side exit/peer
 receipt. A future coordinator must be reviewed at both ends before dispatch;
 these host hooks, fixture tests and the local prompt do not supply those facts.
 
+### Isolated host build (unenrolled, macOS arm64, framework CPython 3.12)
+
+From the reviewed checkout, choose a **new** directory in private scratch:
+
+    python3.12 -I -S scripts/build_station_host.py "$destination"
+    "$destination/workbench-host" --check-build
+    PYTHONPATH=tests python3.12 -m unittest -v test_station_host
+
+This builds a local review artifact, not a distributable station identity.
+Do not upload the output: it includes local interpreter paths. No enrollment,
+device connection, LocalAuthentication request, package install or change to
+the current Python or shared services is part of the build. The host embeds
+CPython, links the real attended extension as a built-in, disables site and
+Python argument processing, and checks the mapped executable and a compiled
+inventory of its staged payload before importing the official CLI. Only
+protected run/retest with a profile and task are routed to that CLI. No
+interpreter, guest-read, diagnostic-device or registration command is exposed.
+
+The launcher is **not** the Python executable for the detached builder or
+selection monitor. Both use the separate build-time worker, checking its
+digest on the embedded path. The build check verifies neither station nor
+attended built-ins are registered in that interpreter and runs the isolated
+builder's argument parser. The Mac test also runs both official commands
+under a deliberately occupied synthetic lease and checks changed payloads
+and extra import artifacts stop before execution. No handset result follows.
+
+This private scratch layout is a build/test boundary, not protection against
+a writer replacing a dependency after checking. A production distribution
+needs a separately authenticated, immutable code installation including
+framework, worker, libraries and payload. The public builder deliberately
+does not link the independent station object or populate enrollment. A
+digest of this review executable is **not** an enrollment: inserting it
+into the payload and rebuilding changes the image. For a real release the
+final launcher pin must be covered separately by the custodian's verified
+release process, not calculated from a running copy or a mutable sidecar.
+
 ### Enrolling the private launcher (not provisioned in this distribution)
 
 The deployment owner of the original Mac must provide an independently

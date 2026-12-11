@@ -12,7 +12,6 @@ import select
 import socket
 import struct
 import subprocess
-import sys
 import time
 from contextlib import contextmanager
 
@@ -89,7 +88,8 @@ def watch_selection(lease, selected, tid, end):
                      tid, bytes.fromhex(lease.key), hashlib.sha256(key.encode()).digest())
     local, remote = socket.socketpair()
     with local, remote:
-        child = subprocess.Popen([sys.executable, '-I', '-S', '-B', str(Path(__file__).resolve())],
+        from .station_worker import interpreter
+        child = subprocess.Popen([interpreter(), '-I', '-S', '-B', str(Path(__file__).resolve())],
                                  stdin=selected, stdout=remote, stderr=subprocess.DEVNULL,
                                  cwd=lease.directory, close_fds=True, env={})
         remote.close()

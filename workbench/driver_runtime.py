@@ -6,7 +6,6 @@ Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
 import hashlib
 from contextlib import contextmanager
 from types import SimpleNamespace
-import sys
 from http.client import HTTPConnection
 from functools import partial
 import json
@@ -358,7 +357,8 @@ class ManagedAppium:
         upstream=self.runtime/'node_modules/appium-uiautomator2-driver'
         try:
             core=scratch.create()
-            subprocess.run([sys.executable,'-I','-B',str(builder),'--route-a-candidate',
+            from .station_worker import interpreter
+            subprocess.run([interpreter(),'-I','-S','-B',str(builder),'--route-a-candidate',
                             '--source',str(upstream),'--output',str(core)],
                            check=True,cwd='/',env={},stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
