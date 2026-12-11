@@ -231,7 +231,10 @@ class BridgeTests(unittest.TestCase):
         else:
             plan=prepare(signed)
         end=time.monotonic()+10
-        with tempfile.TemporaryDirectory() as d,DeviceLease('synthetic',d) as lease,serve_run(plan,lease,end) as client:
+        with tempfile.TemporaryDirectory() as d,DeviceLease('synthetic',d) as lease,ExitStack() as stack:
+            if signed is not None:
+                plan.station.host.account.return_value=Path(d)
+            client=stack.enter_context(serve_run(plan,lease,end))
             with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),'release',end):
                 client.exchange('ready',{},end)
                 with _selected_scope('synthetic',lease,client,lambda:None,end,endpoint=endpoint,

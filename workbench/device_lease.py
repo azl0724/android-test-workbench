@@ -21,13 +21,27 @@ class LeaseBlocked(ValueError):
     pass
 
 
+def operator_root():
+    """The deployed host and original operator use the same on-disk exclusion."""
+    import pwd
+    if os.getuid() != os.geteuid():
+        raise LeaseBlocked('station_lease_account')
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if not home.is_absolute():
+        raise LeaseBlocked('station_lease_account')
+    return home / ".local/state/android-test-workbench/device-leases"
+
+
 class DeviceLease:
     def __init__(self, serial, directory=None):
         if not isinstance(serial, str) or not serial or len(serial) > 512:
             raise ValueError("device_identity")
         self.key = hashlib.sha256(serial.encode()).hexdigest()
+        if directory is None and '_workbench_station_v1' in sys.builtin_module_names:
+            directory = operator_root()
         self.directory = Path(directory) if directory is not None else (
             Path.home() / ".local/state/android-test-workbench/device-leases")
+        self._station_identity = None
         self.fd = self.dirfd = None
         self.acquired = False
         self.finished = False
@@ -93,6 +107,61 @@ class DeviceLease:
                 info.st_mode & 0o077 or not directory and info.st_nlink != 1):
             raise LeaseBlocked("lease_storage_not_private")
 
+    def bind_station(self):
+        """Bind the acquired descriptors, not a serial or a claim from HOME."""
+        if self._station_identity is None:
+            if self.directory != operator_root():
+                raise LeaseBlocked('station_lease_directory')
+            self._station_identity = self._live_identity()
+        self.check_station()
+        return self._station_identity
+
+    def check_station(self):
+        if self._station_identity is not None and self._station_identity != self._live_identity():
+            raise LeaseBlocked('station_lease_changed')
+
+    def _live_identity(self):
+        if not self.acquired or self.finished or not self.verification_key:
+            raise LeaseBlocked('station_lease_inactive')
+        try:
+            directory, lock = os.fstat(self.dirfd), os.fstat(self.fd)
+            self.private(directory, directory=True)
+            self.private(lock)
+            state_name = self.key+'.state'
+            fd = os.open(state_name, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK, dir_fd=self.dirfd)
+            try:
+                state = os.fstat(fd)
+                self.private(state)
+                if os.pread(fd, 4097, 0) != self._active_bytes:
+                    raise LeaseBlocked('station_lease_changed')
+            finally:
+                os.close(fd)
+            # A separate shared probe must not succeed. Never repair a lost
+            # exclusive lock by re-locking the original descriptor.
+            probe = os.open(self.key+'.lock', os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,
+                            dir_fd=self.dirfd)
+            try:
+                if not os.path.samestat(lock, os.fstat(probe)):
+                    raise LeaseBlocked('station_lease_changed')
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_SH|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise LeaseBlocked('station_exclusion_lost')
+            finally:
+                os.close(probe)
+            for opened, name in ((state,state_name), (lock,self.key+'.lock')):
+                if not os.path.samestat(opened,os.stat(name,dir_fd=self.dirfd,follow_symlinks=False)):
+                    raise LeaseBlocked('station_lease_changed')
+            if (not os.path.samestat(directory,self.directory.lstat())
+                    or not os.path.samestat(state,self._active_file)):
+                raise LeaseBlocked('station_lease_changed')
+            return (os.getuid(), directory.st_dev, directory.st_ino, lock.st_dev, lock.st_ino,
+                    state.st_dev, state.st_ino, state.st_ctime_ns)
+        except OSError:
+            raise LeaseBlocked('station_lease_unreadable') from None
+
     def write_state(self, status, *, phase=None):
         name = self.key + ".state"
         temporary = name + "." + secrets.token_hex(12)
@@ -104,9 +173,13 @@ class DeviceLease:
                 if status == "clean" and self.decision is not None:
                     state.update(schema="device-lease/2", decision=self.decision)
                 if phase is not None:state["phase"]=phase
-                stream.write((json.dumps(state) + "\n").encode())
+                raw = (json.dumps(state) + "\n").encode()
+                stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
+                if status == 'active' and phase is None:
+                    self._active_file = os.fstat(stream.fileno())
+                    self._active_bytes = raw
             os.replace(temporary, name, src_dir_fd=self.dirfd, dst_dir_fd=self.dirfd)
             os.fsync(self.dirfd)
         finally:
@@ -321,6 +394,7 @@ class DeviceLease:
             self.finished=True
             self.verification_key=None
             return False
+        self.check_station()
         self.decision=secrets.token_hex(32)
         try:
             self.write_state("clean")
@@ -348,6 +422,7 @@ class DeviceLease:
             self.dirfd = None
         self.acquired = False
         self.verification_key = None
+        self._station_identity = None
 
     def __exit__(self, exc_type, *args):
         try:

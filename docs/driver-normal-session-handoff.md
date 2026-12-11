@@ -132,6 +132,13 @@ hashing an interpreter alone does not attest those dependencies.
    intent digest (normalized profile, task digest, limits, rule/issue
    digests and budgets), PID, lease generation, nonce, activation and run
    deadlines on the same host clock. Never blindly sign caller bytes.
+   The activation domain is now `workbench.protected-session/2` (the
+   release enrollment digest is unchanged). Its last field is the array
+   `[workbench.held-lease/1, uid, dir_dev, dir_ino, lock_dev, lock_ino,
+   state_dev, state_ino, state_ctime_ns]`, with a string tag and integer
+   fields. Preserve nanosecond and inode precision. The issuer must compare
+   this to its own view of the operator's live lock and active record.
+   Never log this private tuple or accept the old shorter activation.
    A package-presence signature has a different domain. A durable
    per-lease intent is consumed even when the response is lost.
 3. After verification only, `activate(body, signature, deadline)` atomically
@@ -141,6 +148,17 @@ hashing an interpreter alone does not attest those dependencies.
    run bound and supply the live interfaces below. Ambiguity invokes
    `revoke_reservation(resource, lease, nonce, end)` on this host only.
    No new registration, retry or cross-attempt release is implied.
+
+The linked station derives the lease root from the OS account, not HOME.
+Before requesting a signature the held directory must match this root.
+The owner checks the original descriptors, named objects, original active
+bytes and a separate nonblocking shared-lock probe. A successful probe
+means exclusion was lost; the original lock is never reacquired by this
+check. Contention alone does not identify the owner. Rechecks bracket
+activation, protect downstream operations and precede the clean decision.
+These checks are additional vetoes, not proof of handset ownership,
+continuous exclusion against arbitrary external mutation or authority to
+replace a damaged record. No release enrollment is added by this change.
 
 Synthetic issuer tests patch only the enrollment and host boundary; their
 keys are transient. The pinned runtime cases use the real verifier and

@@ -42,6 +42,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
     def stable():
         if not lease.acquired or lease.finished or lease.verification_key!=key:
             raise ValueError('driver_run_lease_changed')
+        lease.check_station()
     stable()
     with ExitStack() as stack:
         if type(prepared) is Preparation:

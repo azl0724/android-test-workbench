@@ -24,6 +24,7 @@ _ENROLLMENTS = frozenset()
 _NAME = '_workbench_station_v1'
 _DOMAIN = ('workbench.protected-session/1','ANDROID-UI-V1-20261201',
            'issue-7','rev1','local-mac','com.pengyou.cloneapp',0)
+_INTENT = ('workbench.protected-session/2', *_DOMAIN[1:])
 
 
 def _encode(value):
@@ -128,12 +129,16 @@ class _Deployment:
                      and type(key) is str and re.fullmatch('[0-9a-f]{64}',key)
                      and key==lease.verification_key)
             return left
-        remaining()
+        with lease._claim_lock(limit,time.monotonic):
+            remaining()
+            identity=lease.bind_station()
         # Admission expires independently of the (also signed) run bound.
-        body=_encode([*_DOMAIN,self.pin[1],self.resource,self.grant,self.command,self.intent,
-                      self.pid,key,self.nonce,int(limit*1e9),int(end*1e9)])
+        body=_encode([*_INTENT,self.pin[1],self.resource,self.grant,self.command,self.intent,
+                      self.pid,key,self.nonce,int(limit*1e9),int(end*1e9),
+                      ['workbench.held-lease/1',*identity]])
         # One irreversible intent per lease, even for a lost issuer response.
         with lease.verification_claim('station:'+key,_sha(body),limit,time.monotonic):
+            lease.check_station()
             remaining()
         _require(self.issued.acquire(blocking=False))
         signature=self.host.authorize(body,limit)
@@ -150,10 +155,12 @@ class _Deployment:
                                   timeout=remaining(),close_fds=True)
             _require(result.returncode==0)
         with lease._claim_lock(limit,time.monotonic):
+            lease.check_station()
             remaining()
             # Only the same launcher can exchange this exact signed intent
             # for its own ticket. Never accept a caller-supplied ticket.
             ticket=self.host.activate(body,signature,limit)
+            lease.check_station()
             remaining()
             _require(ticket is not None)
             return ticket

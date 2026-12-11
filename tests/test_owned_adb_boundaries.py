@@ -100,7 +100,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
             try:
                 if command:
                     self.cli_boundary(command,mode,runtime,stack,home,cleanup,native)
-                    if mode in ('reserve_unknown','bad_activation'):
+                    if mode in ('reserve_unknown','bad_activation','replaced_active'):
                         self.assertEqual(children,[])
                         return
                     self.assertEqual(len(children),1)
@@ -194,10 +194,21 @@ class OwnershipBoundaryTests(unittest.TestCase):
         if mode=='reserve_unknown':
             station.reserve=Mock(side_effect=OSError('reservation lost'))
             station.revoke_reservation=Mock(side_effect=OSError('revoke lost'))
-        if runtime is not None or mode=='bad_activation':
+        if runtime is not None or mode in ('bad_activation','replaced_active'):
             from test_station_deployment import enroll
             host=enroll(stack,home,station)
             if mode=='bad_activation':host.sign=lambda _:b'bad'
+            if mode=='replaced_active':
+                sign=host.sign
+                def replace_active(body):
+                    signature=sign(body)
+                    state,=host.account.return_value.glob('*.state')
+                    copy=state.with_suffix('.copy')
+                    copy.write_bytes(state.read_bytes())
+                    copy.chmod(0o600)
+                    copy.replace(state)
+                    return signature
+                host.sign=replace_active
         else:
             stack.enter_context(patch('workbench.local_run_provider._installed_station',return_value=station))
         simulated=runtime is None
@@ -241,7 +252,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 self.assertEqual(report['cleanup_errors'],[dict(phase='reader_cleanup',
                         type='OSError',reason='reader_cleanup_failed')])
             else:self.assertFalse(report.get('cleanup_errors'))
-        if mode=='bad_activation':
+        if mode in ('bad_activation','replaced_active'):
             self.assertEqual((code,host.activated,station.requests),(2,[],[]))
             self.assertEqual(len(host.revoked),1)
             self.assertEqual(host.revoked[0],(host.messages[0][8],host.messages[0][13],host.messages[0][14]))
@@ -286,7 +297,10 @@ class OwnershipBoundaryTests(unittest.TestCase):
 
     @unittest.skipUnless(Path('/usr/bin/openssl').is_file(),'host signature verifier')
     def test_invalid_activation_before_presence_or_transport(self):
-        for command in ('run','retest'):self.exercise('bad_activation',command=command)
+        for command in ('run','retest'):
+            for mode in ('bad_activation','replaced_active'):
+                with self.subTest(command=command,mode=mode):
+                    self.exercise(mode,command=command)
 
     def test_official_entry_with_local_coordinator(self):
         for command in ('run','retest'):

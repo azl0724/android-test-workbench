@@ -1,9 +1,11 @@
 """Ephemeral synthetic authority only. Never installs a key or a provider."""
 from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -41,7 +43,7 @@ class Host:
     def activate(self,body,signature,end):
         claim=json.loads(body)
         assert claim==self.messages[-1] and signature==self.signature
-        assert claim[:7]==list(deploy._DOMAIN) and claim[8]==self.station.resource
+        assert claim[:7]==list(deploy._INTENT) and claim[8]==self.station.resource
         assert claim[9]==self.station.grant and claim[12]==os.getpid()
         self.activated.append(claim[10])
         self.station.key=claim[13]
@@ -55,6 +57,8 @@ class Host:
 
 def enroll(stack,home,station):
     host=Host(home,station)
+    host.account=stack.enter_context(patch('workbench.device_lease.operator_root',
+        return_value=home/'.local/state/android-test-workbench/device-leases'))
     image='a'*64
     pin=deploy._sha(deploy._encode([*deploy._DOMAIN,image,deploy._sha(host.public),
                                     station.resource,station.grant]))
@@ -89,23 +93,92 @@ class DeploymentTests(unittest.TestCase):
     def test_one_live_lease_and_no_transfer(self):
         host=enroll(self.enterContext(ExitStack()),self.home,self.station)
         plan=prepare(self.profile)
+        host.account.return_value=self.home/'leases'
         with DeviceLease('synthetic',self.home/'leases') as lease:
             end=time.monotonic()+5
             self.assertIs(plan.station.reserve(lease,end),self.station)
+            claim,=host.messages
+            self.assertEqual(claim[0],'workbench.protected-session/2')
+            directory,lock=os.fstat(lease.dirfd),os.fstat(lease.fd)
+            state=(lease.directory/(lease.key+'.state')).stat()
+            self.assertEqual(claim[-1],['workbench.held-lease/1',os.getuid(),
+                directory.st_dev,directory.st_ino,lock.st_dev,lock.st_ino,
+                state.st_dev,state.st_ino,state.st_ctime_ns])
             with self.assertRaisesRegex(ValueError,'already_reserved'):
                 plan.station.reserve(lease,end)
             self.assertEqual(len(host.messages),1)
+        host.account.return_value=self.home/'other'
         with DeviceLease('synthetic',self.home/'other') as second:
             host.sign=lambda _:host.signature
             with self.assertRaisesRegex(ValueError,'station_binding'):
                 prepare(self.profile).station.reserve(second,end)
         self.assertEqual(host.activated,['run'])
 
+    def test_operator_namespace_not_home(self):
+        host=enroll(self.enterContext(ExitStack()),self.home,self.station)
+        with patch.dict(os.environ,HOME=str(self.home/'other')):
+            with patch.object(sys,'builtin_module_names',(*sys.builtin_module_names,deploy._NAME)):
+                self.assertEqual(DeviceLease('synthetic').directory,host.account.return_value)
+            with DeviceLease('synthetic') as redirected:
+                with self.assertRaisesRegex(ValueError,'station_lease_directory'):
+                    prepare(self.profile).station.reserve(redirected,time.monotonic()+4)
+                self.assertFalse(host.messages)
+                self.assertFalse(list(redirected.directory.glob('*.verification.*')))
+
+    def test_lease_replacement_before_activation(self):
+        for mode in ('directory','lock','unlock','content','old_body'):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                root=self.home/mode
+                root.mkdir()
+                host=enroll(stack,root,self.station)
+                lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
+                sign=host.sign
+                def change(body):
+                    if mode=='old_body':
+                        claim=json.loads(body)
+                        return sign(deploy._encode([*deploy._DOMAIN,*claim[7:-1]]))
+                    if mode=='unlock':
+                        fcntl.flock(lease.fd,fcntl.LOCK_UN)
+                    elif mode=='directory':
+                        lease.directory.rename(root/'old')
+                        lease.directory.mkdir(mode=0o700)
+                    elif mode=='lock':
+                        path=lease.directory/(lease.key+'.lock')
+                        path.rename(root/'old')
+                        path.touch(mode=0o600)
+                    else:
+                        (lease.directory/(lease.key+'.state')).write_bytes(b'{}')
+                    return sign(body)
+                host.sign=change
+                with self.assertRaisesRegex(ValueError,'station_'):
+                    prepare(self.profile).station.reserve(lease,time.monotonic()+4)
+                self.assertFalse(host.activated)
+                if mode=='unlock':
+                    with open(lease.directory/(lease.key+'.lock'),'rb') as other:
+                        fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+    def test_changed_active_after_activation_cannot_finish_clean(self):
+        with ExitStack() as stack:
+            host=enroll(stack,self.home,self.station)
+            lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
+            prepare(self.profile).station.reserve(lease,time.monotonic()+4)
+            path=lease.directory/(lease.key+'.state')
+            before=path.read_bytes()
+            copy=self.home/'changed'
+            copy.write_bytes(before)
+            copy.chmod(0o600)
+            copy.replace(path)
+            with self.assertRaisesRegex(ValueError,'station_lease_changed'):
+                lease.finish(cleanup_confirmed=True,transport_quarantined=False,server_stopped=True)
+            self.assertEqual(path.read_bytes(),before)
+            self.assertFalse(lease.finished)
+
     def test_signature_domain_expiry_and_revocation(self):
         for case in ('guest','expired','revoked','wrong_command'):
             with self.subTest(case=case),ExitStack() as stack:
                 host=enroll(stack,self.home,self.station)
                 plan=prepare(self.profile)
+                host.account.return_value=self.home/case
                 lease=stack.enter_context(DeviceLease('synthetic',self.home/case))
                 sign=host.sign
                 def changed(body):

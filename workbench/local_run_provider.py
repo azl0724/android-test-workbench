@@ -68,6 +68,7 @@ class Coordinator:
 
     def stable(self):
         _remaining(self.end)
+        self.lease.check_station()
         _require(os.getpid()==self.plan.process and self.key and self.lease.acquired
                  and not self.lease.finished and self.lease.verification_key==self.key
                  and self.lease.key==self.plan.resource==self.plan.station.resource

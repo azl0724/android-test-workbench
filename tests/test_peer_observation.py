@@ -35,6 +35,7 @@ class ObservationTests(unittest.TestCase):
             root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
             station=Station('healthy')
             host=enroll(stack,root,station)
+            host.account.return_value=root/'leases'
             profile=dict(serial='synthetic',package=TARGET,authorization_ref=station.grant,
                          schema='android-ui-device/1',data_scope='read_only',_task_digest='b'*64,
                          _invocation={'command':'retest'},allowed_operations=['observe','navigate','back'],
