@@ -20,7 +20,7 @@ class OwnedBindingTests(unittest.TestCase):
         phases=[]
         @contextmanager
         def selection(*args):
-            yield token,dict(reply='OKAY',transport_id=7),lambda:None,lambda:None
+            yield token,dict(reply='OKAY',transport_id=7),lambda limit=None:None,lambda:None
         @contextmanager
         def bind(begin,fields,finish,end):
             phases.append(begin)
@@ -42,7 +42,7 @@ class OwnedBindingTests(unittest.TestCase):
         import tempfile
         events=[]; invalid=[]
         lease=self.enterContext(DeviceLease('fixture',self.enterContext(tempfile.TemporaryDirectory())))
-        def live():
+        def live(limit=None):
             if invalid:raise ValueError('changed')
         @contextmanager
         def selection(*args):
@@ -84,7 +84,7 @@ class OwnedBindingTests(unittest.TestCase):
                 generation=ServiceGeneration()
                 @contextmanager
                 def selection(*args):
-                    yield token,dict(reply='OKAY',transport_id=7),lambda:None,lambda:None
+                    yield token,dict(reply='OKAY',transport_id=7),lambda limit=None:None,lambda:None
                 @contextmanager
                 def bind(*args):
                     yield

@@ -82,16 +82,20 @@ def retained_selection(serial,lock_stable,stage,deadline):
                 flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXEC|select.KQ_NOTE_EXIT)],0,0)
             stage('opening_loopback')
             with socket.create_connection(('127.0.0.1',5037),_remaining(deadline)) as sock:
-                def owner():
+                def owner(call_end=deadline):
+                    until=min(deadline,call_end)
+                    _remaining(until)
                     lock_stable()
                     image_stable()
-                    if (_listener_sample(deadline)!=('loopback_visible',listener)
+                    if (_listener_sample(until)!=('loopback_visible',listener)
                             or events.control(None,1,0)):
                         raise GuestBaselineError('guest_selection_peer_changed')
-                    _remaining(deadline)
-                def guard():
-                    if _peer(sock,identity,deadline)!=listener[0]:
+                    _remaining(until)
+                def guard(call_end=deadline):
+                    until=min(deadline,call_end)
+                    _remaining(until)
+                    if _peer(sock,identity,until)!=listener[0]:
                         raise GuestBaselineError('guest_selection_peer_changed')
-                    owner()
+                    owner(until)
                 reply=_exchange(sock,serial,guard,deadline,stage)
                 yield sock,reply,guard,owner

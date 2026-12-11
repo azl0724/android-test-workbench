@@ -124,21 +124,26 @@ class FinalizationTests(unittest.TestCase):
                 import signal
                 replace, sync, write = os.replace, os.fsync, DeviceLease.write_state
                 unlink = os.unlink
+                removed = []
                 def publication(path, **kw):
                     if str(path).endswith('.pending') and mode=='seal_before':
                         signal.raise_signal(signal.SIGINT)
                     unlink(path,**kw)
-                    if str(path).endswith('.pending') and mode=='seal_after':
+                    if str(path).endswith('.veto') and mode=='seal_published':
+                        removed.append(True)
+                        signal.raise_signal(signal.SIGINT)
+                    if str(path).endswith('.pending') and mode in ('seal_after','seal_after_io'):
+                        removed.append(True)
                         signal.raise_signal(signal.SIGINT)
                 renamed = []
                 def interrupt(src, dst, **kw):
                     replace(src, dst, **kw)
                     if str(dst).endswith('.commit'):
                         renamed.append(True)
-                        if mode not in ('seal_sync','seal_before','seal_after'):
+                        if mode not in ('seal_sync','seal_before','seal_after','seal_after_io','seal_published'):
                             signal.raise_signal(signal.SIGINT)
                 def fault(fd):
-                    if renamed and mode == 'seal_sync' and os.path.samestat(
+                    if (renamed and mode == 'seal_sync' or removed and mode in ('seal_after_io','seal_published')) and os.path.samestat(
                             os.fstat(fd),lease.directory.stat()):
                         raise OSError(errno.EIO, 'seal sync')
                     sync(fd)
@@ -230,7 +235,7 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(requests,[])
             clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
-            if mode in ('seal_before','seal_after'):
+            if mode in ('seal_before','seal_after','seal_after_io','seal_published'):
                 import subprocess, sys
                 self.assertEqual(requests,['POST','DELETE'])
                 self.assertEqual(report['errors'],['KeyboardInterrupt'])
@@ -245,12 +250,16 @@ try:
     with lease: print('acquired')
 except LeaseBlocked as e: print(e)
 """,e.profile['serial'],str(lease.directory)],capture_output=True,text=True,check=True,timeout=5)
-                committed=mode=='seal_after'
+                committed=mode in ('seal_after','seal_published')
                 self.assertEqual(child.stdout.splitlines(),['prior_clean_record','acquired'] if committed
                                  else ['device_quarantined']*2)
                 self.assertEqual(report['cleanup_status']['clean'],committed)
                 self.assertEqual(report['cleanup_status']['quarantined'],not committed)
-                if not committed:
+                if mode=='seal_after_io':
+                    self.assertEqual([(x['phase'],x['type']) for x in report['cleanup_errors']],
+                                     [('lifecycle_finalize','KeyboardInterrupt'),('lease_reconcile','OSError'),
+                                      ('lease_restore','OSError')])
+                elif not committed:
                     self.assertEqual([x['phase'] for x in report['cleanup_errors']],
                                      ['lifecycle_finalize','lease_restore'])
                 return
@@ -349,7 +358,7 @@ except LeaseBlocked as e: print(e)
                     with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.__enter__()
 
     def test_interrupt_on_both_sides_of_publication(self):
-        for mode in ('seal_before','seal_after'):
+        for mode in ('seal_before','seal_after','seal_after_io','seal_published'):
             with self.subTest(mode=mode):self.exercise(mode)
 
     def test_unsealed_legacy_clean_is_not_a_release(self):

@@ -89,11 +89,14 @@ def host_owner(lease, platform_tools, deadline):
                 active()
                 check(running and child.poll() is None and listener.getsockname() == address, 'owned_adb_exited')
                 with socket.create_connection(address, timeout=_remaining(limit)) as sock:
-                    def current():
+                    def current(call_end=limit):
+                        until=min(limit,call_end)
+                        _remaining(until)
                         active()
                         check(running and child.poll() is None and sock.getpeername() == address
-                              and _peer(sock, image, limit) == child.pid
+                              and _peer(sock, image, until) == child.pid
                               and child.poll() is None, 'owned_adb_peer')
+                        _remaining(until)
                     # connect can complete against the queue before adb accepts.
                     while True:
                         try:

@@ -34,6 +34,8 @@ class DeviceLease:
         self._verification_lock = threading.RLock()
         self.verification_key = None
         self.decision = None
+        self._publication = None
+        self._release_ready = False
 
     @contextmanager
     def _claim_lock(self, deadline, clock):
@@ -113,7 +115,7 @@ class DeviceLease:
             except FileNotFoundError:
                 pass
 
-    def _require_committed(self, raw, directory):
+    def _require_committed(self, raw, directory, *, reconcile=False):
         # Legacy clean has no decision identity. Preserve it for recovery;
         # neither a missing seal nor one from another attempt proves release.
         try:
@@ -129,15 +131,43 @@ class DeviceLease:
         except FileNotFoundError:
             raise LeaseBlocked("device_quarantined") from None
         try:
+            if reconcile and self._publication and token==self.decision:
+                # Only this writer can finish the handoff. A fresh opener
+                # never removes a veto, even after an unsuccessful rollback.
+                self._complete_publication(fd)
             if os.fstat(fd).st_nlink != 1:
                 raise LeaseBlocked("device_quarantined")
             self.private(os.fstat(fd))
             if os.pread(fd,65,0)!=token.encode("ascii"):
                 raise LeaseBlocked("device_quarantined")
             # A visible rename is accepted on recovery only after re-sync.
-            os.fsync(directory)
+            if not reconcile or not self._publication:
+                os.fsync(directory)
         finally:
             os.close(fd)
+
+    def _complete_publication(self, fd):
+        pending, veto, original = self._publication
+        info = os.fstat(fd)
+        if not os.path.samestat(info, original) or os.pread(fd,65,0)!=self.decision.encode('ascii'):
+            raise LeaseBlocked('device_quarantined')
+        if info.st_nlink == 1 and self._release_ready:
+            # Interrupt after the final, already authorized unlink.
+            return
+        if info.st_nlink != 2 or not os.path.samestat(
+                info,os.stat(veto,dir_fd=self.dirfd,follow_symlinks=False)):
+            raise LeaseBlocked('device_quarantined')
+        try:
+            os.stat(pending,dir_fd=self.dirfd,follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise LeaseBlocked('device_quarantined')
+        # Keep the second, previously synced link across the fallible
+        # confirmation. Only after success is a single link admissible.
+        os.fsync(self.dirfd)
+        self._release_ready = True
+        os.unlink(veto,dir_fd=self.dirfd)
 
     def commit_finish(self):
         """Last publication under the same flock; old seals never match a new intent."""
@@ -158,12 +188,19 @@ class DeviceLease:
                 pending=tmp+'.pending'
                 os.link(tmp,pending,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd,
                         follow_symlinks=False)
+                veto=tmp+'.veto'
+                os.link(tmp,veto,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd,
+                        follow_symlinks=False)
                 os.fsync(self.dirfd)
                 os.replace(tmp,name,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd)
                 os.fsync(self.dirfd)
-                # Publication point. Re-open re-syncs under flock; a lost
-                # unlink after a crash leaves two links and stays quarantined.
-                os.unlink(pending,dir_fd=self.dirfd)
+                seal=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=self.dirfd)
+                try:
+                    self._publication=(pending,veto,os.fstat(seal))
+                    os.unlink(pending,dir_fd=self.dirfd)
+                    self._complete_publication(seal)
+                finally:
+                    os.close(seal)
             except BaseException:
                 try:os.unlink(tmp,dir_fd=self.dirfd)
                 except FileNotFoundError:pass
@@ -180,7 +217,7 @@ class DeviceLease:
                 try:
                     self.private(os.fstat(fd))
                     raw=os.pread(fd,4097,0)
-                    self._require_committed(raw,self.dirfd)
+                    self._require_committed(raw,self.dirfd,reconcile=True)
                     return json.loads(raw)['decision']==self.decision
                 finally:
                     os.close(fd)
@@ -252,6 +289,8 @@ class DeviceLease:
             # Durable intent precedes every device operation/session creation.
             self.write_state("active")
             self.decision = None
+            self._publication = None
+            self._release_ready = False
             self.acquired = True
             self.finished = False
             self.verification_key = secrets.token_hex(32)

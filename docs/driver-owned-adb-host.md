@@ -65,9 +65,15 @@ the extra link persists through rename and directory sync. A visible token
 with a pending link is provisional even if a lifecycle record mentions it.
 The next opener re-syncs before relying on publication. Legacy unbound
 clean records stay intact for independent recovery.
-If publication is interrupted, the CLI rechecks the original decision
-under the same flock using that same recovery rule. A confirmed seal
-survives a command interruption; the command still exits with an error.
+Two hard links are synced before the seal is renamed. After removing the
+pending link the original writer must sync the directory while the veto link
+still exists. A new process never removes a veto. If the pending unlink
+is interrupted the writer may reconcile only that same inode, token and
+link layout under the original flock. A failed confirmation leaves the veto
+even if restoring active fails read-only. The last unlink publishes an
+already authorized release: loss of that unlink on crash is conservative.
+An interruption after publication remains a command error. A fresh opener
+still verifies the single-link seal and re-syncs before admission.
 
 ### One downstream operation, not session admission
 

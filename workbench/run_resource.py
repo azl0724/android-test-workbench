@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hashlib
 import re
 import select
+import subprocess
 import threading
 import time
 from .resource_nomination import _Nomination
@@ -97,14 +98,27 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
         def check(send_end=None):
             if not active:raise ValueError('driver_run_binding_released')
             limit=end if send_end is None else min(end,send_end)
-            live();guard();sources.exchange('check',{},limit);guard();live()
+            def identity():
+                if time.monotonic()>=limit:
+                    raise ValueError('driver_run_provider_deadline')
+                try:
+                    guard(limit)
+                except (TimeoutError,subprocess.TimeoutExpired) as exc:
+                    raise ValueError('driver_run_provider_deadline') from exc
+                except ValueError as exc:
+                    if str(exc)=='guest_read_deadline':
+                        raise ValueError('driver_run_provider_deadline') from exc
+                    raise
+            live();identity()
+            sources.exchange('check',{},limit)
+            identity();live()
             if select.select([sock],[],[sock],0)!= ([],[],[]):
                 raise ValueError('driver_run_selection_changed')
             witness(limit)
             if measurement is not None:
                 measurement.validate(limit)
             # The send mutex may still be contended after this witness check.
-            return end
+            return limit
         try:
             check()
             # Additional build veto only. The coordinator's downstream

@@ -2,6 +2,15 @@
 
 ### Attended component-only commit (separate candidate)
 
+On macOS run `python3.12 -m workbench.build_attended` at the checkout root
+after switching trees or interpreters. Use that same interpreter for the CLI.
+This compiles the checkout's source for that ABI, checks imports in fresh
+processes before and after local publication, and never calls the authorization
+or device methods. Do not copy an extension from a different checkout.
+An interpreter import failure is not a CLI observation. The component path
+maps a missing extension to component_native_unavailable; only the actual
+receipt indicates whether the guest request was sent.
+
 `inspect-quarantine --guest-read-config PRIVATE --attended-launcher-component`
 uses the existing recovery flock, pinned server and retained selected socket.
 Its dedicated native confirmation authorizes one MAIN/LAUNCHER component query
