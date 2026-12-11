@@ -182,6 +182,44 @@ line arguments nor an echoed challenge confer this authority. Both reads
 must agree with the pinned builds and the locked shell measurement. This
 comparison covers identity, not process ownership or permission to stop.
 
+#### Android inventory library (not deployed)
+
+`adapters/android/FixedHelperInventory.read(applicationContext, deadlineNanos)`
+is a library entry for an already trusted Android reader. It has no manifest,
+permission request, IPC endpoint or installation step. The caller must bind
+the original resource, current Android user 0 and active selected transport
+to this lease independently. It must translate the remaining budget to a
+local elapsedRealtimeNanos deadline, enforce its own timeout on blocking
+Android calls and discard late replies. The library checks the process and
+package user; the station still has to verify foreground user and stability.
+
+For each installed() call, obtain a fresh batch, never a cached first reply.
+The library brackets file hashing with PackageManager reads of the fixed
+server, androidTest and Settings packages. Each row contains only
+version_code, signer_sha256 and installed_apk_sha256s. The current single
+signer must equal the sole history entry. Split installs, unavailable or
+changed data, nonstandard paths and unreadable APKs stop the entire batch.
+No APK bytes leave the library. Point samples do not exclude changes between
+observations. No sample establishes ownership or permission to operate.
+
+Only the independently activated station may join its existing per-component
+authorization_ref to these rows after authenticating the live source. No
+CLI/file importer or access expansion is provided. The Python verifier
+validates both station inventories against the pins, carries the first
+observed signer rather than copying expected signer values, and separately
+requires the intervening shell measurement. It still requires a real station.
+
+Host test with JDK 17 on PATH and JAVA_HOME set, WB_INVENTORY_SDK pointing
+at the project SDK (platform 34 and build-tools 34.0.0), and
+WB_HOST_DRIVER_RUNTIME pointing at the pinned Appium runtime:
+
+    PYTHONPATH=tests python3.12 -m unittest -v test_android_inventory test_run_helper_authority
+
+The SDK check compiles the real Android source and uses aapt and apksigner
+on the three bundled artifacts. The JVM projection check takes the test
+version 0 as a test input, not a reading of the empty manifest field.
+Neither test executes PackageManager on Android or issues a grant.
+
 Only the owned listener supplies remoteAdbHost, adbPort and suppressKillServer.
 The reader consumes these internally. Before server startup the supervisor
 also runs the pinned driver's own policy on the original and proposed envelope

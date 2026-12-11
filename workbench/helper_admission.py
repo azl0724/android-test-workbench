@@ -178,8 +178,10 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
             entry['installed_apk_sha256s']=[b.sha256]
         expected[b.package]=entry
     measurement=None
+    first_inventory=None
 
     def authority():
+        nonlocal first_inventory
         check(deadline)
         request=dict(scope,phase='before' if measurement is None else 'after',
                      nonce=secrets.token_hex(32))
@@ -198,6 +200,8 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
                 raise ValueError('helper_installed_set_mismatch')
             if build.version!=0:
                 del item['installed_apk_sha256s']
+        if measurement is None:
+            first_inventory=copy.deepcopy(components)
         return dict(authorization_ref=authorization,components=components)
 
     def observe(context):
@@ -208,16 +212,12 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
                 or not 0 < measurement.deadline <= deadline):
             raise ValueError('helper_measurement_binding')
         measurement.handoff()
-        observed={}
-        for b in measurement.builds:
-            row=dict(version_code=b.version,signer_sha256=b.artifact_signer,
-                     authorization_ref=authorization)
-            if b.version==0:
-                row['installed_apk_sha256s']=[b.sha256]
-            observed[b.package]=row
         if measurement.builds!=_BUILDS:
             raise ValueError('helper_build_mismatch')
-        return dict(context,observed_at=start,expires_at=measurement.deadline,components=observed)
+        # The shell independently confirms installed bytes, not signer lineage.
+        # Carry the first validated station sample; the attempt checks a fresh
+        # second one before returning. Never synthesize observed signers from pins.
+        return dict(context,observed_at=start,expires_at=measurement.deadline,components=first_inventory)
 
     LeaseBoundHelperVerificationAttempt(expected,lease=lease,attempt_key=attempt,
         authorization_ref=authorization,provider=observe,clock=time.monotonic,

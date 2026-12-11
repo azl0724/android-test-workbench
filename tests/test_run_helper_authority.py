@@ -51,6 +51,10 @@ class AuthorityTests(unittest.TestCase):
                             if fault=='wrong-second' and phase=='after':test['version_code']=0.0
                             if fault=='missing':del components[_BUILDS[2].package]
                             if fault=='signature':test['signer_sha256']='b'*64
+                            if fault=='late-signer' and phase=='after':
+                                components[_BUILDS[2].package]['signer_sha256']='f'*64
+                            if fault=='late-split' and phase=='after':
+                                components[_BUILDS[0].package]['installed_apk_sha256s'].append('a'*64)
                             if fault=='stale' and phase=='after':scope=requests[0]
                             if fault=='transport':scope['transport']='7'
                             if fault=='user':scope['user']=False
@@ -87,11 +91,12 @@ class AuthorityTests(unittest.TestCase):
                     worker.join(4)
                 self.assertFalse(worker.is_alive())
                 if errors:raise errors[0]
-                self.assertEqual(len(reads),int(fault in ('healthy','wrong-second','stale','generation')))
-                self.assertEqual(len(requests),2 if fault in ('healthy','wrong-second','stale') else 1)
+                two=fault in ('healthy','wrong-second','stale','late-signer','late-split')
+                self.assertEqual(len(reads),int(two or fault=='generation'))
+                self.assertEqual(len(requests),2 if two else 1)
 
     def test_two_independent_reads_and_single_measurement(self):
         for fault in ('healthy','wrong-first','wrong-second','stale','transport','other',
-                      'signature','generation','user','missing','split','duplicate'):
+                      'signature','generation','user','missing','split','duplicate','late-signer','late-split'):
             with self.subTest(fault=fault):
                 self.exercise(fault)
