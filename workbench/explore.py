@@ -549,6 +549,7 @@ def _replay_attempt(device, package, issue, number, evidence, on_observed, repla
     path = issue["path"]
     step_index = 0
     matched = None
+    parsed_dialog = None
 
     def reproduction(view):
         observed = _issue_record(view, package, path)
@@ -557,7 +558,10 @@ def _replay_attempt(device, package, issue, number, evidence, on_observed, repla
                     exit_detail=view.exit_detail, evidence=[])
 
     def parsed(view):
-        nonlocal matched
+        nonlocal matched, parsed_dialog
+        if step_index == len(path) and view.dialog:
+            parsed_dialog = dict(fingerprint=view.dialog, mentions_target=view.dialog_mentions_target,
+                                 kind=view.fault)
         # Only the completed path and an independently attributable dialog
         # qualify before exit history. Never persist a system window's XML.
         if (step_index == len(path) and view.fault == issue["kind"]
@@ -603,6 +607,13 @@ def _replay_attempt(device, package, issue, number, evidence, on_observed, repla
             matched["exit_detail"] = screen.exit_detail
             matched["actual"] += " · " + screen.exit_detail
         return matched
+    # An exit identifies the process, not a particular archived dialog.
+    # Only parsed() can establish that match before the supplemental read.
+    if issue.get("dialog") and screen.exit_detail:
+        return dict(status="blocked", step=step_index, reason="未确认原弹窗，独立退出观察不计复现",
+                    dialog_observation=parsed_dialog,
+                    exit_observation=dict(signal="exit_history", kind=screen.fault,
+                                          detail=screen.exit_detail, attempt=number, step=step_index))
     if screen.fault == issue["kind"]:
         if (issue.get("signal") == "exit_history" and not screen.exit_detail
                 and not screen.dialog_mentions_target):

@@ -228,7 +228,10 @@ def run_rules(device, package, rules, *, repeats=1, evidence=None, progress=None
         interrupted = None
         for i in range(1, repeats + 1):
             try:
-                attempts.append(_attempt(device, package, rule, i, evidence))
+                # Only the live loop knows the dispatch ordinal. Never infer it
+                # from array position while rebuilding an archived report.
+                observation = _attempt(device, package, rule, i, evidence)
+                attempts.append({"attempt": i, **observation})
             except KeyboardInterrupt as error:
                 attempts.append(error.record if isinstance(error, InterruptedAttempt) else
                                 dict(attempt=i, status='unknown', step=0, steps=[], evidence=[],

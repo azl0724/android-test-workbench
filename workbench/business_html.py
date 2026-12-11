@@ -100,8 +100,12 @@ def local_png(root, parts):
             os.close(fd)
 
 
-def case_results(rules):
+def case_results(rules, attempts_by_identity=None):
     """Use explicit schema-1 aggregate status, never vote or choose last attempt."""
+    if attempts_by_identity is None:
+        attempts_by_identity = attempt_rows(rules)[0]
+    invalid = {a["rule"] for a in attempts_by_identity if a.get("conflict")}
+    unidentified = {a["rule"] for a in attempts_by_identity if type(a["attempt"]) is not int}
     groups = {}
     for index, rule in enumerate(rules):
         key = rule.get("rule_id")
@@ -117,17 +121,13 @@ def case_results(rules):
         status = rule.get("status")
         reason = rule.get("reason", "")
         attempts = rule.get("attempts", [])
-        slots = {}
-        conflicting_slot = False
-        for attempt in attempts:
-            number = attempt_id(attempt)
-            if type(number) is int and slots.setdefault(number, attempt) != attempt:
-                conflicting_slot = True
-                break
         if conflict or not isinstance(key, str):
             status, reason = "unknown", "conflicting_or_missing_case_identity"
-        elif conflicting_slot:
+        elif key in invalid:
             status, reason = "unknown", "conflicting_attempt_identity"
+        elif (key in unidentified and status in ("passed", "failed")
+              and ("rule_hash" in rule or any(a != attempts[0] for a in attempts[1:]))):
+            status, reason = "unknown", "missing_attempt_identity"
         elif status not in {"passed", "failed", "blocked", "not_run", "unknown"}:
             status, reason = "unknown", "missing_or_mixed_final_result"
         elif status in {"passed", "failed"}:
@@ -346,10 +346,8 @@ def page_observations(data, live_frames):
             + "<section><h2>本轮页面证据</h2>"+"".join(items)+"</section>")
 
 
-def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
-    if data.get("schema") != 1:
-        raise ValueError("unsupported business report schema")
-    rules = projected_rules(data, rule_definitions)
+def attempt_rows(rules):
+    """One slot per valid rule/ordinal; preserve conflicting observations separately."""
     attempts, steps, receipts = [], [], []
     seen = {}
     unexecuted = 0
@@ -363,14 +361,16 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
             unexecuted_attempts += max(pending, planned - len(rule.get('attempts', [])), 0)
         if not rule.get("attempts") and rule.get("assertion_kind") != "navigation_reachability":
             unexecuted += 1
-        for number, attempt in enumerate(rule.get("attempts", []), 1):
+        for attempt in rule.get("attempts", []):
             number = attempt_id(attempt)
             key = (rule.get('rule_id'), number)
             if isinstance(key[0], str) and type(number) is int and number > 0:
                 if key in seen:
                     prior, row = seen[key]
                     if prior != (attempt, rule.get('assertion_kind')):
-                        row.update(status='unknown', assertion_kind='unknown', actual='同一尝试身份的记录冲突')
+                        row["variants"].append(attempt)
+                        row.update(status='unknown', assertion_kind='unknown', conflict=True,
+                                   actual={'原因':'同一尝试身份的记录冲突','实录':row["variants"]})
                         # Preserve the conflicting variant's receipts without counting it again.
                         for group in ("actions", "navigation_actions", "assertions"):
                             for entry in attempt.get(group, []):
@@ -381,8 +381,9 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
                 assertion_kind=rule.get("assertion_kind", "business"),
                 status=attempt.get("status"), position=attempt.get("step"),
                 actual=attempt.get("actual", attempt.get("reason")), expected=attempt.get("expected"),
-                evidence_note=attempt.get("evidence_note")))
-            if number == '编号待定':
+                evidence_note=attempt.get("evidence_note"), variants=[attempt],
+                source_kind=rule.get("assertion_kind","business")))
+            if number == '编号待定' or not isinstance(key[0], str) or not key[0]:
                 attempts[-1].update(status='unknown', assertion_kind='unknown',
                                     actual={'身份':'编号待定','实录':attempt.get('status'),
                                             '实际':attempts[-1]['actual']})
@@ -394,10 +395,18 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
                         position=entry.get("step"), kind=group, receipt=entry.get("receipt")))
             for position, step in enumerate(attempt.get("steps", []), 1):
                 steps.append(dict(rule=rule.get("rule_id"), attempt=number, position=position, step=step))
+    return attempts, steps, receipts, unexecuted, unexecuted_attempts
+
+
+def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
+    if data.get("schema") != 1:
+        raise ValueError("unsupported business report schema")
+    rules = projected_rules(data, rule_definitions)
+    attempts, steps, receipts, unexecuted, unexecuted_attempts = attempt_rows(rules)
     business = [a for a in attempts if a['assertion_kind'] == 'business']
     unclassified = [a for a in attempts if a['assertion_kind'] == 'unknown']
     navigation = [a for a in attempts if a['assertion_kind'] == 'navigation_reachability']
-    cases = case_results(rules)
+    cases = case_results(rules, attempts)
     totals = Counter(a["status"] for a in cases)
     passed, failed = totals["passed"], totals["failed"]
     valid = passed + failed
@@ -479,6 +488,11 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
             + ([("last_observed_page","最近观测")] if "page_evidence" in data else []),exploration.get("coverage",[])),
         table("问题",[("id","编号"),("kind","类别"),("title","问题"),("expected","预期"),
             ("actual","实际"),("steps","复现路径")],data.get("issues",[]))]
+    exits = [a["exit_observation"] for row in exploration.get("coverage", [])
+             for a in row.get("attempts", []) if isinstance(a.get("exit_observation"), dict)]
+    if exits:
+        sections.append(table("独立退出观察（不计复现）", [("attempt","尝试"),("step","步骤"),
+                              ("kind","类型"),("detail","退出记录")], exits))
     sections.append(evidence_table(data, rules, run_root))
     if "page_evidence" in data:
         sections.append(page_observations(data, live_frames))

@@ -93,12 +93,13 @@ def _coverage(folder, data):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
-    from .business_html import attempt_id, case_results, projected_rules
+    from .business_html import attempt_id, attempt_rows, case_results, projected_rules
     groups = {}
     projected = projected_rules(data)
     for r in projected:
         groups.setdefault(r["assertion_kind"], []).append(r)
-    business = [case for case in case_results(projected) if case["record"]["assertion_kind"] == "business"]
+    slots = attempt_rows(projected)[0]
+    business = [case for case in case_results(projected, slots) if case["record"]["assertion_kind"] == "business"]
     rules = [case for case in business
              if any(a.get("status") != "not_run"
                     for row in case["records"] for a in row.get("attempts", []))]
@@ -127,9 +128,20 @@ def _coverage(folder, data):
         for kind, heading in (("navigation_reachability", "自动导航回放"), ("unknown", "分类待定")):
             group = groups.get(kind, [])
             if group:
-                count = sum(len(r.get("attempts", [])) for r in group)
+                count = sum(a["assertion_kind"] == kind for a in slots)
                 lines.extend(["", f"## {heading}（不计业务判定）", "", f"尝试次数：{count}。"])
-                yield from group
+                shown = set()
+                for row in group:
+                    rid = row.get("rule_id")
+                    if rid in shown:
+                        continue
+                    shown.add(rid)
+                    items = [a for a in slots if a["rule"] == rid and a["source_kind"] == kind]
+                    reasons = ["同一尝试身份的记录冲突" if a.get("conflict") else "编号待定"
+                               for a in items if a.get("conflict") or type(a["attempt"]) is not int]
+                    yield dict(row, attempts=[v for a in items for v in a["variants"]],
+                               status="unknown" if reasons else row["status"],
+                               verdict_reason="；".join(dict.fromkeys(reasons)))
 
     for row in detail_rows():
         lines += [f"### {_literal(row.get('name', row['rule_id']))}", "",
@@ -183,6 +195,8 @@ def _coverage(folder, data):
             lines.append("  - 最近观测　" + _literal(row["last_observed_page"] or "未知"))
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("  - " + _attempt_line(i, attempt))
+            if attempt.get("exit_observation"):
+                lines.append("    - 独立退出观察（不计复现）：" + _literal(attempt["exit_observation"]))
     if not rows:
         lines.append("本轮未记录可达入口。")
     return lines

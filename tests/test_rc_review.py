@@ -238,8 +238,8 @@ class Review(unittest.TestCase):
                     signal.raise_signal(signal.SIGINT)
                 if kind == "exit":
                     return super().source()
-                target = "other.app" if self.number == 2 and stage == "wrong_dialog" else PKG
-                if self.number == 2 and stage == "changed_fingerprint":
+                target = "other.app" if self.number == 2 and stage in ("wrong_dialog","foreign_plus_exit") else PKG
+                if self.number == 2 and stage.startswith("changed_"):
                     target += " another message"
                 return tree("Error", (target, {"resource-id":"android:id/message"}),
                             ("Close", {"resource-id":"android:id/aerr_close"}), package="android")
@@ -248,7 +248,7 @@ class Review(unittest.TestCase):
                     return []
                 if self.number == 2 and stage in ("after_parsed", "changed_fingerprint"):
                     signal.raise_signal(signal.SIGINT)
-                if kind == "exit" or (self.number == 2 and stage == "supplement"):
+                if kind == "exit" or (self.number == 2 and stage in ("supplement","changed_plus_exit","foreign_plus_exit")):
                     return [dict(key=str(self.number), kind="process_crash", detail="fixture")]
                 return []
             def screenshot(self):
@@ -262,7 +262,8 @@ class Review(unittest.TestCase):
                 ("dialog","wrong_dialog",False,1,1), ("exit","healthy",False,1,2),
                 ("exit","during_png",False,2,2), ("dialog","scroll_lookup",False,2,1),
                 ("dialog","scroll_lookup",True,2,1), ("dialog","supplement",False,1,2),
-                ("dialog","changed_fingerprint",False,2,1)]:
+                ("dialog","changed_fingerprint",False,2,1), ("dialog","changed_healthy",False,1,1),
+                ("dialog","changed_plus_exit",False,1,1), ("dialog","foreign_plus_exit",False,1,1)]:
             with self.subTest(kind=kind, stage=stage, bound=bound):
                 sent = []
                 code, source, folder = self.entry(Peer)
@@ -270,7 +271,7 @@ class Review(unittest.TestCase):
                 issue, = source["issues"]
                 sent.clear()
                 args = cli.parser().parse_args(["retest","--report",str(folder/"report.json"),
-                    "--issue",issue["id"],"--repeats","2","--output",str(self.root),
+                    "--issue",issue["id"],"--repeats","2","--output",str(self.root),"--html-report",
                     *(["--page-evidence"] if bound else [])])
                 code, out = cli.execute(args, Peer)
                 data = json.loads((out/"report.json").read_text())
@@ -286,7 +287,17 @@ class Review(unittest.TestCase):
                     self.assertEqual(attempts[1]["dialog"], issue["dialog"])
                 self.assertEqual([(a["attempt"],a["status"]) for a in attempts],
                     [(n,"reproduced") for n in range(1,failures+1)] +
-                    ([(2,"blocked")] if stage == "wrong_dialog" else []))
+                    ([(2,"blocked")] if stage in ("wrong_dialog","changed_healthy","changed_plus_exit","foreign_plus_exit") else []))
+                if stage.endswith("_plus_exit"):
+                    dialog = attempts[1]["dialog_observation"]
+                    self.assertNotEqual(dialog["fingerprint"],issue["dialog"])
+                    self.assertEqual(dialog["mentions_target"],stage == "changed_plus_exit")
+                    self.assertEqual(attempts[1]["exit_observation"],
+                        dict(signal="exit_history",kind="app_error",detail="fixture",attempt=2,step=1))
+                    for name in ("coverage.md","report.html"):
+                        self.assertIn("独立退出观察",(out/name).read_text())
+                else:
+                    self.assertFalse(any("exit_observation" in a for a in attempts))
                 if kind == "exit":
                     import xml.etree.ElementTree as ET
                     xml = [ref for ref in data["issues"][0]["evidence"] if ref.endswith(".xml")]

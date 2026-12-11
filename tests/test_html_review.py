@@ -141,6 +141,40 @@ class HTMLReviewTests(unittest.TestCase):
                     self.assertIn("无可判定用例", (out / "report.html").read_text())
                     self.assertEqual(data, before)
 
+    def test_navigation_slot_matrix(self):
+        from workbench.cli import main
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, first, _, _ = self.run_cli(root)
+            code, _, baseline, _ = self.run_cli(root, "--rules",str(first/"suggested-rules.json"),"--repeats","1")
+            self.assertEqual(code,0)
+            for mode in ("healthy","duplicate","conflict"):
+                with self.subTest(mode=mode):
+                    data = copy.deepcopy(baseline)
+                    row, = data["validation"]["coverage"]
+                    attempt, = row["attempts"]
+                    if mode != "healthy":
+                        row["attempts"].append(copy.deepcopy(attempt))
+                    if mode == "conflict":
+                        row["attempts"][1]["actual"] = "other observation"
+                    out = root/mode
+                    out.mkdir()
+                    write_report(out,data,html_report=True)
+                    md = (out/"coverage.md").read_text()
+                    html = (out/"report.html").read_bytes()
+                    (out/"report.html").unlink()
+                    self.assertEqual(main(["report",str(out/"report.json")]),0)
+                    self.assertEqual((out/"report.html").read_bytes(),html)
+                    self.assertEqual(json.loads((out/"report.json").read_bytes()),data)
+                    count = int(mode != "conflict")
+                    self.assertIn(f"尝试次数：{count}。",md.split("自动导航回放",1)[1].split("## ",1)[0])
+                    self.assertIn(f"导航尝试 {count}；",html.decode())
+                    self.assertIn("无可判定用例",html.decode())
+                    if not count:
+                        for report in (md,html.decode()):
+                            self.assertIn("other observation",report)
+                            self.assertIn("同一尝试身份的记录冲突",report)
+
     def test_rule_verdict_matrix(self):
         from workbench.cli import main
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +185,8 @@ class HTMLReviewTests(unittest.TestCase):
             code, _, baseline, _ = self.run_cli(root, "--rules", str(path))
             self.assertEqual(code, 0)
             for mode in ("healthy","no_attempt","business_nav","exact_duplicate",
-                         "contradictory_outcome","same_slot_different_observation","marked_not_run"):
+                         "contradictory_outcome","same_slot_different_observation","marked_not_run",
+                         "modern_missing_id_conflict"):
                 with self.subTest(mode=mode):
                     data = copy.deepcopy(baseline)
                     rows = data["validation"]["coverage"]
@@ -161,6 +196,11 @@ class HTMLReviewTests(unittest.TestCase):
                         attempts.clear()
                     elif mode == "marked_not_run":
                         attempts[0]["status"] = "not_run"
+                    elif mode == "modern_missing_id_conflict":
+                        self.assertTrue(row["rule_hash"])
+                        attempts[0].pop("attempt")
+                        attempts[0]["actual"] = "first observation"
+                        attempts.append(dict(attempts[0],actual="second observation"))
                     elif mode == "same_slot_different_observation":
                         attempts.append(dict(attempts[0], actual="other observation"))
                     elif mode != "healthy":
@@ -184,6 +224,11 @@ class HTMLReviewTests(unittest.TestCase):
                     self.assertIn("1/1 (100.0%)" if passed else "无可判定用例",html.decode())
                     summary, details = (out/"coverage.md").read_text().split("## 业务功能验证", 1)
                     self.assertEqual("验证通过" in summary, passed)
+                    if mode == "modern_missing_id_conflict":
+                        for report in (details,html.decode()):
+                            for token in ("编号待定","first observation","second observation"):
+                                self.assertIn(token,report)
+                        self.assertIn("业务尝试 0",html.decode())
                     if mode == "same_slot_different_observation":
                         self.assertIn("other observation", details)
                         self.assertIn("conflicting_attempt_identity", details)
