@@ -26,12 +26,17 @@ class FinalizationTests(unittest.TestCase):
         e.write()
         requests=[];phases=[];exit_states=[];peers=[];lock_samples=[];runtime_entries=[]
         observed={}
+        if mode.startswith('terminal_'):e.task['limits']['max_seconds']=12;e.write()
         class Peer(BaseHTTPRequestHandler):
             def respond(self,value):
                 observed[self.command]=self.headers.get('X-Workbench-'+('Create' if self.command=='POST' else 'Cleanup'))
                 requests.append(self.command)
                 raw=json.dumps({'value':value}).encode()
-                self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+                short=mode=='short_'+self.command
+                if short:raw=raw.ljust(61 if self.command=='POST' else 15)
+                self.send_response(202 if mode=='accepted' and self.command=='DELETE' else 200)
+                self.send_header('Content-Length',str(len(raw)+int(short)))
+                self.end_headers();self.wfile.write(raw)
             def do_POST(self):self.respond({'sessionId':'fixture'})
             def do_DELETE(self):self.respond(None)
             def log_message(self,*args):pass
@@ -112,6 +117,9 @@ class FinalizationTests(unittest.TestCase):
                     if mode=='no_start':receipt['events'].clear()
                 else:
                     phases.append('terminal')
+                    if mode.startswith('terminal_'):
+                        remaining=client[0].cleanup_deadline-time.monotonic()
+                        time.sleep(max(0,remaining+(.12 if mode=='terminal_late' else -.149)))
                     if mode=='swap_generation':
                         receipt['generation']='H'
                         for event in receipt['events']:
@@ -127,7 +135,9 @@ class FinalizationTests(unittest.TestCase):
                         seq,actual,fields=json.loads(stream.read(struct.unpack('!I',header)[0]))
                         if actual!=op or fields!={}:other.shutdown(socket.SHUT_WR);return
                         reply=json.dumps([seq,op,record(op)]).encode()
-                        other.sendall(struct.pack('!I',len(reply))+reply)
+                        try:other.sendall(struct.pack('!I',len(reply))+reply)
+                        except BrokenPipeError:
+                            if mode!='terminal_late':raise
             observer=threading.Thread(target=serve,daemon=True)
             observer.start()
             try:yield check,SessionWitness(lease.verification_key,source,check,time.monotonic()+seconds)
@@ -140,7 +150,7 @@ class FinalizationTests(unittest.TestCase):
                 self.assertFalse(list((e.root/'out').glob('*-driver-private/lifecycle-final.json')))
                 if mode in ('exit','both'):raise OSError('fixture exit failure')
         with ExitStack() as s:
-            if mode in ('lock_expired','lock_valid'):
+            if mode in ('lock_expired','lock_valid','terminal_early','terminal_late'):
                 from workbench.ui_http import DeadlineHTTP
                 client=[]
                 def capture(*args):
@@ -244,7 +254,7 @@ class FinalizationTests(unittest.TestCase):
             elif mode!='late_prepare':s.enter_context(patch('workbench.run_resource.bound_run',binding))
             else:
                 never=s.enter_context(patch('workbench._mac_attended',create=True))
-            s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode=='both' or mode.startswith('work') else None,
+            exploration=s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode=='both' or mode.startswith('work') else None,
                                   return_value=dict(pages=[{'id':'home','title':'Fixture'}],coverage=[],issues=[])))
             if mode.startswith('late'):
                 worker=threading.Thread(target=slow,daemon=True);worker.start()
@@ -263,7 +273,7 @@ class FinalizationTests(unittest.TestCase):
             if mode=='lock_expired':
                 self.assertEqual(peers,['checked'])
                 self.assertEqual(requests,[])
-            clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
+            clean=mode in ('ok','lock_valid','terminal_early');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
             if mode in ('seal_before','seal_after','seal_after_io','seal_published'):
                 import subprocess, sys
@@ -358,6 +368,23 @@ except LeaseBlocked as e: print(e)
                 self.assertEqual(report['cleanup_errors'][0]['phase'],'lease_finish')
                 return
             self.assertEqual(exit_states,['active'])
+            if mode in ('short_POST','short_DELETE','accepted','terminal_late'):
+                self.assertEqual(requests,['POST'] if mode=='short_POST' else ['POST','DELETE'])
+                self.assertEqual(exploration.call_count,0 if mode=='short_POST' else 1)
+                status=report['cleanup_status']
+                self.assertTrue(status['quarantined'])
+                self.assertEqual(status['delete_confirmed'],mode=='terminal_late')
+                self.assertEqual(final['cleanup_acknowledged'],mode=='terminal_late')
+                if mode=='accepted':
+                    self.assertTrue(status['delete_accepted'])
+                    self.assertTrue(final['delete_accepted'])
+                    journal=next((e.root/'out').glob('*-driver-private/journal.jsonl'))
+                    rows=[json.loads(line) for line in journal.read_bytes().splitlines()]
+                    last=[r['data'] for r in rows if r['kind']=='terminal'][-1]
+                    self.assertEqual(last['http_status'],202)
+                    self.assertEqual(last['evidence'],dict(accepted=True,acknowledged=False))
+                if mode=='terminal_late':self.assertEqual(phases,['terminal','exit'])
+                return
             if mode in ('wrong_create','wrong_owner','no_start','swap_generation','wrong_delete'):
                 early=mode in ('wrong_create','wrong_owner','no_start')
                 self.assertEqual(requests,['POST'] if early else ['POST','DELETE'])
@@ -379,6 +406,14 @@ except LeaseBlocked as e: print(e)
                 if not clean:
                     self.assertEqual(report['cleanup_errors'][0]['phase'],'resource_binding_exit')
                     self.assertEqual(report['errors'],['first-work' if mode=='both' else 'fixture exit failure'])
+
+    def test_complete_framing_and_delete_status(self):
+        for mode in ('short_POST','short_DELETE','accepted','ok'):
+            with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_terminal_within_original_delete_window(self):
+        for mode in ('terminal_early','terminal_late'):
+            with self.subTest(mode=mode):self.exercise(mode)
 
     def test_session_witness(self):
         for mode in ('wrong_create','wrong_owner','no_start','swap_generation','wrong_delete'):

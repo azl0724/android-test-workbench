@@ -64,13 +64,13 @@ class OwnedBindingTests(unittest.TestCase):
                 self.assertEqual(check(binding_end+10),binding_end)
                 self.assertEqual(events,['open','bind'])
                 with self.assertRaisesRegex(ValueError,'terminal_unverified'):
-                    terminal(Mock(url='endpoint'),'fixture','exchange')
+                    terminal(Mock(url='endpoint'),'fixture','exchange',binding_end)
                 invalid.append(1)
                 with self.assertRaisesRegex(ValueError,'changed'):check()
                 invalid.clear();peer.close()
                 with self.assertRaisesRegex(ValueError,'selection_changed'):check()
             with self.assertRaisesRegex(ValueError,'released'):check()
-            with self.assertRaisesRegex(ValueError,'released'):terminal('runtime','fixture','exchange')
+            with self.assertRaisesRegex(ValueError,'released'):terminal('runtime','fixture','exchange',binding_end)
             self.assertEqual(events,['open','bind','unbind','close'])
 
     def test_measurement_rechecked_after_last_provider_round_trip(self):

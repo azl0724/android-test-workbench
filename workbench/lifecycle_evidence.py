@@ -34,6 +34,7 @@ def record_final(root, profile, runtime, *, create_attempted, session, http,
         session_key=digest(session) if isinstance(session,str) else None,
         create_attempted=create_attempted is True, no_creation_sent=no_creation_sent is True,
         cleanup_acknowledged=cleanup_confirmed is True,
+        delete_accepted=getattr(http,'delete_accepted',False) is True,
         transport_quarantined=bool(http.quarantined) if http is not None else False,
         clean_decision=clean is True)
     if clean:

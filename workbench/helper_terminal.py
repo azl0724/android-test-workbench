@@ -1,4 +1,5 @@
 """Validate an independent lifecycle receipt. Never use a profile/log as its source."""
+import time
 HELPERS = ('io.appium.uiautomator2.server', 'io.appium.uiautomator2.server.test')
 
 
@@ -15,7 +16,7 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
     if not (isinstance(exchange,tuple) and len(exchange)==4 and exchange[0]==session
             and isinstance(exchange[1],str) and len(exchange[1])==32
             and isinstance(exchange[2],str) and exchange[2].startswith('http-')
-            and type(exchange[3]) is int and 200 <= exchange[3] < 300):
+            and type(exchange[3]) is int and exchange[3] == 200):
         return False
     if not _valid_start(receipt,owner):
         return False
@@ -96,16 +97,19 @@ class SessionWitness:
             raise ValueError('driver_helper_start_unverified')
         self.start = receipt
 
-    def __call__(self, runtime, session, exchange):
+    def __call__(self, runtime, session, exchange, deadline):
         start, self.start = self.start, None
-        self.check()
+        limit=min(self.end,deadline)
+        self.check(limit)
         if not start or not isinstance(exchange, tuple) or len(exchange)!=4 or exchange[3]!=200:
             raise ValueError('driver_helper_terminal_unverified')
-        receipt = self.channel.exchange('terminal', {}, self.end)
-        self.check()
+        receipt = self.channel.exchange('terminal', {}, limit)
+        self.check(limit)
         if (any(receipt.get(k) != start[k] for k in ('generation','binding','creation_nonce'))
                 or not terminal_confirmed(receipt,owner=self.owner,endpoint=runtime.url,
                                           session=session,exchange=exchange)
                 or receipt['events'][:START_LENGTH] != start['events']):
             raise ValueError('driver_helper_terminal_unverified')
+        if time.monotonic()>=limit:
+            raise ValueError('driver_run_provider_deadline')
         return receipt

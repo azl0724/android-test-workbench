@@ -41,6 +41,8 @@ class DeadlineHTTP:
         self.revoked = self.quarantined = False
         self.cleanup_deadline = None
         self.cleanup_exchange = None
+        self.cleanup_limit = None
+        self.delete_accepted = False
         self.creation_nonce = None
         self.resource_guard = None
         self.closed = False
@@ -118,6 +120,8 @@ class DeadlineHTTP:
                 raise Halt("transport_closed")
             if cleanup:
                 self.cleanup_exchange = None
+                self.cleanup_limit = None
+                self.delete_accepted = False
                 self.begin_cleanup()
             else:
                 self.check_business()
@@ -202,9 +206,19 @@ class DeadlineHTTP:
                         response = http.client.HTTPResponse(connection)
                         response.begin()
                         response_code = response.status
+                        lengths = response.headers.get_all("Content-Length", [])
+                        encodings = response.headers.get_all("Transfer-Encoding", [])
+                        if (lengths and (len(lengths)!=1 or not lengths[0].isascii()
+                                        or not lengths[0].isdigit() or encodings)
+                                or encodings and (len(encodings)!=1 or not response.chunked)):
+                            raise Halt("invalid_http_framing")
                         raw = response.read(8 * 1024 * 1024 + 1)
                         if len(raw) > 8 * 1024 * 1024:
                             raise Halt("response_too_large")
+                        # A bounded HTTPResponse.read(n) may return a short
+                        # prefix on EOF even when it is itself valid JSON.
+                        if lengths and int(lengths[0]) != len(raw):
+                            raise Halt("incomplete_http_response")
                         result = json.loads(raw)
                         with self.lock:
                             if self.decisions[key] == "pending" and time.monotonic() < end:
@@ -234,10 +248,15 @@ class DeadlineHTTP:
                 if response is not None:
                     response.close()
             # A decision made in time is immutable even if persistence is slow.
+            evidence=response_evidence(command, result) if status == "completed" else {}
+            if cleanup and status == "completed":
+                self.delete_accepted = response_code == 202
+                evidence={"acknowledged": response_code == 200 and result == {"value": None},
+                          "accepted": self.delete_accepted}
             self.journal.append("terminal", dispatch_id=key, status=status,
                                 transport_sent=sent, http_status=response_code,
                                 **({'reason':failure} if status=='not_sent_binding_invalid' else {}),
-                                evidence=response_evidence(command, result) if status == "completed" else {},
+                                evidence=evidence,
                                 observation={"allowed": False})
             if interrupted:
                 raise KeyboardInterrupt()
@@ -246,7 +265,8 @@ class DeadlineHTTP:
             self.last_completed_dispatch = key
             if creating and sent and response_code == 200:
                 self.creation_nonce = nonce
-            if cleanup and sent and result == {"value": None}:
+            if cleanup and sent and response_code == 200 and result == {"value": None}:
+                self.cleanup_limit = end
                 self.cleanup_exchange = (route, nonce, key, response_code)
             return result
 

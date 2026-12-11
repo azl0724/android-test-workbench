@@ -167,8 +167,10 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
                     try:
                         if session and not binding_uncertain:
                             response = http.request("DELETE", session, category="cleanup", cleanup=True)
-                            cleanup_confirmed = (isinstance(response, dict) and "value" in response and
-                                                 response["value"] is None)
+                            exchange = http.cleanup_exchange
+                            cleanup_confirmed = (response == {"value":None} and
+                                isinstance(exchange,tuple) and len(exchange)==4 and
+                                exchange[0]==session and type(exchange[3]) is int and exchange[3]==200)
                             require(cleanup_confirmed, 'driver_cleanup_unverified')
                     except BaseException as exc:
                         cleanup_failure('session_delete', exc)
@@ -196,14 +198,18 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
                      and (no_creation_sent or cleanup_confirmed))
             if clean and not no_creation_sent:
                 try:
-                    if check_resource:check_resource()
+                    if check_resource:
+                        limit=min(http.cleanup_limit,http.cleanup_deadline,http.deadline,run_terminal.end)
+                        check_resource(limit)
                     binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session,
                                    exchange=http.cleanup_exchange)
-                    receipt=(run_terminal(runtime,session,http.cleanup_exchange) if run_terminal
+                    receipt=(run_terminal(runtime,session,http.cleanup_exchange,limit) if run_terminal
                              else trusted_receipt(runtime,lease,session))
                     require(terminal_confirmed(receipt, **binding),
                             'driver_helper_terminal_unverified')
-                    if check_resource:check_resource()
+                    if check_resource:
+                        check_resource(limit)
+                        require(time.monotonic()<limit,'driver_run_provider_deadline')
                 except BaseException as exc:
                     clean = False
                     cleanup_failure('helper_terminal', exc, 'driver_helper_terminal_unverified')
@@ -261,6 +267,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
                for phase,exc,reason in cleanup_errors]
     cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,
+                          delete_accepted=getattr(http,'delete_accepted',False) is True,
                           watchdog_expired=bool(watchdog and watchdog.expired),
                           quarantined=not state['clean'],clean=state['clean'])
     if error is not None:
