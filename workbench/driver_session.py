@@ -207,16 +207,26 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             except BaseException as exc:
                 clean=False
                 cleanup_failure('resource_binding_exit',exc,'driver_binding_exit_unverified')
+            # A successful DELETE and terminal witness do not outrank the
+            # persistent lease verdict (including exception unwinding).
+            if clean:
+                try:
+                    lease.finish(cleanup_confirmed=True, transport_quarantined=False,
+                                 server_stopped=True, require_clean=True)
+                except BaseException as exc:
+                    clean=False
+                    cleanup_failure('lease_finish',exc,'driver_lease_unverified')
             state["clean"] = clean
             try:
                 record_final(root,profile,runtime,create_attempted=create_attempted,session=session,http=http,
                              cleanup_confirmed=cleanup_confirmed,no_creation_sent=no_creation_sent,clean=clean)
                 journal.append("health", status="finished" if clean else "quarantined")
-                if clean:
-                    lease.finish(cleanup_confirmed=True, transport_quarantined=False, server_stopped=True)
             except BaseException as exc:
                 state['clean'] = False
                 cleanup_failure('lifecycle_finalize', exc)
+                if clean:
+                    try:lease.write_state('active',phase='lifecycle_finalize_failed')
+                    except BaseException as rollback:cleanup_failure('lease_restore',rollback)
     details = [dict(phase=phase,type=type(exc).__name__,**({'reason':reason} if reason else {}))
                for phase,exc,reason in cleanup_errors]
     cleanup_status = dict(delete_confirmed=cleanup_confirmed,server_stopped=stopped,

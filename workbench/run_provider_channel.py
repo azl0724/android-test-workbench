@@ -50,6 +50,9 @@ class RunProviderChannel:
             if not 0<n<=16384:raise ValueError('driver_run_provider_frame')
             reply=json.loads(read(n))
             remaining()
+            if (operation=='release' and type(reply) is list and len(reply)==3
+                    and type(reply[0]) is int and reply[:2]==[self.seq,operation] and reply[2] is False):
+                raise ValueError('driver_run_release_denied')
             if (type(reply)!=list or len(reply)!=3 or type(reply[0])!=int or
                     reply[:2]!=[self.seq,operation] or
                     (type(reply[2]) is not dict if operation=='terminal' else reply[2] is not True)):
@@ -64,9 +67,18 @@ class RunProviderChannel:
         self.exchange(begin,fields,end)
         try:yield
         except BaseException as first:
+            receipt={'status':'not_sent','reason':'channel_closed'}
             if self.sock.fileno()>=0:
-                try:self.exchange(finish,{},end)
-                except Exception as cleanup:first.add_note(f'{finish}: {type(cleanup).__name__}')
+                try:
+                    self.exchange(finish,{},end)
+                    receipt={'status':'confirmed'}
+                except BaseException as cleanup:
+                    first.add_note(f'{finish}: {type(cleanup).__name__}')
+                    denied=isinstance(cleanup,ValueError) and str(cleanup)=='driver_run_release_denied'
+                    receipt={'status':'denied' if denied else 'unconfirmed',
+                             'reason':'driver_run_release_denied' if denied else type(cleanup).__name__}
+            if finish=='release':
+                first.driver_provider_release=receipt
             raise
         else:
             if self.sock.fileno()<0:raise ValueError('driver_run_provider_closed')

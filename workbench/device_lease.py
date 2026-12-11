@@ -170,10 +170,12 @@ class DeviceLease:
             self.release()
             raise
 
-    def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
+    def finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped, require_clean=False):
         with self._verification_lock:
-            self._finish(cleanup_confirmed=cleanup_confirmed,transport_quarantined=transport_quarantined,
-                         server_stopped=server_stopped)
+            clean = self._finish(cleanup_confirmed=cleanup_confirmed,transport_quarantined=transport_quarantined,
+                                 server_stopped=server_stopped)
+            if require_clean and clean is not True:
+                raise LeaseBlocked("lease_finish_quarantined")
 
     def _finish(self, *, cleanup_confirmed, transport_quarantined, server_stopped):
         if not self.acquired or self.finished:
@@ -186,9 +188,18 @@ class DeviceLease:
             self.write_state("active",phase="finish_with_pending_exception")
             self.finished=True
             self.verification_key=None
-            return
-        self.write_state("clean")
+            return False
+        try:
+            self.write_state("clean")
+        except BaseException as first:
+            # replace may have succeeded before directory synchronization failed.
+            try:
+                self.write_state("active", phase="finish_write_failed")
+            except BaseException as rollback:
+                first.add_note("lease_restore_failed: " + type(rollback).__name__)
+            raise
         self.finished = True
+        return True
 
     def release(self):
         with self._verification_lock:

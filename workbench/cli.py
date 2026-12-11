@@ -252,6 +252,10 @@ def execute(args, device_factory=AndroidDevice):
                     result["validation"][field].extend(checked[field])
     except (Exception, KeyboardInterrupt) as error:
         result["errors"].append(str(error) or type(error).__name__)
+        if getattr(error,'driver_provider_release',None):
+            # Reservation release is independent of local lease quarantine.
+            result['provider_release'] = error.driver_provider_release
+            result['cleanup_status'] = dict(clean=False,quarantined=True)
         if getattr(error,'driver_cleanup_errors',None):
             result['cleanup_errors'] = error.driver_cleanup_errors
         if getattr(error,'driver_cleanup_status',None):

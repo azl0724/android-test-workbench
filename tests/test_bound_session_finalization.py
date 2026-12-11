@@ -115,10 +115,27 @@ class FinalizationTests(unittest.TestCase):
                 s.enter_context(patch('workbench.driver_session.'+name))
             s.enter_context(patch('workbench.driver_session.verify_preinstalled_helpers',return_value=pending))
             s.enter_context(patch('workbench.driver_session.ManagedAppium',return_value=Runtime()))
-            if mode!='late_prepare':s.enter_context(patch('workbench.run_resource.bound_run',binding))
+            if mode=='write':
+                original=DeviceLease.write_state
+                def write(obj,status,**kw):
+                    if status=='clean':raise OSError('fixture clean write failed')
+                    original(obj,status,**kw)
+                s.enter_context(patch.object(DeviceLease,'write_state',write))
+            if mode.startswith('deny'):
+                native=s.enter_context(patch('workbench._mac_attended',create=True))
+                native.console_session.return_value=1
+                native.perform_run_resource.side_effect=ValueError('attended_not_authorized')
+                peer.settimeout(1)
+                for seq,op in enumerate(('reserve','ready','release'),1):
+                    if op=='release' and mode=='deny_eof':
+                        peer.shutdown(socket.SHUT_WR)
+                        break
+                    reply=json.dumps([seq,op,op!='release' or mode=='deny_ok']).encode()
+                    peer.sendall(struct.pack('!I',len(reply))+reply)
+            elif mode!='late_prepare':s.enter_context(patch('workbench.run_resource.bound_run',binding))
             else:
                 never=s.enter_context(patch('workbench._mac_attended',create=True))
-            s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode=='both' else None,
+            s.enter_context(patch('workbench.cli.explore',side_effect=ValueError('first-work') if mode in ('both','work') else None,
                                   return_value=dict(pages=[{'id':'home','title':'Fixture'}],coverage=[],issues=[])))
             if mode.startswith('late'):
                 worker=threading.Thread(target=slow,daemon=True);worker.start()
@@ -139,6 +156,21 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(requests,[])
             clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
             self.assertEqual(json.loads(next(lease.directory.glob('*.state')).read_text())['status'],'clean' if clean else 'active')
+            if not clean:
+                with self.assertRaisesRegex(ValueError,'device_quarantined'):
+                    with DeviceLease(e.profile['serial']):self.fail('unexpected admission')
+            if mode.startswith('deny'):
+                native.perform_run_resource.assert_called_once()
+                self.assertEqual((requests,runtime_entries),([],[]))
+                for seq,op in enumerate(('reserve','ready','release'),1):
+                    n,=struct.unpack('!I',peer.recv(4))
+                    self.assertEqual(json.loads(peer.recv(n))[:2],[seq,op])
+                self.assertEqual(peer.recv(1),b'')
+                self.assertEqual(report['errors'],['attended_not_authorized'])
+                verdict={'deny_ok':'confirmed','deny_refused':'denied','deny_eof':'unconfirmed'}
+                self.assertEqual(report['provider_release']['status'],verdict[mode])
+                self.assertTrue(report['cleanup_status']['quarantined'])
+                return
             if mode=='late_prepare':
                 self.assertEqual(peers,['reserve','ready']);self.assertEqual(requests,[])
                 self.assertEqual(phases,[]);self.assertEqual(runtime_entries,[])
@@ -146,6 +178,15 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(report['errors'],['driver_run_provider_deadline']);return
             final=json.loads(next((e.root/'out').glob('*-driver-private/lifecycle-final.json')).read_bytes())
             self.assertEqual(final['clean_decision'],clean)
+            health=[json.loads(line)['data']['status'] for line in next((e.root/'out').glob('*-driver-private/journal.jsonl')).read_bytes().splitlines() if json.loads(line)['kind']=='health']
+            self.assertEqual(health[-1],'finished' if clean else 'quarantined')
+            if mode in ('work','write'):
+                self.assertEqual(requests,['POST','DELETE'])
+                self.assertTrue(report['cleanup_status']['quarantined'])
+                self.assertFalse(report['cleanup_status']['clean'])
+                self.assertEqual(report['errors'],['first-work' if mode=='work' else 'fixture clean write failed'])
+                self.assertEqual(report['cleanup_errors'][0]['phase'],'lease_finish')
+                return
             self.assertEqual(exit_states,['active'])
             if mode in ('invalid','late_send','lock_expired'):
                 self.assertEqual(requests,[]);self.assertTrue(final['transport_quarantined'] and final['no_creation_sent'])
@@ -164,6 +205,14 @@ class FinalizationTests(unittest.TestCase):
 
     def test_cases(self):
         for mode in ('ok','exit','both','invalid','late_prepare','late_send'):
+            with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_lease_verdict_precedes_success(self):
+        for mode in ('work','write','ok'):
+            with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_attended_denial_release_receipt(self):
+        for mode in ('deny_ok','deny_refused','deny_eof'):
             with self.subTest(mode=mode):self.exercise(mode)
 
     def test_binding_expires_while_waiting_for_send_lock(self):
