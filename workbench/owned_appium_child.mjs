@@ -1,5 +1,6 @@
 // No SDK, exposed driver registration, log-based authority or TCP fallback.
 import {registerHooks} from 'node:module';
+import {writeSync,closeSync} from 'node:fs';
 import {Socket} from 'node:net';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -21,7 +22,16 @@ const ctrl=new AbortController(), deadline=performance.now()+ms;
 setTimeout(()=>{ctrl.abort();process.exit(2);},ms).unref();
 const {default:appium}=await import('appium/driver.js');
 const {ownedRouter}=await import(pathToFileURL(join(core,'build/lib/uiautomator2-server/owned-routes.js')));
-const routes=ownedRouter(caps,ctrl.signal,deadline,fds.map(fd=>new Socket({fd:Number(fd)})));
+if (fds.length!==8) throw Error('invalid child descriptors');
+const receipts=fds.splice(6).map(Number);
+function witness(event) {
+  const fd=receipts.shift();
+  try {
+    const frame=Buffer.from(JSON.stringify(event));
+    if(frame.length>512 || writeSync(fd,frame)!==frame.length) throw Error('invalid receipt');
+  } finally { closeSync(fd); }
+}
+const routes=ownedRouter(caps,ctrl.signal,deadline,fds.map(fd=>new Socket({fd:Number(fd)})),witness);
 const server=await appium.server({port:{fd:Number(listener)},hostname:'127.0.0.1',
   basePath:'',allowCors:false,routeConfiguringFunction:routes});
 const address=server.address();

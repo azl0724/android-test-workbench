@@ -1,5 +1,5 @@
 """Detached, parent-bound host launcher. No authority to enroll or accept a run."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 import select
@@ -75,11 +75,15 @@ def launched(reader, bridge, caps, end, *, runtime=None):
     _require(sys.platform == 'darwin' and type(bridge) is PeerBridge)
     end = min(bridge.end, end)
     verify_code_before(reader.runtime, reader.candidate, reader.node, end, reader_core=reader.reader_core)
-    with bridge.child_pipes() as pipes, socket.socket() as listener:
+    from .router_witness import RouterWitness
+    with bridge.child_pipes() as pipes, socket.socket() as listener, ExitStack() as stack:
+        router=bridge.owner.router if runtime is not None else RouterWitness(stack,bridge)
+        _require(type(router) is RouterWitness and router.bridge is bridge and router.fds)
         listener.bind(('127.0.0.1', 0))
         listener.listen(8)
         port = listener.getsockname()[1]
-        fds = tuple(s.fileno() for s in (listener, *pipes))
+        fds = tuple(s.fileno() for s in (listener, *pipes)) + router.fds
+        router.fds = ()
         core = reader.reader_core.resolve(strict=True)
         cmd = ['/usr/bin/sandbox-exec', '-p', _POLICY, str(reader.node),
                str(core/'owned-appium-child.mjs'), str(reader.runtime), str(core), *map(str, fds)]
@@ -97,6 +101,7 @@ def launched(reader, bridge, caps, end, *, runtime=None):
                                              stderr=subprocess.DEVNULL)
                     if runtime is not None:
                         runtime.process=child
+                router.writers.close()
                 for s in (*pipes, listener, client):
                     s.close()
                 parent.settimeout(_remaining(end))

@@ -88,7 +88,7 @@ After reservation and attended selection, before starting the foreground
 owner, the run/retest binding builds a private reader copy from the
 verified runtime. It checks the original runtime, Node and server candidate,
 the three bundled APKs against the role-specific digests, and the extra
-reader tree (7d419087afb30ae82571a76747ce3f9cba288756d703158e88632173470eaee1).
+reader tree (ee9eb0ca877d48360fe9b319eab9ae0ed40b67f954fa54302de6f354fca9773d).
 The child loads that UiAutomator2Server core with its one constrained ADB
 object. Only the fixed measurement goes through its shell; the parent still
 owns both sockets and checks the exact command and reply. No registration,
@@ -168,7 +168,8 @@ sandbox (no outbound, bind or file writes). It does not invoke the SDK.
 The parent checks the child listener PID. Loopback is not authentication:
 two private dispatch pipes bind actual client ports and nonces, two carry
 the fixed peer exchanges, one serves observations and one orders lifecycle
-requests. Child output is not an Android receipt.
+requests. Two further one-shot pipes carry router receipts, not Android
+evidence. Each closes before the corresponding outer HTTP response.
 
 The station ticket must implement launch_peer(endpoint, transport, lease_key,
 deadline) as a bounded initiation returning a fresh opaque handle. The
@@ -179,6 +180,21 @@ return the same handle, generation and **inner** session id. No expected id
 is passed to that observer. The separate outer SessionWitness remains
 mandatory. A lost callback is uncertain, not permission to retry or stop by
 package. The station retains responsibility for its own pending instance.
+
+For observed-home deployments the activated ticket must also expose
+`observe_android(op, deadline)` for `started` and `terminal`. Missing
+support blocks before local confirmation. Return the actual instance and
+endpoint objects, lease verification key, integer transport, generation,
+inner session and observed event list (fields `instance`, `endpoint`,
+`lease`, `transport`, `generation`, `session`, `events`). Include the
+same six startup events in both samples. For terminal append
+`[peer_delete, generation]`, exit and both helpers' independent stop/idle
+events. Never supply an outer dispatch, expected session or HTTP nonce.
+The pinned child records the accepted method, nonce, port, outer ID and
+inner ID after the corresponding core operation. The coordinator joins
+these sources; SessionWitness checks the result against the actual client
+exchange and prior start. Neither a child exit nor a missing observation
+can fill an Android event. No receipt values are written to public reports.
 
     PYTHONPATH=tests python3.12 -m unittest -v test_peer_bridge
 

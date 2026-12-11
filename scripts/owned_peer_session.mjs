@@ -31,6 +31,13 @@ function current(server,s,phase) {
     performance.now() < s.deadline;
 }
 
+export function ownedSessionId(server,owner) {
+  const s=slots.get(server);
+  if (!s || s.owner!==owner || !['live','closed'].includes(s.phase) ||
+      !current(server,s,s.phase)) throw Error('route_a_invalid_owner');
+  return s.sessionId;
+}
+
 export function ownedProgress(server,owner) {
   const s=slots.get(server);
   if (!s || owner !== s.owner) throw Error('route_a_invalid_owner');

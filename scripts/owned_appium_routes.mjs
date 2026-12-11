@@ -7,7 +7,7 @@ import appium from 'appium/driver.js';
 import {validatePolicyCaps} from '../workbench-policy.js';
 import {UiAutomator2Server} from './core.js';
 import {attachWirePeer} from './owned-wire.js';
-import {ownedProgress} from './owned-peer.js';
+import {ownedProgress,ownedSessionId} from './owned-peer.js';
 
 const invalid = () => new Error('route_a_dispatch_unverified');
 
@@ -64,7 +64,7 @@ function observe(pipe,claim,station) {
 
 // All six sockets are inherited privately from one lease owner. No ADB
 // executable, stop operation, service address or launch command from HTTP.
-export function ownedRouter(expected, signal, deadline, pipes) {
+export function ownedRouter(expected, signal, deadline, pipes, witness) {
   if (pipes.length!==6 || new Set(pipes).size!==6 || !(signal instanceof AbortSignal) ||
       signal.aborted || !(deadline>performance.now() && deadline<=performance.now()+86400000))
     throw invalid();
@@ -101,10 +101,10 @@ export function ownedRouter(expected, signal, deadline, pipes) {
       return instance;
     }
   });
-  return lifecycleRoutes(core,station,expected,createAuth,deleteAuth,reads);
+  return lifecycleRoutes(core,station,expected,createAuth,deleteAuth,reads,witness);
 }
 
-export function lifecycleRoutes(core, station, expected, createPipe, deletePipe, reads) {
+export function lifecycleRoutes(core, station, expected, createPipe, deletePipe, reads, witness) {
   if (!(core instanceof UiAutomator2Server) || !Object.isFrozen(station)) throw invalid();
   for (const pipe of [createPipe,deletePipe,reads]) {
     if (!(pipe instanceof Socket) || claimed.has(pipe) || pipe.remoteAddress!==undefined ||
@@ -117,6 +117,11 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
     throw invalid();
   const owner = attachWirePeer(core,station);
   let phase='idle', session=null, pending=null;
+  let dispatch;
+  function publish(id) {
+    if (witness) witness([...dispatch,id,ownedSessionId(core,owner)]);
+    dispatch=undefined;
+  }
   const current = state => {
     if (station.signal.aborted || performance.now() >= station.deadline ||
         ownedProgress(core,owner).phase !== state) throw invalid();
@@ -168,6 +173,7 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
       await core.startSession({platformName:caps.platformName});
       current('live');
       session=id;
+      publish(id);
       phase='live';
       return [id,{platformName:caps.platformName,automationName:caps['appium:automationName']}];
     }
@@ -180,6 +186,7 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
       await core.deleteSession();
       current('closed');
       await super.deleteSession(id);
+      publish(id);
       phase='closed';
     }
   }
@@ -229,6 +236,7 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe,
       try {
         await confirm(creating?createPipe:deletePipe,req,nonce,station);
         current(creating?'idle':'live');
+        dispatch=[req.method,nonce,req.socket.localPort];
         phase=creating?'creating':'deleting';
       } catch {
         phase='uncertain';

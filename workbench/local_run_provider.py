@@ -62,6 +62,7 @@ class Coordinator:
         self.ticket = None
         self.authority = None
         self.cleanup_error = None
+        self.router = None
         self.used_nonce = None
         self.stable()
 
@@ -181,7 +182,8 @@ class Coordinator:
             else:
                 _require((self.state,op) in (('after','started'),('started','terminal')))
                 # Do not tell the station the expected session, nonce or generation.
-                answer=self.ticket.observe(op,self.end)
+                answer=(self.router.collect(op,self.end) if self.router is not None
+                        else self.ticket.observe(op,self.end))
                 _require(type(answer) is dict)
                 self.state=op
             self.current()

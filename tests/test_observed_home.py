@@ -14,7 +14,7 @@ from test_peer_bridge import Endpoint, Ticket, TARGET, POST, DELETE
 from test_station_deployment import enroll
 from workbench.cli import execute, fingerprint
 from workbench.owned_adb import _Endpoint
-from workbench.ui_http import DeadlineHTTP
+from helper_terminal_fixture import owned_end
 
 
 def setup_case(stack):
@@ -84,7 +84,7 @@ class ObservedHomeTests(unittest.TestCase):
     def test_owned_cli(self):
         for command,mode in (('run','nav-discover'),('run','home'),('retest','home'),
                              ('retest','wrong-start'),('run','wrong-session'),('run','wrong-peer'),
-                             ('retest','wrong-home')):
+                             ('retest','wrong-home'),('run','missing-terminal')):
             with self.subTest(command=command,mode=mode),ExitStack() as stack:
                 self.exercise(stack,command,mode)
 
@@ -128,19 +128,18 @@ class ObservedHomeTests(unittest.TestCase):
             station.events.append('bind')
             return sock.family==socket.AF_UNIX and tid==7
         station.bind=bind
-        # Only the test issuer consumes this synthetic trace. This exercises
-        # the join, not independent device-side witnessing.
-        request=DeadlineHTTP.request
-        def traced(http,method,path,*a,**kw):
-            value=request(http,method,path,*a,**kw)
-            if path=='/session':
-                station.url=f'http://127.0.0.1:{http.port}'
-                station.observed_session='/session/'+value['value']['sessionId']
-                station.creation=http.creation_nonce
-            elif method=='DELETE':
-                station.deletion=http.cleanup_exchange[1]
-            return value
-        stack.enter_context(patch.object(DeadlineHTTP,'request',traced))
+        # Synthetic Android observations only. No client IDs or dispatch nonces.
+        def observe_android(op,end):
+            station.events.append(op)
+            events=owned_end(None,None,None)['events']
+            for row in events[:4]:row[2]=station.key
+            if op=='started':events=events[:6]
+            else:events[6:8]=[['peer_delete','G']]
+            if mode=='missing-terminal' and op=='terminal':events.pop()
+            return dict(instance=station.handle,endpoint=station.endpoint,lease=station.key,
+                        transport=7,session='uia2-7',generation='G',events=events)
+        station.observe_android=observe_android
+        station.observe=lambda *_:self.fail('unexpected legacy observation')
         stack.enter_context(patch('workbench.run_resource.host_owner',owned))
         if mode=='wrong-peer':
             stack.enter_context(patch('workbench.mac_guest_preflight._peer',return_value=-1))
@@ -166,11 +165,11 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertLessEqual(2+len(guest.services),32) # version + selection
         final=json.loads((private/'lifecycle-final.json').read_bytes())
         self.assertTrue(final['server_stopped'])
-        if mode in ('wrong-start','wrong-session'):
+        if mode in ('wrong-start','wrong-session','missing-terminal'):
             self.assertEqual(code,2)
             self.assertTrue(data['cleanup_status']['quarantined'])
             self.assertFalse(final['clean_decision'])
-            self.assertNotIn('terminal',station.events)
+            self.assertEqual('terminal' in station.events,mode=='missing-terminal')
             return
         self.assertEqual(code,2 if mode=='wrong-home' else 0,data['errors'])
         self.assertEqual(final['server_returncode'],0)

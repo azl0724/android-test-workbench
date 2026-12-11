@@ -51,6 +51,12 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
         stack.callback(prepared.sock.close)
         stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
         prepared.exchange('ready',{},end)
+        from .station_deployment import _Deployment
+        coordinator=getattr(prepared,'coordinator',None)
+        if (coordinator and type(coordinator.plan.station) is _Deployment
+                and coordinator.plan.station.observed_caps
+                and not callable(getattr(coordinator.ticket,'observe_android',None))):
+            raise ValueError('driver_android_observer_unavailable')
         from . import _mac_attended as native
         if not callable(getattr(native,'perform_run_resource',None)):
             raise ValueError('driver_run_native_unavailable')
@@ -86,9 +92,10 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
                     raise ValueError('driver_peer_unverified')
                 from .driver_runtime import require_owned_downstream
                 bridge=binding[1].bridge
-                from .station_deployment import _Deployment
                 station=bridge.owner.plan.station if bridge else None
                 if sealed and type(station) is _Deployment and station.observed_caps:
+                    from .router_witness import RouterWitness
+                    bridge.owner.router=RouterWitness(stack,bridge)
                     require_owned_downstream(runtime,capabilities,end,bridge=bridge,reader=reader)
                 else:
                     require_owned_downstream(runtime,{**capabilities,**options},end)

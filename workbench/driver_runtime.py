@@ -222,7 +222,7 @@ def verify_code(runtime, candidate, node):
 def _verify_reader_core(runtime, root):
     # Additional detached host review input, never an alternative server pin.
     upstream=Path(runtime)/'node_modules/appium-uiautomator2-driver'
-    expected='7d419087afb30ae82571a76747ce3f9cba288756d703158e88632173470eaee1'
+    expected='ee9eb0ca877d48360fe9b319eab9ae0ed40b67f954fa54302de6f354fca9773d'
     if (root.is_symlink() or not (root/'node_modules').is_symlink() or
             tree_digest(root, {'node_modules': upstream/'node_modules'}) != expected):
         raise RuntimeMismatch('runtime_reader_core_drift')
