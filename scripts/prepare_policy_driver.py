@@ -130,8 +130,11 @@ def build(source, destination, *, route_a=False):
         manifest["variant"]="route-a-no-unowned-cleanup"
         peer=Path(__file__).with_name("owned_peer_session.mjs").read_bytes()
         manifest["peer_sha256"]=digest(peer)
+        wire=Path(__file__).with_name("owned_peer_wire.mjs").read_bytes()
+        manifest["wire_sha256"]=digest(wire)
         for base in ("lib","build/lib"):
             (destination/base/"uiautomator2-server/owned-peer.js").write_bytes(peer)
+            (destination/base/"uiautomator2-server/owned-wire.js").write_bytes(wire)
         (destination/"lib/uiautomator2-server/owned-peer.d.ts").write_text(
             "export function startOwned(server: object, caps: object): Promise<void>;\n"
             "export function finishOwned(server: object): Promise<void>;\n"

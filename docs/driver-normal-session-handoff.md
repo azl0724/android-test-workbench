@@ -253,3 +253,23 @@ and its identity; it is neither a deletion capability nor a release receipt.
 No later run sweeps or adopts it. Retain unmatched material for the
 original workspace custodian. A cleanup error is reported separately,
 without paths, and does not reverse the lease verdict.
+
+### Detached peer HTTP adapter (not a station)
+
+The review build includes owned-wire.js. A station must already own the
+scope, instrumentation instance and two independent single-use local streams.
+The adapter snapshots the exact 8.7.3 capabilities envelope and compares
+its SHA-256 to the station's expected creation digest before launch.
+The digest binds bytes, not authorization. It sends POST /session and one
+DELETE for the returned downstream ID, with no endpoint argument, TCP
+dial, automatic retry or redirect. Only complete HTTP 200 replies with a
+usable W3C ID and a null deletion value respectively count. Even then the
+separate matching instance exit is mandatory.
+
+The host checks run the actual detached core against Unix socketpairs
+with a scripted HTTP peer. These are not Android sockets or an issuer.
+The independently admitted broker must still mediate every final device
+send on the selected transport, own both ends of the handoff, observe
+actual Android start and termination, and confine other proxy commands.
+The normal server pin is unchanged; this adapter does not turn on a
+physical run or expose a new profile capability.

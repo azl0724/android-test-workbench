@@ -41,6 +41,9 @@ export async function startOwned(server,caps) {
   const s=slots.get(server);
   if (!current(server,s,'idle')) throw Error('route_a_guest_start_claim_unavailable');
   try {
+    s.phase='preparing';
+    s.owner.prepare?.(caps);
+    if (!current(server,s,'preparing')) throw Error('route_a_start_unverified');
     s.phase='launching';
     s.began='launch';
     const instance=await s.owner.launch(s.scope);
@@ -66,7 +69,7 @@ export async function startOwned(server,caps) {
 export async function finishOwned(server) {
   const s=slots.get(server);
   if (!current(server,s,'live')) {
-    if (s && ['idle','launching','opening','live'].includes(s.phase)) s.phase='uncertain';
+    if (s && ['idle','preparing','launching','opening','live'].includes(s.phase)) s.phase='uncertain';
     throw Error('route_a_terminal_owner_unverified');
   }
   try {

@@ -51,7 +51,7 @@ After reservation and attended selection, before starting the foreground
 owner, the run/retest binding builds a private reader copy from the
 verified runtime. It checks the original runtime, Node and server candidate,
 the three bundled APKs against the role-specific digests, and the extra
-reader tree (4a3fc2ef6ddd341f8f059a5d971208614149632294f0bf2468045a940dbc1851).
+reader tree (a2dfdc88443d08b2613b53003f3702bc1f7957e389389dc64994460ec26ab031).
 The child loads that UiAutomator2Server core with its one constrained ADB
 object. Only the fixed measurement goes through its shell; the parent still
 owns both sockets and checks the exact command and reply. No registration,
