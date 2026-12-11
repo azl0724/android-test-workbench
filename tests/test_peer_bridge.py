@@ -150,6 +150,8 @@ class Endpoint:
                             assert json.loads(body)==dict(strategy='-android uiautomator',multiple=True,context='',
                                 selector='new UiSelector().packageName("com.pengyou.cloneapp")')
                             self.observed.append('inventory')
+                            if self.mode=='nav-missing-return' and self.moves==['tap','back']:
+                                return
                             row={ELEMENT:'x',**{'attribute/'+field:'' for field in FIELDS}}
                             row.update({'attribute/package':'other' if self.mode=='foreign-row' else TARGET,
                                         'attribute/displayed':True,'attribute/content-desc':'home'})
@@ -161,7 +163,7 @@ class Endpoint:
                                         row['attribute/content-desc']='Unexpected'
                                 else:
                                     value.append({**row,ELEMENT:'link','attribute/content-desc':
-                                                  'Help' if self.mode=='nav-discover' else 'Open',
+                                                  'Help' if self.mode in ('nav-discover','nav-missing-return') else 'Open',
                                                   'attribute/enabled':True,'attribute/clickable':True})
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)

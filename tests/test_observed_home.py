@@ -84,7 +84,8 @@ class ObservedHomeTests(unittest.TestCase):
     def test_owned_cli(self):
         for command,mode in (('run','nav-discover'),('run','home'),('retest','home'),
                              ('retest','wrong-start'),('run','wrong-session'),('run','wrong-peer'),
-                             ('retest','wrong-home'),('run','missing-terminal')):
+                             ('retest','wrong-home'),('run','missing-terminal'),
+                             ('run','nav-missing-return')):
             with self.subTest(command=command,mode=mode),ExitStack() as stack:
                 self.exercise(stack,command,mode)
 
@@ -106,9 +107,9 @@ class ObservedHomeTests(unittest.TestCase):
             dict(id='one',kind='business_assertion',rule_id='home')],rule_hashes={'home':fingerprint(rule)})))
         extra=['--rules',str(rules)]
         if command=='retest':extra+=['--report',str(old),'--issue','one']
-        if mode=='nav-discover':extra=['--max-depth','1','--max-actions','1']
+        if mode.startswith('nav-'):extra=['--max-depth','1','--max-actions','1']
         args=f.args(command,extra)
-        guest=Endpoint('nav-discover')
+        guest=Endpoint(mode if mode.startswith('nav-') else 'nav-discover')
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
 
@@ -171,6 +172,31 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertFalse(final['clean_decision'])
             self.assertEqual('terminal' in station.events,mode=='missing-terminal')
             return
+        trace=data['observed_trace']
+        md=(folder/'coverage.md').read_text()
+        self.assertIn('同会话观察顺序',md)
+        self.assertFalse(list(folder.rglob('*.png')))
+        events=trace['events']
+        actions=[e for e in events if e['kind']=='acknowledged']
+        if mode.startswith('nav-'):
+            self.assertEqual(guest.moves,['tap','back'])
+            self.assertEqual([e['operation'] for e in actions],guest.moves)
+            self.assertTrue(events[0]['home_verified'])
+            for e in actions:
+                self.assertIn(e['dispatch_id'],md)
+                self.assertEqual(e['source_observation'],e['seq']-1)
+                self.assertEqual(e['cause'],'unverified')
+            self.assertNotEqual(events[actions[0]['next_observation']-1]['page'],events[0]['page'])
+            if mode=='nav-missing-return':
+                self.assertEqual(code,2)
+                self.assertIsNone(actions[-1]['next_observation'])
+                self.assertIn('后续页面待证',md)
+                self.assertEqual(events[-1],actions[-1])
+                return
+            self.assertTrue(events[-1]['home_verified'])
+            self.assertEqual(events[actions[-1]['next_observation']-1]['page'],events[0]['page'])
+        else:
+            self.assertFalse(actions)
         self.assertEqual(code,2 if mode=='wrong-home' else 0,data['errors'])
         self.assertEqual(final['server_returncode'],0)
         self.assertTrue(final['clean_decision'] and final['cleanup_acknowledged'])
@@ -181,6 +207,9 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertEqual(len(data['exploration']['pages']),2)
             seen=data['exploration']['coverage'][0]['return_observation']
             tap=data['exploration']['coverage'][0]['action_receipt']
+            self.assertEqual(tap['session'],trace['session'])
+            self.assertEqual(tap['dispatch_id'],actions[0]['dispatch_id'])
+            self.assertEqual(seen['receipt']['dispatch_id'],actions[1]['dispatch_id'])
             self.assertEqual(tap['session'],seen['receipt']['session'])
             self.assertNotEqual(tap['dispatch_id'],seen['receipt']['dispatch_id'])
             self.assertTrue(seen['home_observed'])

@@ -87,6 +87,25 @@ def _attempt_line(i, item):
     return " · ".join(parts)
 
 
+def _trace_lines(trace):
+    lines = ["", "## 同会话观察顺序", "",
+             "仅记录目标应用可见控件的结构投影；窗口像素归属未证，未截图。"
+             "动作确认与后续观察分列，因果未证。", ""]
+    for event in trace['events']:
+        seq = _literal(event['seq'])
+        if event['kind']=='snapshot':
+            home = {True:' · 首页匹配', False:' · 与首页不符'}.get(event.get('home_verified'),'')
+            lines.append(f"- {seq} 观察 {_literal(event['links']['inventory'])}{home} · "
+                         f"结构 XML 摘要 {_literal(event['sha256'])}")
+        elif event['kind']=='acknowledged':
+            nxt = event['next_observation']
+            after = '后续页面待证' if nxt is None else '随后观察 '+_literal(nxt)
+            lines.append(f"- {seq} {_literal(event['operation'])} 获确认 "
+                         f"{_literal(event['dispatch_id'])} · 前序观察 "
+                         f"{_literal(event['source_observation'])} · {after}")
+    return lines
+
+
 def _coverage(folder, data):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
@@ -103,6 +122,8 @@ def _coverage(folder, data):
     if exploration.get("limits"):
         lines.append("运行预算：" + "，".join(f"{_literal(LIMITS.get(k, k))} {_literal(v)}"
                                               for k, v in exploration["limits"].items()) + "。")
+    if data.get('observed_trace'):
+        lines += _trace_lines(data['observed_trace'])
     lines += ["", "## 业务功能验证", ""]
     if not rules:
         lines.append("暂无业务规则结果。")

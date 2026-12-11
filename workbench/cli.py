@@ -114,6 +114,9 @@ class Evidence:
         self.count = 0
 
     def __call__(self, label, xml=None):
+        if getattr(self.device,'observed_home',False) is True:
+            self.notes.append("本轮仅保存已观察的结构投影，未另读页面或采集屏幕像素。")
+            return []
         self.count += 1
         prefix = f"{self.count:03}-" + re.sub(r"[^A-Za-z0-9_-]", "-", label)[:70]
         paths = []
@@ -235,6 +238,8 @@ def execute(args, device_factory=AndroidDevice):
             raise ValueError('driver_lifecycle_unverified: no session created')
         with device_factory(package, serial=args.serial) as device:
             result["environment"] = dict(device.metadata)
+            if getattr(device,'observed_home',False) is True:
+                result['observed_trace'] = device.observer.trace.report
             capture = Evidence(root, device)
             result["evidence_notes"] = capture.notes
             if args.command == "run":

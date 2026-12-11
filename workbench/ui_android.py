@@ -68,6 +68,9 @@ class AndroidExplorerTransport:
                 if not isinstance(response, dict) or "value" not in response or response["value"] is not None:
                     raise Halt("action_acknowledgement_missing")
                 command = self.http.last_completed_dispatch
+                trace = getattr(self.observer, 'trace', None)
+                if trace is not None and op in ('tap', 'back'):
+                    trace.acknowledged(op, key, command)
             if op == "restart":
                 self.observer.wait_target()
             destination = self.observer.snapshot()

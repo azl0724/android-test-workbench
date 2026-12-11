@@ -238,3 +238,24 @@ Appium routes and lifecycle ledger. The test substitutes toolchain
 validation, local confirmation, enrollment, Android transport and station
 observations. Its trace is not independent device evidence. The finite
 connection budget is a ceiling; exhaustion must not open a fallback.
+
+### Reading a private observed-home report
+
+Only the protected observed-home mode attaches `observed_trace` to
+`report.json`. It records the session fingerprint and **observations**,
+not unique pages. Each completed, package-guarded inventory includes
+the before/inventory/after dispatch IDs, the existing page fingerprint
+and inline UTF-8 XML with its SHA-256. This is a flat structural projection:
+node order and four recognized boolean flags only, no element handles,
+labels, selector strings, bounds, raw page source or pixels. The digest
+of this reduced XML is not a page identity. Read the report privately:
+other sections can contain application labels. Failed checks use the
+same observations rather than making an extra source or screenshot call.
+
+An acknowledged action links the last complete observation and the next
+complete observation, if any, by sequence. Missing action replies do not
+establish non-dispatch. An interrupted observation after a confirmed Back
+leaves the confirmation intact and the following page unknown. A home
+match records a check, not the cause of the transition. The coverage
+Markdown presents that order separately from business verdicts. This is
+in-memory reporting through CLI finalization, not crash recovery.

@@ -159,6 +159,7 @@ class ScopedLegacyDevice:
         field,value=self.profile['home_anchor']
         require(sum(n[field]==value for _,n in self.observer.nodes)==1,'driver_home_mismatch')
         self._home=fingerprint([n for _,n in self.observer.nodes])
+        self.observer.trace.last['home_verified']=True
         return xml
 
     def observed_entry(self,step):
@@ -170,6 +171,7 @@ class ScopedLegacyDevice:
     def observed_return(self):
         receipt=self.rule_back()
         page=fingerprint([n for _,n in self.observer.nodes])
+        self.observer.trace.last['home_verified']=page==self._home
         return dict(receipt=receipt,home_observed=page==self._home,
                     observation=dict(self.observer.last_links),cause='unverified')
 
@@ -202,6 +204,9 @@ class ScopedLegacyDevice:
             self.session = '/session/'+quote(session,safe='')
             self.observer = ScopedObserver(self.http,session,self.package,
                 navigation=[tuple(s) for s in self.profile['navigation']],anchors=[tuple(self.profile['home_anchor'])])
+            if self.observed_home:
+                from .observed_trace import ObservedTrace
+                self.observer.trace=ObservedTrace(self.session.split('/')[2])
             self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal)
             return self
         except BaseException as first:

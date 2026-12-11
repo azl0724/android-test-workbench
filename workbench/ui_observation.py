@@ -11,6 +11,7 @@ from .ui_viewport import viewport_identity
 
 class ScopedObserver:
     identity_version = "package-elements/1"
+    trace = None
 
     def __init__(self, http, session_id, package, *, navigation=(), anchors=(), max_elements=100):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+", package):
@@ -97,6 +98,8 @@ class ScopedObserver:
         self.elements = elements
         self.nodes = nodes
         self.last_links = dict(before=before, inventory=inventory, after=after)
+        if self.trace is not None:
+            self.trace.snapshot(self, page)
         views = 2 if any(node["scrollable"] in (True, "true") for _, node in nodes) else 1
         return dict(allowed=True, page=page, viewport=0, views=views, same_page_scroll=False,
                     controls=controls, anchors=sorted(set(markers)))
