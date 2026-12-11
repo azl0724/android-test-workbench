@@ -93,6 +93,7 @@ class TransportLedger:
     """Private durable wire facts, never a page/coverage/success report."""
     def __init__(self, root):
         self.root, self.seq = root, 0
+        self._issued=0
         self.finalized = False
         fd = os.open(root/'journal.jsonl', os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o600)
         self.stream = os.fdopen(fd,'w+')
@@ -101,12 +102,16 @@ class TransportLedger:
         if kind=='health' and data.get('status')=='finished':
             data['requires_commit']=self.decision
         start=self.stream.tell()
-        ordinal=self.seq+1
-        self.stream.write(json.dumps(dict(event_seq=ordinal,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n')
+        ordinal=self._issued+1
+        row=json.dumps(dict(event_seq=ordinal,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n'
+        # Reserve before the first possible write. Even an interrupted or
+        # unconfirmed row may be visible; finalization must not reuse its ID.
+        self._issued=ordinal
+        self.stream.write(row)
         self.stream.flush()
         try:
             os.fsync(self.stream.fileno())
-            self.seq=ordinal
+            if self.seq==ordinal-1:self.seq=ordinal
         except BaseException as first:
             if isinstance(first,KeyboardInterrupt) and (
                     kind=='intent' and data.get('layer')=='semantic' or
@@ -115,7 +120,9 @@ class TransportLedger:
                 # advances. Seal these same flushed bytes, not a new row.
                 try:
                     os.fsync(self.stream.fileno())
-                    self.seq=ordinal
+                    # A later fsync does not adjudicate an earlier missing
+                    # acknowledgement. seq denotes the confirmed prefix.
+                    if self.seq==ordinal-1:self.seq=ordinal
                 except (Exception,KeyboardInterrupt) as secondary:
                     first.driver_cleanup_errors=[dict(phase='journal_resync',
                         type=type(secondary).__name__,reason='journal_resync_failed')]

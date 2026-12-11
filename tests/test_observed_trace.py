@@ -36,6 +36,10 @@ class TraceTests(unittest.TestCase):
                     self.assertEqual(journal.seq,int(reseal))
                     self.assertEqual(len((Path(directory)/'journal.jsonl').read_bytes().splitlines()),1)
                     if not reseal:self.assertEqual(err.exception.driver_cleanup_errors[0]['phase'],'journal_resync')
+                    self.assertEqual(journal.finalize(),[])
+                    rows=[json.loads(line) for line in (Path(directory)/'journal.jsonl').read_bytes().splitlines()]
+                    self.assertEqual([(r['kind'],r['event_seq']) for r in rows],[('terminal',1),('finish',2)])
+                    self.assertEqual(journal.seq,2 if reseal else 0)
                 finally:journal.close()
 
     def test_only_one_matching_durable_navigation_counts(self):

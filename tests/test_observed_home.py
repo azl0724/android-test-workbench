@@ -149,6 +149,12 @@ class ObservedHomeTests(unittest.TestCase):
         for mode in ('nav-log-sync','nav-log-intent','nav-log-part','nav-log-ordinary'):
             with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
 
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_interrupted_resync_through_finish(self):
+        for mode in ('nav-log-nosync','nav-log-sync'):
+            with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
+
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
         if mode=='diagnostic-closed':
@@ -193,11 +199,14 @@ class ObservedHomeTests(unittest.TestCase):
                 nonlocal physical
                 if kind=='intent' and data.get('command',{}).get('kind')=='back':
                     physical=data['dispatch_id']
-                if mode=='nav-log-sync' and physical and kind=='terminal' and data['dispatch_id']==physical:
+                if mode in ('nav-log-sync','nav-log-nosync') and physical and kind=='terminal' and data['dispatch_id']==physical:
                     sync=os.fsync
                     once=True
                     def durable(fd):
                         nonlocal once
+                        if not once and mode=='nav-log-nosync':
+                            import errno
+                            raise OSError(errno.EIO,'fixture resync failure')
                         sync(fd)
                         if once:
                             once=False
@@ -341,12 +350,13 @@ class ObservedHomeTests(unittest.TestCase):
                 self.assertEqual([d['phase'] for d in data['cleanup_errors'][:2]],['http_terminal','semantic_terminal'])
                 for output in (md,html):self.assertIn('返回动作首错：execution_unknown',output)
             else:self.assertEqual(data['errors'],['KeyboardInterrupt'])
-            sent=mode in ('nav-log-confirmed','nav-log-duplicate','nav-log-sync','nav-log-ordinary')
+            sent=mode in ('nav-log-confirmed','nav-log-duplicate','nav-log-sync','nav-log-nosync','nav-log-ordinary')
             self.assertEqual(guest.moves,['tap','back'] if sent else ['tap'])
             last=events[-1]
             self.assertEqual((last['operation'],last['next_observation']),('back',None))
             expected={'nav-log-confirmed':('acknowledged','获确认'),'nav-log-duplicate':('execution_unknown','动作结果未知')}
             expected.update({'nav-log-sync':expected['nav-log-confirmed'],'nav-log-ordinary':expected['nav-log-duplicate'],
+                             'nav-log-nosync':expected['nav-log-duplicate'],
                              'nav-log-part':expected['nav-log-duplicate']})
             kind,label=expected.get(mode,('not_sent','下游动作未发送'))
             self.assertEqual(last['kind'],kind)
@@ -357,8 +367,15 @@ class ObservedHomeTests(unittest.TestCase):
                 self.assertIn('返回获确认',html)
                 self.assertIn('后续页面待证',html)
             else:self.assertNotIn('返回获确认',html)
-            if mode in ('nav-log-duplicate','nav-log-part','nav-log-ordinary'):
+            if mode in ('nav-log-duplicate','nav-log-part','nav-log-ordinary','nav-log-nosync'):
                 self.assertTrue(data['cleanup_status']['quarantined'])
+            if mode in ('nav-log-nosync','nav-log-sync'):
+                rows=[json.loads(line) for line in (private/'journal.jsonl').read_bytes().splitlines()]
+                self.assertEqual(rows[-1]['kind'],'finish')
+                if mode=='nav-log-nosync':
+                    self.assertIn(dict(phase='journal_resync',type='OSError',reason='journal_resync_failed'),
+                                  data['cleanup_errors'])
+                self.assertEqual([r['event_seq'] for r in rows],list(range(1,len(rows)+1)))
             if mode=='nav-log-part':
                 self.assertEqual(last['downstream_write'],'unknown')
                 self.assertEqual(guest.observed.count('incomplete-back-frame'),1)
