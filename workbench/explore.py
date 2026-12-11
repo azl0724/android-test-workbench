@@ -396,7 +396,8 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                     try:
                         coverage[-1]['return_observation']=device.observed_return()
                     except Exception as error:
-                        coverage[-1]['return_observation']={'home_observed':None,'error':type(error).__name__}
+                        from .driver_errors import public_action_reason
+                        coverage[-1]['return_observation']={'home_observed':None,'error':public_action_reason(error)}
     return result()
 
 

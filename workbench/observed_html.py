@@ -139,5 +139,7 @@ def render(data):
                          f'<p>前序{link("source_observation",seq-1)} · '
                          f'后续页面{link("next_observation",seq+1)} · 因果未证</p></article>')
     if trace.get('accounting_errors'):
+        from .observed_trace import action_error_lines
+        parts.extend('<p>'+line+'</p>' for line in action_error_lines(trace))
         parts.append('<p>动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。</p>')
     return '\n'.join([*parts, '</body></html>\n'])

@@ -114,6 +114,8 @@ def _trace_lines(trace):
                          f"{_literal(event['dispatch_id'])} · 前序观察 "
                          f"{_literal(event['source_observation'])} · {after}")
     if trace.get('accounting_errors'):
+        from .observed_trace import action_error_lines
+        lines.extend(action_error_lines(trace))
         lines.append('动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。')
     return lines
 

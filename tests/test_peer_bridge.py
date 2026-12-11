@@ -136,6 +136,12 @@ class Endpoint:
                     first,body=(DELETE,b'') if self.requests else (POST,BODY)
                     if self.observed:
                         from workbench.peer_bridge import _frame
+                        if self.mode=='nav-partial-back' and self.moves==['tap'] and not cleanup:
+                            prefix=peer.recv(4,socket.MSG_PEEK|socket.MSG_WAITALL)
+                            if getattr(self,'partial_back',False):
+                                assert prefix==b'POST' and _recv(peer,4,end)==prefix and peer.recv(1)==b''
+                                self.observed.append('incomplete-back-frame')
+                                return
                         request,_,body=_frame(peer,end)
                         if request==DELETE:
                             assert cleanup
@@ -176,7 +182,7 @@ class Endpoint:
                                         row['attribute/content-desc']='Unexpected'
                                 else:
                                     value.append({**row,ELEMENT:'link','attribute/content-desc':
-                                                  'Help' if self.mode in ('nav-discover','nav-missing-return',
+                                                  'Help' if self.mode in ('nav-discover','nav-missing-return','nav-partial-back',
                                                       'nav-no-tap-reply','nav-no-back-reply') else 'Open',
                                                   'attribute/enabled':True,'attribute/clickable':True})
                                     if self.mode.startswith('nav-alias-'):

@@ -299,7 +299,8 @@ class DeadlineHTTP:
                 interrupted = True
             except (OSError, ValueError, http.client.HTTPException, Halt):
                 if awaiting_commit:
-                    status,failure='not_sent_binding_invalid','driver_run_binding_unverified'
+                    if status!='not_sent_binding_invalid':
+                        status,failure='not_sent_binding_invalid','driver_run_binding_unverified'
                     self.quarantined=True
                 # Connection/send uncertainty never becomes a successful action.
                 if status!='not_sent_binding_invalid':failure = "execution_unknown"

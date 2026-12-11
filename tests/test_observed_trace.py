@@ -12,6 +12,32 @@ from workbench.report import _trace_lines
 
 
 class TraceTests(unittest.TestCase):
+    def test_sync_interrupt_reseals_same_row_without_another_dispatch(self):
+        import os, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from workbench.driver_entry import TransportLedger
+        for reseal in (True,False):
+            with self.subTest(reseal=reseal), tempfile.TemporaryDirectory() as directory:
+                journal=TransportLedger(Path(directory))
+                real_sync=os.fsync
+                calls=[]
+                def sync(fd):
+                    calls.append(fd)
+                    if len(calls)==1:
+                        real_sync(fd)
+                        raise KeyboardInterrupt
+                    if not reseal:raise OSError('private')
+                    real_sync(fd)
+                try:
+                    with patch.object(os,'fsync',sync), self.assertRaises(KeyboardInterrupt) as err:
+                        journal.append('terminal',status='completed',dispatch_id='http-2')
+                    self.assertEqual(calls,[journal.stream.fileno()]*2)
+                    self.assertEqual(journal.seq,int(reseal))
+                    self.assertEqual(len((Path(directory)/'journal.jsonl').read_bytes().splitlines()),1)
+                    if not reseal:self.assertEqual(err.exception.driver_cleanup_errors[0]['phase'],'journal_resync')
+                finally:journal.close()
+
     def test_only_one_matching_durable_navigation_counts(self):
         import tempfile
         from pathlib import Path

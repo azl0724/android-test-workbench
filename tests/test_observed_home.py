@@ -143,6 +143,12 @@ class ObservedHomeTests(unittest.TestCase):
         for mode in ('nav-log-confirmed','nav-log-duplicate','nav-log-unsent','nav-log-double'):
             with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
 
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_action_receipt_boundaries(self):
+        for mode in ('nav-log-sync','nav-log-intent','nav-log-part','nav-log-ordinary'):
+            with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
+
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
         if mode=='diagnostic-closed':
@@ -187,10 +193,22 @@ class ObservedHomeTests(unittest.TestCase):
                 nonlocal physical
                 if kind=='intent' and data.get('command',{}).get('kind')=='back':
                     physical=data['dispatch_id']
-                if mode=='nav-log-double' and physical and kind=='terminal':
+                if mode=='nav-log-sync' and physical and kind=='terminal' and data['dispatch_id']==physical:
+                    sync=os.fsync
+                    once=True
+                    def durable(fd):
+                        nonlocal once
+                        sync(fd)
+                        if once:
+                            once=False
+                            signal.raise_signal(signal.SIGINT)
+                    with patch.object(os,'fsync',durable):return append(journal,kind,**data)
+                if mode in ('nav-log-double','nav-log-ordinary') and physical and kind=='terminal':
                     if data['dispatch_id']==physical or data['dispatch_id'].startswith('semantic-'):
                         raise OSError('private-secondary')
                 value=append(journal,kind,**data)
+                if mode=='nav-log-intent' and kind=='intent' and data.get('operation')=='back':
+                    signal.raise_signal(signal.SIGINT)
                 if mode in ('nav-log-confirmed','nav-log-duplicate') and physical and kind=='terminal' and data['dispatch_id']==physical:
                     if mode=='nav-log-duplicate':append(journal,kind,**data)
                     signal.raise_signal(signal.SIGINT)
@@ -202,9 +220,20 @@ class ObservedHomeTests(unittest.TestCase):
                 return result
             stack.enter_context(patch.object(TransportLedger,'append',ledger))
             stack.enter_context(patch.object(Observations,'prepare',prep))
+            if mode=='nav-log-part':
+                send=socket.socket.send
+                def short(sock,frame,*args):
+                    if frame.startswith(b'POST /session/uia2-7/back '):
+                        guest.partial_back=True
+                        send(sock,frame[:4],*args)
+                        signal.raise_signal(signal.SIGINT)
+                    return send(sock,frame,*args)
+                stack.enter_context(patch.object(socket.socket,'send',short))
         guest=Endpoint(mode if mode.startswith('nav-') and mode!='nav-outer-interrupted' and
                        not mode.startswith('nav-log-') else 'nav-discover')
         guest.busy_at={'busy-before':'baseline','busy-after':'terminal'}.get(mode)
+        if mode=='nav-log-ordinary':guest.mode='nav-no-back-reply'
+        if mode=='nav-log-part':guest.mode='nav-partial-back'
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
 
@@ -304,22 +333,35 @@ class ObservedHomeTests(unittest.TestCase):
         actions=[e for e in events if e['kind']=='acknowledged']
         uncertain=[e for e in events if e['kind']=='execution_unknown']
         if mode.startswith('nav-log-'):
-            self.assertEqual((code,data['errors']),(2,['KeyboardInterrupt']))
-            sent=mode in ('nav-log-confirmed','nav-log-duplicate')
+            self.assertEqual(code,2)
+            if mode=='nav-log-ordinary':
+                self.assertEqual(data['errors'][0],'execution_unknown')
+                row=data['exploration']['coverage'][0]['return_observation']
+                self.assertEqual(row,{'home_observed':None,'error':'execution_unknown'})
+                self.assertEqual([d['phase'] for d in data['cleanup_errors'][:2]],['http_terminal','semantic_terminal'])
+                for output in (md,html):self.assertIn('返回动作首错：execution_unknown',output)
+            else:self.assertEqual(data['errors'],['KeyboardInterrupt'])
+            sent=mode in ('nav-log-confirmed','nav-log-duplicate','nav-log-sync','nav-log-ordinary')
             self.assertEqual(guest.moves,['tap','back'] if sent else ['tap'])
             last=events[-1]
             self.assertEqual((last['operation'],last['next_observation']),('back',None))
             expected={'nav-log-confirmed':('acknowledged','获确认'),'nav-log-duplicate':('execution_unknown','动作结果未知')}
+            expected.update({'nav-log-sync':expected['nav-log-confirmed'],'nav-log-ordinary':expected['nav-log-duplicate'],
+                             'nav-log-part':expected['nav-log-duplicate']})
             kind,label=expected.get(mode,('not_sent','下游动作未发送'))
             self.assertEqual(last['kind'],kind)
             for output in (html,md):
                 self.assertIn(label,output)
-                self.assertIn(last['dispatch_id'],output)
-            if mode=='nav-log-confirmed':
+                self.assertIn(last['dispatch_id'] or '无动作 HTTP 编号',output)
+            if mode in ('nav-log-confirmed','nav-log-sync'):
                 self.assertIn('返回获确认',html)
                 self.assertIn('后续页面待证',html)
             else:self.assertNotIn('返回获确认',html)
-            if mode=='nav-log-duplicate':self.assertTrue(data['cleanup_status']['quarantined'])
+            if mode in ('nav-log-duplicate','nav-log-part','nav-log-ordinary'):
+                self.assertTrue(data['cleanup_status']['quarantined'])
+            if mode=='nav-log-part':
+                self.assertEqual(last['downstream_write'],'unknown')
+                self.assertEqual(guest.observed.count('incomplete-back-frame'),1)
             if mode=='nav-log-double':
                 self.assertEqual([v['phase'] for v in data['cleanup_errors']],['http_terminal','semantic_terminal'])
                 self.assertEqual(data['observed_trace']['accounting_errors'],data['cleanup_errors'])

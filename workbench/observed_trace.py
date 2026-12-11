@@ -63,3 +63,11 @@ def delivery_label(event):
     if event.get('downstream_write')=='complete':
         return '下游请求已写入，动作结果未知'
     return '下游派发待证，动作结果未知'
+
+
+def action_error_lines(trace):
+    from .driver_errors import ACTION_REASONS
+    for item in trace.get('action_errors',[]):
+        reason=item.get('reason')
+        if item.get('operation')=='back' and reason in ACTION_REASONS|{'KeyboardInterrupt'}:
+            yield '返回动作首错：'+reason

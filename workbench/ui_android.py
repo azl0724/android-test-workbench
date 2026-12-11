@@ -7,6 +7,7 @@ from urllib.parse import quote
 from .ui_elements import fingerprint
 from .driver_errors import Halt
 from .observed_trace import ObservedTrace
+from .ui_http import DeadlineHTTP
 
 
 class AndroidExplorerTransport:
@@ -56,14 +57,16 @@ class AndroidExplorerTransport:
         trace = getattr(self.observer, 'trace', None)
         cursor=(self.journal.navigation_cursor() if isinstance(trace,ObservedTrace) and
                 callable(getattr(self.journal,'navigation_cursor',None)) else None)
-        self.journal.append("intent", **intent)
         command = None
         # Fresh and local to this semantic action. A prior click or a
         # subsequent observation must never supply a missing dispatch ID.
         delivery = {}
         evidence = {'delivery': delivery} if isinstance(trace, ObservedTrace) else {}
         calling=False
+        registered=False
         try:
+            self.journal.append("intent", **intent)
+            registered=True
             if op == "restart":
                 response = self.http.request("POST", self.observer.session + "/appium/device/activate_app",
                                   {"appId": self.observer.package}, category="recovery")
@@ -96,7 +99,11 @@ class AndroidExplorerTransport:
             self.last_completed_command = command
             return destination
         except BaseException as first:
-            if evidence and not calling and op in ('tap','back'):
+            if not registered and not (cursor is not None and
+                    self.journal.seq==cursor[1]+1):
+                raise
+            if evidence and op in ('tap','back') and (not calling or
+                    type(self.http) is DeadlineHTTP and 'downstream_write' not in delivery):
                 delivery['downstream_write']='not_sent'
             def note(phase,error):
                 first.driver_cleanup_errors=getattr(first,'driver_cleanup_errors',[])+[
@@ -123,4 +130,7 @@ class AndroidExplorerTransport:
             except BaseException as error:note('semantic_terminal',error)
             if evidence and getattr(first,'driver_cleanup_errors',None):
                 trace.report.setdefault('accounting_errors',[]).extend(first.driver_cleanup_errors)
+                from .driver_errors import public_action_reason
+                trace.report.setdefault('action_errors',[]).append(dict(operation=op,
+                    semantic_dispatch_id=key,reason=public_action_reason(first)))
             raise

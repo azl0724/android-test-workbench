@@ -291,6 +291,11 @@ and never marks the next page as home. An explicit pre-send veto is
 `not_sent`; an attempted write of uncertain length is `execution_unknown`.
 Secondary journal failures are recorded by phase and type, separately from
 the original interruption, without exception text or private paths.
+If interrupted between file synchronization and the in-memory sequence
+update, the writer synchronizes the same flushed row again before advancing
+the cursor. This never replays an action. A registered intent interrupted
+before transport entry has no physical dispatch ID. A known Back failure
+keeps its product reason separately from an accounting failure.
 
 An entered observed-home run or retest also writes `observed-home.html`
 in the private report directory. Open it offline from `coverage.md`.

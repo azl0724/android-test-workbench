@@ -101,11 +101,24 @@ class TransportLedger:
         if kind=='health' and data.get('status')=='finished':
             data['requires_commit']=self.decision
         start=self.stream.tell()
-        self.stream.write(json.dumps(dict(event_seq=self.seq+1,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n')
+        ordinal=self.seq+1
+        self.stream.write(json.dumps(dict(event_seq=ordinal,kind=kind,data=data),sort_keys=True,allow_nan=False)+'\n')
         self.stream.flush()
         try:
             os.fsync(self.stream.fileno())
+            self.seq=ordinal
         except BaseException as first:
+            if isinstance(first,KeyboardInterrupt) and (
+                    kind=='intent' and data.get('layer')=='semantic' or
+                    kind=='terminal' and data.get('status')=='completed'):
+                # The signal can land after fsync but before the cursor
+                # advances. Seal these same flushed bytes, not a new row.
+                try:
+                    os.fsync(self.stream.fileno())
+                    self.seq=ordinal
+                except (Exception,KeyboardInterrupt) as secondary:
+                    first.driver_cleanup_errors=[dict(phase='journal_resync',
+                        type=type(secondary).__name__,reason='journal_resync_failed')]
             if kind=='health':
                 try:
                     self.stream.seek(start)
@@ -114,7 +127,6 @@ class TransportLedger:
                 except Exception as rollback:
                     first.add_note('health_truncate_failed: '+type(rollback).__name__)
             raise
-        self.seq += 1
 
     def close(self):
         self.stream.close()

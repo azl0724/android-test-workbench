@@ -278,6 +278,14 @@ def execute(args, device_factory=AndroidDevice):
     # A context exit may itself raise after reconciliation. Keep the actual
     # verdict even then; never overwrite an exception's quarantine decision.
     if 'observed_trace' in result:
+        trace=result['observed_trace']
+        for action in reversed(trace.get('action_errors',())):
+            reason=action['reason']
+            if reason not in result['errors']:
+                result['errors'].insert(0,reason)
+        for detail in trace.get('accounting_errors',()):
+            if detail not in result.setdefault('cleanup_errors',[]):
+                result['cleanup_errors'].append(detail)
         status_receipt = getattr(device, 'state', {}).get('cleanup_status')
         if status_receipt:
             result['cleanup_status'] = {**status_receipt, **result.get('cleanup_status', {})}
