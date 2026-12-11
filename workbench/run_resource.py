@@ -70,18 +70,37 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
         live()
         reader=stack.enter_context(runtime.measurement_runtime(end,scratch))
         live()
-        with host_owner(lease,platform_tools,end) as endpoint:
-            options=owned_adb_options(endpoint.address)
-            if options.keys() & capabilities.keys():
+        sealed=_peer_protocol(prepared)
+        with host_owner(lease,platform_tools,end,sealed=sealed) as endpoint:
+            if sealed:
+                from .owned_adb import _Endpoint
+                if type(endpoint) is not _Endpoint or endpoint.sealed is not True:
+                    raise ValueError('owned_adb_sealed_required')
+            options={} if sealed else owned_adb_options(endpoint.address)
+            if {'appium:adbPort','appium:remoteAdbHost','appium:suppressKillServer'} & capabilities.keys():
                 raise ValueError('driver_endpoint_override')
             with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=reader,
                                  authorization=authorization) as binding:
                 binding[0]()
+                if sealed != (binding[1].bridge is not None):
+                    raise ValueError('driver_peer_unverified')
                 from .driver_runtime import require_owned_downstream
                 require_owned_downstream(runtime,{**capabilities,**options},end)
                 binding[0]()
                 capabilities.update(options)
                 yield binding
+
+
+def _peer_protocol(channel):
+    if type(channel) is not RunProviderChannel or not hasattr(channel,'coordinator'):
+        return False
+    ticket=channel.coordinator.ticket
+    keys=('peer_instance','owns_peer')
+    if not any(hasattr(ticket,k) for k in keys):
+        return False
+    if not all(callable(getattr(ticket,k,None)) for k in keys):
+        raise ValueError('driver_peer_unverified')
+    return True
 
 
 @contextmanager
@@ -100,8 +119,9 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.
-        stack.enter_context(sources.phase('bind',dict(transport=tid,local=sock.getsockname(),
-                                                     peer=sock.getpeername()),'unbind',end))
+        peer=endpoint.address if endpoint is not None else sock.getpeername()
+        stack.enter_context(sources.phase('bind',dict(transport=tid,local=list(sock.getsockname()),
+                                                     peer=peer),'unbind',end))
         active=True
         measurement=None
         def check(send_end=None):
@@ -150,8 +170,7 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             from .helper_terminal import SessionWitness
             measurement.handoff()
             terminal=SessionWitness(lease.verification_key,sources,check,end)
-            if (authorization is not None and hasattr(sources,'coordinator')
-                    and any(hasattr(sources.coordinator.ticket,k) for k in ('peer_instance','owns_peer'))):
+            if authorization is not None and _peer_protocol(sources):
                 from .peer_bridge import PeerBridge
                 terminal.bridge=PeerBridge(sources.coordinator,serial,check,end)
             yield check,terminal

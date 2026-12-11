@@ -13,7 +13,9 @@ from .ui_profile import owned_adb_options
 
 def read(runtime, address, transport, script, deadline, execute):
     host, port = address
-    options=owned_adb_options(address)
+    sealed=host=='sealed-unix'
+    options={'binding':port} if sealed else owned_adb_options(address)
+    prefix=['sealed-unix',port] if sealed else ['-H',host,'-P',str(port)]
     if type(transport) is not int or not 0 < transport < 2**64:
         raise ValueError('driver_reader_binding')
     core = getattr(runtime, 'reader_core', None)
@@ -49,7 +51,7 @@ def read(runtime, address, transport, script, deadline, execute):
         try:
             client.close()
             send([options, str(transport), script])
-            if receive() != ['-H', host, '-P', str(port), '-t', str(transport), 'shell', script]:
+            if receive() != [*prefix, '-t', str(transport), 'shell', script]:
                 raise ValueError('driver_reader_request')
             # Never execute strings supplied by the child. The callback sends
             # the constant query after checking lease, peer and generation.

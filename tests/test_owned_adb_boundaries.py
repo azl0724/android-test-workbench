@@ -55,7 +55,7 @@ with socket.socket(fileno=int(sys.argv[1])) as listener:
 
 
 class OwnershipBoundaryTests(unittest.TestCase):
-    def exercise(self, mode, runtime=None, command=None, cleanup=None):
+    def exercise(self, mode, runtime=None, command=None, cleanup=None, native=None):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             home=Path(tmp)
             (home/'.android').mkdir()
@@ -71,7 +71,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 if argv[0]!='/usr/bin/sandbox-exec' or 'pass_fds' not in kw:
                     return original(argv,**kw)
                 fd,=kw['pass_fds']
-                with socket.fromfd(fd,socket.AF_INET,socket.SOCK_STREAM) as sock:
+                with socket.fromfd(fd,socket.AF_UNIX if mode=='sealed' else socket.AF_INET,socket.SOCK_STREAM) as sock:
                     endpoints.append(sock.getsockname())
                 payload=''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS)
                 child=original([sys.executable,'-I','-c',PEER,str(fd),mode,_SERVICE,payload],
@@ -99,7 +99,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 stack.enter_context(patch('workbench.owned_adb.'+name,value))
             try:
                 if command:
-                    self.cli_boundary(command,mode,runtime,stack,home,cleanup)
+                    self.cli_boundary(command,mode,runtime,stack,home,cleanup,native)
                     if mode in ('reserve_unknown','bad_activation'):
                         self.assertEqual(children,[])
                         return
@@ -155,7 +155,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
     def test_release_before_launch(self):
         self.exercise('released')
 
-    def cli_boundary(self, command, mode, runtime, stack, home, cleanup):
+    def cli_boundary(self, command, mode, runtime, stack, home, cleanup, kernel):
         from test_driver_entry import EntryTests
         from workbench.cli import execute, fingerprint
         from local_station_fixture import Station,serve_fixture
@@ -182,6 +182,15 @@ class OwnershipBoundaryTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ,HOME=str(home)))
         # Host fixture only: synthetic authority and attended confirmation.
         station=Station(mode)
+        if mode=='sealed':
+            station.peer_instance=Mock(side_effect=AssertionError('no active instance'))
+            station.owns_peer=Mock(side_effect=AssertionError('no active instance'))
+            def seal_bind(endpoint,sock,tid,end):
+                self.assertEqual((endpoint.address[0],sock.family,tid),('sealed-unix',socket.AF_UNIX,7))
+                station.endpoint=endpoint
+                station.events.append('bind')
+                return True
+            station.bind=seal_bind
         if mode=='reserve_unknown':
             station.reserve=Mock(side_effect=OSError('reservation lost'))
             station.revoke_reservation=Mock(side_effect=OSError('revoke lost'))
@@ -194,6 +203,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
         simulated=runtime is None
         if simulated:runtime=serve_fixture(station,stack)
         native=stack.enter_context(patch('workbench._mac_attended',create=True))
+        if kernel:
+            native.sealed_peer=kernel.sealed_peer
+            native.sealed_queue=kernel.sealed_queue
         native.console_session.return_value=1
         native.perform_run_resource.side_effect=lambda choice:choice._consume()
         if simulated:stack.enter_context(patch('workbench.driver_session.verify_code'))
@@ -267,7 +279,8 @@ class OwnershipBoundaryTests(unittest.TestCase):
             return
         self.assertEqual(code,2)
         errors=json.loads((folder/'report.json').read_bytes())['errors']
-        self.assertEqual(errors,['helper_build_transport_changed' if mode=='changed'
+        self.assertEqual(errors,['driver_downstream_transport_unbound' if mode=='sealed'
+                                 else 'helper_build_transport_changed' if mode=='changed'
                                  else 'driver_owned_endpoint_policy_unsupported'])
         http.assert_not_called()
 

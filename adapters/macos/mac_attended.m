@@ -9,6 +9,7 @@
 #import <Security/AuthSession.h>
 #include <unistd.h>
 #include <time.h>
+#include "sealed_listener.h"
 
 // Microseconds relative to the start of this native policy check. -1 = unseen.
 typedef struct { long long count, total, max; } Times;
@@ -161,6 +162,12 @@ static PyObject *performComponent(PyObject *self,PyObject *op){return performSco
 static PyObject *performHelpers(PyObject *self,PyObject *op){return performScoped(op,WBHelpers);}
 static PyObject *performResource(PyObject *self,PyObject *op){return performScoped(op,WBResource);}
 static PyObject *performRunResource(PyObject *self,PyObject *op){return performScoped(op,WBRunResource);}
-static PyMethodDef methods[]={{"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},{"perform_helpers",performHelpers,METH_O,NULL},{"perform_resource",performResource,METH_O,NULL},{"perform_run_resource",performRunResource,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},{NULL,NULL,0,NULL}};
+static PyMethodDef methods[]={
+    {"sealed_queue",sealedQueue,METH_VARARGS,NULL},
+    {"sealed_peer",sealedPeer,METH_VARARGS,NULL},
+    {"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},
+    {"perform_helpers",performHelpers,METH_O,NULL},{"perform_resource",performResource,METH_O,NULL},
+    {"perform_run_resource",performRunResource,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},
+    {NULL,NULL,0,NULL}};
 static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
 PyMODINIT_FUNC PyInit__mac_attended(void){ return PyModule_Create(&module); }

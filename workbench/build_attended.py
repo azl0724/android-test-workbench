@@ -15,7 +15,8 @@ import workbench
 workbench.__path__=[sys.argv[2]]
 from workbench import _mac_attended as native
 if Path(native.__file__).resolve()!=Path(sys.argv[3]).resolve() or not all(
-    callable(getattr(native,name,None)) for name in ('perform_component','console_session','perform_run_resource')):
+    callable(getattr(native,name,None)) for name in ('perform_component','console_session','perform_run_resource',
+                                                   'sealed_queue','sealed_peer')):
     raise SystemExit('component_native_unavailable')
 """
 

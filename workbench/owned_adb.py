@@ -16,10 +16,11 @@ import stat
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 from .guest_baseline import ServiceGeneration, _remaining, _recv, _service, wire_guard
 from .mac_guest_preflight import _peer, _platform_pin, _verify_platform, check
+from .sealed_listener import SealedListener
 
 _ADB = '8f2fa7dbc3f4e09f5610874b419cfaafa8d8bb91cde80a75df2f2325335c8899'
 # Additional child-only restrictions, including no key creation or update.
@@ -33,13 +34,14 @@ class _Endpoint:
     measurement: object
     generation: ServiceGeneration
     address: tuple
+    sealed: bool = False
 
     def __call__(self):
         return self.version()
 
 
 @contextmanager
-def host_owner(lease, platform_tools, deadline):
+def host_owner(lease, platform_tools, deadline, *, sealed=False):
     """Offer bounded host operations on the pinned child's listener only."""
     check(sys.platform == 'darwin' and platform.machine() == 'arm64', 'owned_adb_platform')
     key = lease.verification_key
@@ -56,15 +58,25 @@ def host_owner(lease, platform_tools, deadline):
     identity = (home / '.android' / 'adbkey').lstat()
     check(stat.S_ISREG(identity.st_mode) and identity.st_uid == os.getuid()
           and not identity.st_mode & 0o077 and identity.st_nlink == 1, 'owned_adb_identity')
-    with binary.open('rb') as exe, socket.socket() as listener:
+    with binary.open('rb') as exe, ExitStack() as stack:
         image = os.fstat(exe.fileno())
         check(hashlib.file_digest(exe, 'sha256').hexdigest() == _ADB, 'owned_adb_image')
-        listener.bind(('127.0.0.1', 0))
-        listener.listen(4)
-        address = listener.getsockname()
+        pool = SealedListener() if sealed else None
+        if pool:
+            try:
+                listener = stack.enter_context(pool.prepared(deadline))
+            except (ImportError, OSError):
+                raise ValueError('owned_adb_pool_unavailable') from None
+            address = pool.address
+        else:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(4)
+            address = listener.getsockname()
+        local = listener.getsockname()
         fd = listener.fileno()
         # listen() above is authoritative; SO_ACCEPTCONN is not portable on Darwin.
-        check(address[1] != 5037, 'owned_adb_listener')
+        check(pool is not None or address[1] != 5037, 'owned_adb_listener')
         active()
         generation = ServiceGeneration()
         command = ['/usr/bin/sandbox-exec', '-p', _POLICY, str(binary),
@@ -74,6 +86,8 @@ def host_owner(lease, platform_tools, deadline):
             lock=lease._verification_lock
             check(lock.acquire(timeout=_remaining(deadline)), 'guest_read_deadline')
             try:
+                if pool:
+                    pool.check_queue()
                 active()
                 child = subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -83,18 +97,23 @@ def host_owner(lease, platform_tools, deadline):
             finally:
                 lock.release()
             running = True
+            def owner_pid(sock, until):
+                if pool:
+                    return pool.peer(sock, child, image, until)
+                return _peer(sock, image, until)
+
             @contextmanager
             def connected(limit):
                 limit = min(limit, deadline)
                 active()
-                check(running and child.poll() is None and listener.getsockname() == address, 'owned_adb_exited')
-                with socket.create_connection(address, timeout=_remaining(limit)) as sock:
+                check(running and child.poll() is None and listener.getsockname() == local, 'owned_adb_exited')
+                with (pool.take() if pool else socket.create_connection(address, timeout=_remaining(limit))) as sock:
                     def current(call_end=limit):
                         until=min(limit,call_end)
                         _remaining(until)
                         active()
-                        check(running and child.poll() is None and sock.getpeername() == address
-                              and _peer(sock, image, until) == child.pid
+                        check(running and child.poll() is None and sock.getpeername() == local
+                              and owner_pid(sock, until) == child.pid
                               and child.poll() is None, 'owned_adb_peer')
                         _remaining(until)
                     # connect can complete against the queue before adb accepts.
@@ -136,8 +155,8 @@ def host_owner(lease, platform_tools, deadline):
                 # Both ends must belong to our exact foreground process.
                 def verify():
                     active()
-                    check(running and child.poll() is None and selection.getpeername()==address
-                          and _peer(selection,image,limit)==child.pid, 'owned_adb_peer')
+                    check(running and child.poll() is None and selection.getpeername()==local
+                          and owner_pid(selection,limit)==child.pid, 'owned_adb_peer')
                 verify()
                 with connected(limit) as (sock,current):
                     def both():
@@ -159,7 +178,7 @@ def host_owner(lease, platform_tools, deadline):
                         check(child.poll() is None, 'owned_adb_exited')
                         return '0029'
             version()
-            yield _Endpoint(version,selected,measurement,generation,address)
+            yield _Endpoint(version,selected,measurement,generation,address,sealed)
         finally:
             running = False
             try:

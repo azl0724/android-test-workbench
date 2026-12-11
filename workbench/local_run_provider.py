@@ -76,8 +76,15 @@ class Coordinator:
         self.stable()
         _require(self.state=='ready' and self.selected is None and
                  threading.get_ident()==self.plan.thread and type(tid) is int and 0<tid<2**64)
-        owned_adb_options(endpoint.address)
-        _require(sock.getpeername()==endpoint.address and callable(verify_peer))
+        from .owned_adb import _Endpoint
+        _require(callable(verify_peer))
+        self.sealed = type(endpoint) is _Endpoint and endpoint.sealed is True
+        if self.sealed:
+            _require(sock.family==socket.AF_UNIX and endpoint.address[0]=='sealed-unix')
+            verify_peer(self.end)
+        else:
+            owned_adb_options(endpoint.address)
+            _require(sock.getpeername()==endpoint.address)
         self.verify_peer=verify_peer
         self.selected = endpoint, sock, tid
 
@@ -95,13 +102,13 @@ class Coordinator:
         _require(type(self.authority) is ServiceGeneration and
                  self.authority is not endpoint.generation)
         with self.authority.sending(limit):
-            if binding:
+            if binding or self.sealed:
                 self.verify_peer(limit)
-            else:
+            if not binding:
                 _require(self.state in ('bound','before','after','started','terminal')
                          and self.ticket.current(endpoint,tid,limit) is True)
             self.stable()
-            _require(self.ticket.generation is self.authority and sock.getpeername()==endpoint.address
+            _require(self.ticket.generation is self.authority and (self.sealed or sock.getpeername()==endpoint.address)
                      and select.select([sock],[],[sock],0)==([],[],[]))
             _remaining(limit)
             yield

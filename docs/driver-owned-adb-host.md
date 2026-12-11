@@ -4,6 +4,39 @@ This increment owns a **host-only** ADB service under a live DeviceLease.
 It grants no device access. It does not replace the verifier in run/retest or
 supply a generation to the read-only shared-service path.
 
+### Sealed listener for the detached peer path
+
+An inherited loopback listener is not exclusive. On the tested Mac, a
+child-only network-inbound deny rule still let a second local client through
+the inherited listener. The peer-capable ticket path instead queues twelve
+private Unix stream connections before spawning ADB. The socket pathname
+and temporary directory are removed before launch. The local SDK's
+proc_pidfdinfo must show the exact queue size and no incomplete connections
+before passing the listening FD. The host verifies both directions of
+the connected socket handles against exactly one descriptor in the live
+child, and separately checks the pinned mapped executable. Opaque kernel
+handles and paths stay local. An extra queued connection, unsupported
+native check or exhausted pool stops the attempt without a TCP retry.
+
+The pool is fixed, not general network isolation from hostile same-user
+code. It does not protect against a compromised launcher. The binding
+sent to the measurement child is an attempt tag, not a dial address,
+resource identity or authority. The appium-adb reader has no direct
+network or SDK execution path. No synthetic TCP endpoint is added to
+the session capabilities. Existing non-peer host trials retain the
+loopback path. Both retain the same outbound, discovery and write bans.
+
+    WB_TEST_OWNED_ADB=1 PYTHONPATH=tests python3.12 -m unittest -v test_sealed_listener
+
+This tests the pinned Google child without a device. With pinned local
+runtime dependencies it also exercises normal run/retest with a Python
+ADB protocol fixture, a synthetic ticket and the detached reader, stopping
+at driver_downstream_transport_unbound. This is not wireless selection,
+instrumentation or a production session. Rebuild the checkout-local native
+extension with python3.12 -m workbench.build_attended before deployment.
+
+### Existing loopback host trial
+
 On Darwin arm64 with the existing pinned Google platform-tools distribution,
 an existing private ADB identity and the project Python:
 
