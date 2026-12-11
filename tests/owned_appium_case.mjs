@@ -36,7 +36,8 @@ const routes=lifecycleRoutes(core,station,caps,...fds.splice(2).map(fd=>new Sock
 const server=await appium.server({hostname:'127.0.0.1',port:0,basePath:'',allowCors:false,
     routeConfiguringFunction(app,opts){
       app.use((req,res,next)=>{
-        emit(req.headers['x-workbench-create']??req.headers['x-workbench-cleanup']);
+        if(!req.headers['x-workbench-observe'])
+          emit(req.headers['x-workbench-create']??req.headers['x-workbench-cleanup']);
         const json=res.json;
         res.json=function(data){
           if(data?.value?.sessionId)emit({id:data.value.sessionId});

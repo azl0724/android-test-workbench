@@ -24,6 +24,8 @@ from workbench.guest_baseline import ServiceGeneration, _recv
 from workbench.local_run_provider import prepare, serve_run
 from workbench.run_helper_builds import _BUILDS, _SERVICE
 from workbench.run_resource import _selected_scope
+from workbench.peer_observation import _FOCUS, _SETTINGS, TARGET
+from workbench.ui_elements import ELEMENT, FIELDS
 
 BODY=b'{"capabilities":{"firstMatch":[{"platformName":"Android"}],"alwaysMatch":{}}}'
 POST=b'POST /session HTTP/1.1'
@@ -59,6 +61,7 @@ class Endpoint:
         self.generation=ServiceGeneration()
         self.services=[]
         self.requests=[]
+        self.observed=[]
         self.errors=[]
 
     @contextmanager
@@ -91,6 +94,12 @@ class Endpoint:
                         raw=''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS).encode()
                         peer.sendall(b'OKAY'+struct.pack('<BI',1,len(raw))+raw+struct.pack('<BIB',3,1,0))
                         return
+                    if service==_FOCUS.encode():
+                        self.observed.append('focus')
+                        ok=self.mode!='lost-focus' or self.observed.count('focus')<3
+                        out=b'match\n' if ok else b''
+                        peer.sendall(b'OKAY'+struct.pack('<BI',1,len(out))+out+struct.pack('<BIB',3,1,int(not ok)))
+                        return
                     assert service==b'tcp:6790'
                     if self.mode=='disconnect':
                         self.remote.shutdown(socket.SHUT_WR)
@@ -102,6 +111,30 @@ class Endpoint:
                         assert peer.recv(1)==b''
                         return
                     first,body=(DELETE,b'') if self.requests else (POST,BODY)
+                    if self.observed:
+                        from workbench.peer_bridge import _frame
+                        request,_,body=_frame(peer,end)
+                        if request==DELETE:
+                            assert body==b''
+                            self.requests.append(DELETE)
+                            value=None
+                        elif request==b'POST /session/uia2-7/appium/settings HTTP/1.1':
+                            assert json.loads(body)==_SETTINGS
+                            self.observed.append('settings')
+                            value=None
+                        else:
+                            assert request==b'POST /session/uia2-7/elements HTTP/1.1'
+                            assert json.loads(body)==dict(strategy='-android uiautomator',multiple=True,context='',
+                                selector='new UiSelector().packageName("com.pengyou.cloneapp")')
+                            self.observed.append('inventory')
+                            row={ELEMENT:'x',**{'attribute/'+field:'' for field in FIELDS}}
+                            row.update({'attribute/package':'other' if self.mode=='foreign-row' else TARGET,
+                                        'attribute/displayed':True,'attribute/content-desc':'home'})
+                            value=[row]
+                        answer=json.dumps({'value':value},separators=(',',':')).encode()
+                        length=len(answer)+int(self.mode=='short-row' and value is not None)
+                        peer.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n'.encode()+answer)
+                        return
                     expected=wire(first,body)
                     assert _recv(peer,len(expected),end)==expected
                     self.requests.append(first)
@@ -197,6 +230,8 @@ class BridgeTests(unittest.TestCase):
             errors=[]
             if mode!='unarmed':
                 pipes=stack.enter_context(terminal.bridge.pipes())
+                reads=stack.enter_context(terminal.bridge.observation_pipe())
+                reads.settimeout(3)
                 if mode!='missing-dispatch':
                     dispatch=stack.enter_context(terminal.bridge.dispatch_pipes())
                     for pipe in dispatch:pipe.settimeout(3)
@@ -228,7 +263,12 @@ class BridgeTests(unittest.TestCase):
                         from workbench.peer_bridge import _frame
                         self.assertEqual(_frame(pipe,end)[2],reply)
                 except BaseException as exc:errors.append(exc)
-            runtime=serve_fixture(station,stack,nested)
+            def focus(req):
+                nonce=req.headers['x-workbench-observe']
+                reads.sendall(json.dumps([nonce,'/session/fixture','focus',req.client_address[1],
+                    req.server.server_port],separators=(',',':')).encode()+b'\n')
+                self.assertEqual(json.loads(reads.recv(1024)),[nonce,TARGET])
+            runtime=serve_fixture(station,stack,nested,focus)
             http=DeadlineHTTP(runtime.url,Mock(),5,8)
             stack.callback(http.close)
             http.resource_guard=terminal.check
@@ -269,10 +309,11 @@ class BridgeTests(unittest.TestCase):
 
     def appium(self, root, mode):
         from workbench.ui_profile import policy_capabilities
-        endpoint,station=Endpoint('healthy'),Ticket('healthy')
+        endpoint,station=Endpoint(mode),Ticket('healthy')
         caps=policy_capabilities('synthetic','com.pengyou.cloneapp','.Home',8201)
         with self.scope(endpoint,station) as (terminal,end),terminal.bridge.pipes() as pipes,ExitStack() as stack:
             pipes+=stack.enter_context(terminal.bridge.dispatch_pipes())
+            pipes+=(stack.enter_context(terminal.bridge.observation_pipe()),)
             fds=tuple(s.fileno() for s in pipes)
             child=subprocess.Popen([shutil.which('node'),'tests/owned_appium_case.mjs',str(root),*map(str,fds)],
                 cwd=ROOT,pass_fds=fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -322,6 +363,33 @@ class BridgeTests(unittest.TestCase):
             station.observed_session='/session/'+read()['id']
             self.assertNotEqual(session,'/session/uia2-7')
             terminal.started(station,session,http.creation_nonce,end)
+            if mode in ('healthy','foreign-row','lost-focus','short-row'):
+                from workbench.driver_entry import ScopedLegacyDevice
+                from workbench.ui_observation import ScopedObserver
+                from xml.etree import ElementTree
+                from test_driver_entry import EntryTests
+                fixture=EntryTests()
+                fixture.setUp()
+                stack.callback(fixture.doCleanups)
+                fixture.task['package']=TARGET
+                fixture.profile.update(package=TARGET,serial='synthetic',activity='.Home',system_port=8201)
+                fixture.write()
+                device=ScopedLegacyDevice(TARGET,fixture.p,fixture.t,fixture.root/'trace')
+                device.session=session
+                device.observer=ScopedObserver(http,session.split('/')[-1],TARGET,anchors=[('content-desc','home')])
+                if mode=='healthy':
+                    xml=ElementTree.fromstring(device.source())
+                    self.assertEqual(xml[0].attrib['content-desc'],'home')
+                    self.assertEqual(xml[0].attrib['package'],TARGET)
+                    receipt=device.assertion_receipt('expect',{'desc':'home'})
+                    self.assertEqual(receipt['links'],dict(before='http-4',inventory='http-5',after='http-6'))
+                    self.assertEqual(endpoint.observed,['focus','settings','focus','inventory','focus'])
+                else:
+                    with self.assertRaises(Halt):device.source()
+                    self.assertIsNone(device._assertion_snapshot)
+                    self.assertTrue(http.quarantined)
+                    self.assertEqual(endpoint.observed,['focus','settings','focus','inventory']+
+                                     (['focus'] if mode=='lost-focus' else []))
             def close():
                 return http.request('DELETE',session,cleanup=True,category='cleanup')
             if mode in ('unbound-DELETE','nonce-DELETE','lost-exit'):
@@ -336,6 +404,7 @@ class BridgeTests(unittest.TestCase):
                 return
             self.assertEqual(close(),{'value':None})
             station.deletion=read()
+            self.assertEqual(http.quarantined,mode in ('foreign-row','lost-focus','short-row'))
             self.assertEqual([read(),read()],['closing','exited'])
             self.assertEqual(endpoint.requests,[POST,DELETE])
             self.assertEqual(terminal(station,session,http.cleanup_exchange,end)['generation'],'G')
@@ -353,7 +422,7 @@ class BridgeTests(unittest.TestCase):
             builder.build(runtime/'node_modules/appium-uiautomator2-driver',dest,route_a=True)
             _verify_reader_core(runtime,dest)
             for mode in ('healthy','wrong-target','unbound-POST','unbound-DELETE',
-                         'nonce-POST','nonce-DELETE','lost-exit'):
+                         'nonce-POST','nonce-DELETE','lost-exit','foreign-row','lost-focus','short-row'):
                 with self.subTest(mode=mode):
                     self.appium(dest/'build/lib/uiautomator2-server',mode)
 

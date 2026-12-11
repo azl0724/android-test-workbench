@@ -307,29 +307,57 @@ not authority to forward a nested command. Ordinary observations do not
 consume either lifecycle stream.
 
 The detached build also includes owned-routes.js. Its Appium BaseDriver
-adapter accepts only the expected creation envelope and deletion of that
-exact outer W3C session. The inner UiAutomator2 session has a separate ID.
+adapter accepts the expected creation envelope, scoped observations below,
+and deletion of that exact outer W3C session. The inner UiAutomator2 session has a separate ID.
 The adapter has no ordinary proxy, SDK discovery, install or stop commands.
 It neither starts a listener nor grants authority.
 
 Before child launch the host must retain PeerBridge.pipes() for the inner
 HTTP requests and PeerBridge.dispatch_pipes() for two independent outer
-dispatch records. Only the intended child gets the four corresponding ends.
+dispatch records. Only the intended child gets the four corresponding ends
+and the separate duplex observation_pipe() end.
 Under the send commit, after the complete outer request is sent, DeadlineHTTP
 writes method, route, nonce and both loopback ports to the corresponding
 one-shot pipe. The router requires the complete matching record and EOF.
 This joins the request to the lease holder's send; it is not proof of the
 listener executable, an Android transport or a helper's ownership.
 
+For a snapshot the independent start receipt must first match the outer
+session. Each observation joins the outer session, operation, fresh request
+nonce and socket ports to a request on the private stream. The broker
+selects the same transport again under the existing generation and lease.
+It accepts only:
+
+* A foreground check for the fixed target and user 0. The proposed Android
+  shell-v2 command reduces window display output on-device, requiring exactly
+  one matching current focus and focused app, and success before and after
+  for the user check. No raw dump or other app name is returned. This is
+  a point observation, not pixel ownership. Unknown formats block the read.
+* Once after focus, the two session-only element response settings. No
+  Android Settings provider operation is involved.
+* After a fresh focus check, the fixed package-only UiSelector inventory
+  on the inner session. The broker checks every row and returns only the
+  expected attributes and element reference. Appium's JSONWP alias must
+  equal the W3C reference. A final focus check is required by ScopedObserver
+  before publishing the flat XML projection or an assertion receipt.
+
+The observation channel has no arbitrary shell, URL, global XML, screenshot
+or UI action. Losing a read preserves quarantine and leaves the independent
+owned DELETE path available. The fixed sealed socket budget still applies.
+
 With the pinned Mac dependencies, run
 `PYTHONPATH=tests python3.12 -m unittest test_peer_bridge`. The router test
 uses the pinned Appium Express server and BaseDriver with an ephemeral
 loopback port and the detached UiAutomator2 core. It tests a healthy
 lifecycle, a changed target, wrong client port and wrong nonce on either
-operation, and missing instance exit. The other pump test uses a synthetic
+operation, missing instance exit, a linked snapshot, foreign elements,
+truncated inventory and lost final focus. The other pump test uses a synthetic
 outer HTTP peer for early-response cases. Both use synthetic ADB, station
 and instrumentation evidence, never a handset. An inner HTTP 200 does
-not establish outer deletion or device exit.
+not establish outer deletion or device exit. The pinned router is real;
+the Android window format, shell-v2, element responses and exit events
+are synthetic. The filter itself is also exercised on host awk. No live
+Android command or physical foreground assertion is authorized by this test.
 
 Deployment still needs the live issuer, instance and connection provenance,
 a reviewed host to pass only these child endpoints and equivalent confinement

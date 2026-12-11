@@ -1,4 +1,4 @@
-// Detached review build: lifecycle routes only, not a network listener or
+// Detached review build: lifecycle and scoped snapshot, not a network listener or
 // an admission mechanism. The host must own both the client and the core.
 import {isDeepStrictEqual} from 'node:util';
 import {Socket} from 'node:net';
@@ -32,9 +32,38 @@ async function confirm(pipe,req,nonce,station) {
   }
 }
 
-export function lifecycleRoutes(core, station, expected, createPipe, deletePipe) {
+function observe(pipe,claim,station) {
+  return new Promise((resolve,reject)=>{
+    const left=station.deadline-performance.now();
+    if (!(left>0 && left<=86400000) || pipe.destroyed) return reject(invalid());
+    let raw=Buffer.alloc(0);
+    const timer=setTimeout(fail,Math.ceil(left));
+    function clear(){
+      clearTimeout(timer);
+      pipe.off('data',receive).off('error',fail).off('close',fail);
+    }
+    function fail(){clear();pipe.destroy();reject(invalid());}
+    function receive(chunk) {
+      if(raw.length+chunk.length>65536)return fail();
+      raw=Buffer.concat([raw,chunk]);
+      const end=raw.indexOf(10);
+      if(end<0)return;
+      try {
+        const reply=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(raw));
+        if(end!==raw.length-1 || !Array.isArray(reply) || reply.length!==2 ||
+           reply[0]!==claim[0])return fail();
+        clear();
+        resolve(reply[1]);
+      } catch {fail();}
+    }
+    pipe.once('error',fail).once('close',fail).on('data',receive);
+    pipe.write(JSON.stringify(claim)+'\n');
+  });
+}
+
+export function lifecycleRoutes(core, station, expected, createPipe, deletePipe, reads) {
   if (!(core instanceof UiAutomator2Server) || !Object.isFrozen(station)) throw invalid();
-  for (const pipe of [createPipe,deletePipe]) {
+  for (const pipe of [createPipe,deletePipe,reads]) {
     if (!(pipe instanceof Socket) || claimed.has(pipe) || pipe.remoteAddress!==undefined ||
         !pipe.readable || pipe.connecting || pipe.bytesRead || pipe.bytesWritten) throw invalid();
     claimed.add(pipe);
@@ -44,25 +73,45 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe)
   if ('appium:app' in caps || caps['appium:disableSuppressAccessibilityService'] !== true)
     throw invalid();
   const owner = attachWirePeer(core,station);
-  let phase='idle', session=null;
+  let phase='idle', session=null, pending=null;
   const current = state => {
     if (station.signal.aborted || performance.now() >= station.deadline ||
         ownedProgress(core,owner).phase !== state) throw invalid();
   };
+  const target=caps['appium:appPackage'];
+  const attrs='resource-id content-desc text class package clickable enabled displayed scrollable selected checked';
+  const settings={shouldUseCompactResponses:false,
+    elementResponseAttributes:attrs.split(' ').map(k=>'attribute/'+k).join(',')};
+  const find={using:'-android uiautomator',value:'new UiSelector().packageName('+JSON.stringify(target)+')'};
+  async function read(op) {
+    if(phase!=='reading'||pending?.claim[2]!==op)throw invalid();
+    current('live');
+    const {claim}=pending;
+    pending=null;
+    const result=await observe(reads,claim,station);
+    current('live');
+    if(phase!=='reading')throw invalid();
+    phase='live';
+    return result;
+  }
 
   // Do not inherit the Android driver's discovery, install or package-stop
   // methods. BaseDriver owns only the outer W3C id. Never proxy arbitrary URLs.
   class LifecycleDriver extends appium.BaseDriver {
     async executeCommand(cmd,...args) {
       if (!(cmd==='createSession' && phase==='creating' ||
-            cmd==='deleteSession' && phase==='deleting')) throw invalid();
+            cmd==='deleteSession' && phase==='deleting' ||
+            phase==='reading' && cmd===pending?.command)) throw invalid();
       try {
         return await super.executeCommand(cmd,...args);
       } catch (err) {
-        phase='uncertain';
+        phase=phase==='reading'?'cleanup-only':'uncertain';
         throw err;
       }
     }
+    async getCurrentPackage(){return await read('focus');}
+    async updateSettings(){return await read('settings');}
+    async findElements(){return await read('inventory');}
     async createSession(...args) {
       if (phase!=='creating' || !isDeepStrictEqual(validatePolicyCaps(...args),caps))
         throw invalid();
@@ -94,8 +143,29 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe)
   return (app,options)=>{
     app.use(async (req,res,next)=>{
       const creating=phase==='idle' && req.method==='POST' && req.originalUrl==='/session';
-      const deleting=phase==='live' && req.method==='DELETE' && req.originalUrl==='/session/'+session;
+      const deleting=(phase==='live'||phase==='cleanup-only') && req.method==='DELETE' &&
+        req.originalUrl==='/session/'+session;
       const deny=()=>res.status(403).end();
+      if(phase==='live' && req.headers['x-workbench-observe']){
+        const nonce=req.headers['x-workbench-observe'];
+        const path='/session/'+session;
+        const socket=req.socket;
+        if(!/^[a-f0-9]{32}$/.test(nonce) || socket.localAddress!=='127.0.0.1' ||
+            socket.remoteAddress!=='127.0.0.1' || req.originalMethod && req.originalMethod!==req.method ||
+            Object.keys(req.headers).some(k=>k.startsWith('x-workbench-') && k!=='x-workbench-observe'))
+          return deny();
+        const routes=[
+          ['GET','/appium/device/current_package','getCurrentPackage','focus',null],
+          ['POST','/appium/settings','updateSettings','settings',{settings}],
+          ['POST','/elements','findElements','inventory',find],
+        ];
+        const entry=routes.find(([method,suffix,,,body])=>req.method===method &&
+          req.originalUrl===path+suffix && (body?isDeepStrictEqual(body,req.body):req.headers['content-length']==='0'));
+        if(!entry)return deny();
+        pending={command:entry[2],claim:[nonce,path,entry[3],socket.remotePort,socket.localPort]};
+        phase='reading';
+        return next();
+      }
       if (!(creating || deleting) || (req.originalMethod && req.originalMethod!==req.method) ||
           creating && !isDeepStrictEqual(req.body,{capabilities:envelope}) ||
           deleting && req.headers['content-length']!=='0') return deny();
@@ -115,6 +185,8 @@ export function lifecycleRoutes(core, station, expected, createPipe, deletePipe)
       }
       next();
     });
-    routes(app,options);
+    routes(app,{...options,extraMethodMap:{
+      '/session/:sessionId/appium/device/current_package':{GET:{command:'getCurrentPackage'}}
+    }});
   };
 }

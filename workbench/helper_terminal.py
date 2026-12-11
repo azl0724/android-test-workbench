@@ -100,6 +100,8 @@ class SessionWitness:
                 or len(receipt['events']) != START_LENGTH):
             raise ValueError('driver_helper_start_unverified')
         self.start = receipt
+        if self.bridge is not None:
+            self.bridge.outer_session = session
 
     def __call__(self, runtime, session, exchange, deadline):
         start, self.start = self.start, None

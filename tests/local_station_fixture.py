@@ -76,7 +76,7 @@ class Station:
         return True
 
 
-def serve_fixture(station,stack, nested=None):
+def serve_fixture(station,stack, nested=None,foreground=None):
     class Peer(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
         def respond(self,value):
@@ -102,6 +102,7 @@ def serve_fixture(station,stack, nested=None):
             self.respond(True if self.path.endswith('/terminate_app') else None)
         def do_GET(self):
             assert self.path.endswith('/current_package')
+            if foreground:foreground(self)
             self.respond('com.pengyou.cloneapp')
         def do_DELETE(self):
             station.deletion=self.headers['X-Workbench-Cleanup']

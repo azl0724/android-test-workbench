@@ -93,6 +93,8 @@ class PeerBridge:
         self.generation = None
         self.attempted = []
         self.dispatch = None
+        self.observations = None
+        self.outer_session = None
 
     @contextmanager
     def pipes(self):
@@ -123,6 +125,15 @@ class PeerBridge:
                 parent.setblocking(False)
             self.dispatch = [p[0] for p in pairs]
             yield tuple(p[1] for p in pairs)
+
+    @contextmanager
+    def observation_pipe(self):
+        from .peer_observation import Observations
+        _require(self.phase == 'ready' and self.observations is None and threading.get_ident() == self.thread)
+        host, child = socket.socketpair()
+        with host, child:
+            self.observations = Observations(self, host)
+            yield child
 
     def before_outer(self, deleting):
         _require(threading.get_ident() == self.thread and
@@ -176,12 +187,29 @@ class PeerBridge:
                      and type(self.generation) is str and self.generation.strip()
                      and digest == hashlib.sha256(body).hexdigest())
 
+        with self._transport(local, watch, end, 'started' if deleting else 'after') as channel:
+            sock, send, identity, commit = channel
+            _service(sock, _DEVICE, end, send)
+            send(sock, wire, end, http=True)
+            sid, answer = _answer(sock, end, deleting)
+            identity()
+            reply = _encode(b'HTTP/1.1 200 OK', answer)
+        local.setblocking(False)
+        with commit():
+            _require(local.send(reply) == len(reply))
+            self.session = self.session if deleting else sid
+            self.phase = 'deleted' if deleting else 'opened'
+
+    @contextmanager
+    def _transport(self, local, watch, end, state):
+        owner, ticket = self.owner, self.ticket
+        endpoint, held, tid = self.selected
         @contextmanager
         def commit(stream=None):
             self.check(end)
             with owner.commit(end):
                 _require(owner.selected is self.selected and owner.ticket is ticket
-                         and owner.state == ('started' if deleting else 'after'))
+                         and owner.state == state)
                 _require(ticket.owns_peer(self.instance, self.generation, endpoint, tid, stream, end) is True)
                 sockets = [held, local] + watch + ([stream] if stream is not None else [])
                 _require(select.select(sockets, [], sockets, 0) == ([], [], []))
@@ -199,19 +227,8 @@ class PeerBridge:
                     _require(select.select(sockets, [], sockets, 0) == ([], [], []))
                     _remaining(limit)
                     if http:
-                        self.attempted.append('DELETE' if deleting else 'POST')
+                        self.attempted.append(frame.split(b' ',1)[0].decode())
                     _require(target.send(frame) == len(frame))
             _service(sock, 'host:tport:serial:' + self.serial, end, send)
             _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
-            _service(sock, _DEVICE, end, send)
-            send(sock, wire, end, http=True)
-            sid, answer = _answer(sock, end, deleting)
-            identity()
-        # Do not forward peer headers, redirects or additional bytes. Preserve
-        # the exact validated JSON body. A DELETE is not an Android exit.
-        reply = _encode(b'HTTP/1.1 200 OK', answer)
-        local.setblocking(False)
-        with commit():
-            _require(local.send(reply) == len(reply))
-            self.session = self.session if deleting else sid
-            self.phase = 'deleted' if deleting else 'opened'
+            yield sock, send, identity, commit
