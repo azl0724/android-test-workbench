@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -55,15 +56,25 @@ class Host:
         return True
 
 
-def enroll(stack,home,station):
+def enroll(stack,home,station,image='a'*64):
     host=Host(home,station)
     host.account=stack.enter_context(patch('workbench.device_lease.operator_root',
         return_value=home/'.local/state/android-test-workbench/device-leases'))
-    image='a'*64
     pin=deploy._sha(deploy._encode([*deploy._DOMAIN,image,deploy._sha(host.public),
                                     station.resource,station.grant]))
-    stack.enter_context(patch.object(deploy,'_launcher',return_value=(image,host)))
-    stack.enter_context(patch.object(deploy,'_ENROLLMENTS',frozenset([(image,pin)])))
+    scope=deploy._sha(deploy._encode([*deploy._DOMAIN,deploy._sha(host.public),
+                                      station.resource,station.grant]))
+    release=home/'fixture-release.key'
+    host.ssl('ecparam','-name','prime256v1','-genkey','-noout','-out',str(release))
+    verifier=host.ssl('ec','-in',str(release),'-pubout')
+    policy=(deploy._sha(verifier),scope)
+    body=deploy._encode([*deploy._RELEASE,*policy,image,pin])
+    signature=host.ssl('dgst','-sha256','-sign',str(release),data=body)
+    host.proof=(verifier,scope,pin,signature)
+    host.image=stack.enter_context(patch.object(deploy,'_image',return_value=image))
+    modules={deploy._NAME:host,deploy._RELEASE_NAME:SimpleNamespace(approval=lambda: host.proof)}
+    host.imported=stack.enter_context(patch.object(deploy,'_builtin',side_effect=modules.__getitem__))
+    stack.enter_context(patch.object(deploy,'_RELEASE_POLICY',frozenset([policy])))
     return host
 
 
@@ -75,6 +86,55 @@ class DeploymentTests(unittest.TestCase):
         self.profile=dict(serial='synthetic',package='com.pengyou.cloneapp',data_scope='read_only',
                           schema='android-ui-device/1',authorization_ref=self.station.grant,
                           _invocation={'command':'run'},_task_digest='b'*64)
+
+    def test_release_signature_precedes_station_and_is_not_activation(self):
+        host=enroll(self.enterContext(ExitStack()),self.home,self.station)
+        verifier,scope,pin,signature=host.proof
+        for case in ('foreign-image','replaced','scope','pin','signer','bad-proof','issuer','missing'):
+            with self.subTest(case=case):
+                host.imported.reset_mock()
+                host.image.side_effect=None
+                host.proof=(verifier,scope,pin,signature)
+                if case=='foreign-image':host.image.side_effect=['b'*64]
+                if case=='replaced':host.image.side_effect=['a'*64,'b'*64]
+                if case=='scope':host.proof=(verifier,'f'*64,pin,signature)
+                if case=='pin':host.proof=(verifier,scope,'f'*64,signature)
+                if case=='signer':host.proof=(host.public,scope,pin,signature)
+                if case=='bad-proof':host.proof=(verifier,scope,pin,signature[:-1])
+                if case=='issuer':
+                    body=deploy._encode([*deploy._RELEASE,deploy._sha(verifier),scope,'a'*64,pin])
+                    host.proof=(verifier,scope,pin,host.sign(body))
+                if case=='missing':host.proof=None
+                with self.assertRaisesRegex(ValueError,'enrollment_unverified'):
+                    prepare(self.profile)
+                self.assertEqual([c.args[0] for c in host.imported.call_args_list],[deploy._RELEASE_NAME])
+                self.assertFalse(host.messages)
+        host.image.side_effect=None
+        host.proof=(verifier,scope,pin,signature)
+        plan=prepare(self.profile)
+        self.assertFalse(host.messages)
+        with DeviceLease('synthetic',host.account.return_value) as lease:
+            host.sign=lambda _:signature
+            with self.assertRaisesRegex(ValueError,'station_binding'):
+                plan.station.reserve(lease,time.monotonic()+4)
+        self.assertFalse(host.activated)
+
+    def test_signed_wrong_enrollment_or_reused_key_stops_before_authorize(self):
+        host=enroll(self.enterContext(ExitStack()),self.home,self.station)
+        verifier,scope,pin,_=host.proof
+        for case in ('wrong-pin','same-key'):
+            with self.subTest(case=case):
+                public=verifier if case=='wrong-pin' else host.public+b'\n'
+                signed_pin='f'*64 if case=='wrong-pin' else pin
+                policy=(deploy._sha(public),scope)
+                body=deploy._encode([*deploy._RELEASE,*policy,'a'*64,signed_pin])
+                key=self.home/'fixture-release.key' if case=='wrong-pin' else host.key
+                host.proof=(public,scope,signed_pin,host.ssl('dgst','-sha256','-sign',str(key),data=body))
+                with patch.object(deploy,'_RELEASE_POLICY',frozenset([policy])), \
+                     self.assertRaisesRegex(ValueError,'enrollment_unverified'):
+                    prepare(self.profile)
+                self.assertEqual(host.imported.call_args.args,(deploy._NAME,))
+                self.assertFalse(host.messages)
 
     def test_no_ambient_or_guest_enrollment(self):
         with patch.object(deploy,'_launcher') as launcher,patch.dict(os.environ,WB_STATION='test'):

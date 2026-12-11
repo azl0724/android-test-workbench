@@ -36,6 +36,17 @@ class StationHostTests(unittest.TestCase):
             self.assertEqual(built.returncode,0,built.stderr[-300:])
             self.assertIn(b'separate worker; no activation',built.stdout)
             image=host/'workbench-host'
+            # Approve only the bytes in this isolated verifier test. The
+            # executable itself remains unenrolled and never receives a key.
+            from test_station_deployment import enroll, Station
+            from workbench import station_deployment as deployment
+            digest=deployment._sha(image.read_bytes())
+            self.assertIn(digest.encode(),built.stdout)
+            with ExitStack() as verification:
+                fixture=enroll(verification,f.root,Station('healthy'),image=digest)
+                self.assertEqual(deployment._launcher()[0],digest)
+                self.assertFalse(fixture.messages)
+                self.assertEqual(deployment._sha(image.read_bytes()),digest)
             env=dict(HOME=str(f.root),PYTHONPATH=str(f.root),PYTHONHOME=str(f.root),
                      PATH='',LC_ALL='C',PYTHONUTF8='0')
             (f.root/'sitecustomize.py').write_text('raise SystemExit(99)')

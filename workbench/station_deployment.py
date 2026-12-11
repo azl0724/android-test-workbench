@@ -18,13 +18,15 @@ import threading
 import time
 
 
-# Release inputs, not learned on first use. Each digest covers the launcher,
-# public verifier, resource and grant together. No enrollment in this release.
-_ENROLLMENTS = frozenset()
+# Immutable private build input: (release verifier digest, station scope digest).
+# Neither includes the as-yet-unbuilt executable. No public enrollment.
+_RELEASE_POLICY = frozenset()
+_RELEASE_NAME = '_workbench_release_v1'
 _NAME = '_workbench_station_v1'
 _DOMAIN = ('workbench.protected-session/1','ANDROID-UI-V1-20261201',
            'issue-7','rev1','local-mac','com.pengyou.cloneapp',0)
 _INTENT = ('workbench.protected-session/2', *_DOMAIN[1:])
+_RELEASE = ('workbench.station-release/1', *_DOMAIN[1:])
 
 
 def _encode(value):
@@ -39,41 +41,87 @@ def _require(ok):
     if not ok:raise ValueError('driver_station_binding')
 
 
-def _launcher():
-    # Only a statically registered CPython built-in from the reviewed host.
-    # Never resolve a checkout module, PYTHONPATH package or extension file.
+def _image():
     from .mac_guest_preflight import _mapped_image
-    _require(sys.platform=='darwin' and _NAME in sys.builtin_module_names and sys.flags.isolated)
+    _require(sys.platform=='darwin' and sys.flags.isolated and sys.flags.no_site
+             and {_NAME, _RELEASE_NAME} <= set(sys.builtin_module_names))
     with Path(sys.executable).resolve(strict=True).open('rb') as stream:
         before=os.fstat(stream.fileno())
         _require(_mapped_image(os.getpid(),before,time.monotonic()+2)==os.getpid())
         image=hashlib.file_digest(stream,'sha256').hexdigest()
         after=os.fstat(stream.fileno())
-        _require(before.st_ctime_ns==after.st_ctime_ns and before.st_size==after.st_size
-                 and any(image==approved for approved,_ in _ENROLLMENTS))
-    spec=BuiltinImporter.find_spec(_NAME)
+        _require(before.st_ctime_ns==after.st_ctime_ns and before.st_size==after.st_size)
+    return image
+
+
+def _builtin(name):
+    _require(name in (_NAME, _RELEASE_NAME) and name in sys.builtin_module_names)
+    spec=BuiltinImporter.find_spec(name)
     _require(spec and spec.origin=='built-in' and spec.loader is BuiltinImporter)
     module=BuiltinImporter.create_module(spec)
     _require(module is not None)
     BuiltinImporter.exec_module(module)
-    return image,module
+    return module
+
+
+def _key_identity(public):
+    # Distinct PEM encodings of one key do not separate issuer roles.
+    result=subprocess.run(['/usr/bin/openssl','pkey','-pubin','-pubout','-outform','DER'],
+                          input=public,env={'LC_ALL':'C'},stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=2,close_fds=True)
+    _require(result.returncode==0 and result.stdout)
+    return _sha(result.stdout)
+
+
+def _verify(public, body, signature, remaining):
+    _require(type(signature) is bytes and 0<len(signature)<=1024)
+    with tempfile.TemporaryDirectory() as d:
+        key=Path(d)/'verifier.pub'
+        proof=Path(d)/'proof.sig'
+        key.write_bytes(public)
+        proof.write_bytes(signature)
+        result=subprocess.run(['/usr/bin/openssl','dgst','-sha256','-verify',str(key),
+                               '-signature',str(proof)],input=body,env={'LC_ALL':'C'},
+                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                              timeout=remaining(),close_fds=True)
+        _require(result.returncode==0)
+
+
+def _launcher():
+    # Read a pre-existing release approval. This is not a signing challenge:
+    # no measured image, invocation, lease or device data goes to this reader.
+    image=_image()
+    proof=_builtin(_RELEASE_NAME).approval()
+    _require(type(proof) is tuple and len(proof)==4)
+    public,scope,pin,signature=proof
+    _require(type(public) is bytes and len(public)<=8192
+             and public.startswith(b'-----BEGIN PUBLIC KEY-----\n')
+             and all(type(v) is str and re.fullmatch('[0-9a-f]{64}',v)
+                     for v in (image,scope,pin)))
+    policy=(_sha(public),scope)
+    _require(policy in _RELEASE_POLICY)
+    _verify(public,_encode([*_RELEASE,*policy,image,pin]),signature,lambda: 2)
+    # The station is not initialized until the measured final image is approved.
+    _require(_image()==image and policy in _RELEASE_POLICY)
+    return image,pin,policy,_key_identity(public),_builtin(_NAME)
 
 
 def load(profile):
-    if not _ENROLLMENTS:return None
+    if not _RELEASE_POLICY:return None
     try:
         # Build the local restrictions from the same snapshot whose digest
         # the launcher must independently authorize, never the mutable CLI.
         raw=_encode(profile)
         profile=json.loads(raw)
-        image,host=_launcher()
+        image,approved,policy,release_key,host=_launcher()
         resource,grant,public=host.enrollment()
         _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
                  and type(grant) is str and 0<len(grant)<=160
                  and type(public) is bytes and len(public)<=8192
                  and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
         pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
-        _require((image,pin) in _ENROLLMENTS)
+        scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
+        _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public))
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
@@ -85,7 +133,7 @@ def load(profile):
             from .ui_profile import policy_capabilities
             caps_digest=_sha(_encode(policy_capabilities(profile['serial'],profile['package'],
                                                          profile['activity'],profile['system_port'])))
-        return _Deployment(host,resource,grant,public,(image,pin),command,_sha(raw),os.getpid(),
+        return _Deployment(host,resource,grant,public,(image,pin),policy,command,_sha(raw),os.getpid(),
                            navigation=_navigation(profile),observed_caps=caps_digest)
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
@@ -111,6 +159,7 @@ class _Deployment:
     grant: str
     public: bytes
     pin: tuple
+    policy: tuple
     command: str
     intent: str
     pid: int
@@ -124,7 +173,7 @@ class _Deployment:
         limit=min(end,time.monotonic()+10)
         def remaining():
             left=limit-time.monotonic()
-            _require(left>0 and self.pid==os.getpid() and self.pin in _ENROLLMENTS
+            _require(left>0 and self.pid==os.getpid() and self.policy in _RELEASE_POLICY
                      and lease.acquired and not lease.finished and lease.key==self.resource
                      and type(key) is str and re.fullmatch('[0-9a-f]{64}',key)
                      and key==lease.verification_key)
@@ -143,17 +192,7 @@ class _Deployment:
         _require(self.issued.acquire(blocking=False))
         signature=self.host.authorize(body,limit)
         remaining()
-        _require(type(signature) is bytes and 0<len(signature)<=1024)
-        with tempfile.TemporaryDirectory() as d:
-            public=Path(d)/'issuer.pub'
-            proof=Path(d)/'activation.sig'
-            public.write_bytes(self.public)
-            proof.write_bytes(signature)
-            result=subprocess.run(['/usr/bin/openssl','dgst','-sha256','-verify',str(public),
-                                   '-signature',str(proof)],input=body,env={'LC_ALL':'C'},
-                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                  timeout=remaining(),close_fds=True)
-            _require(result.returncode==0)
+        _verify(self.public,body,signature,remaining)
         with lease._claim_lock(limit,time.monotonic):
             lease.check_station()
             remaining()

@@ -54,7 +54,7 @@ if sys.argv[1:] == ['--check-build']:
     import subprocess
     check = subprocess.run([WORKER, '-I', '-S', '-B', '-c',
         'import sys;sys.exit(int(any(x in sys.builtin_module_names for x in '
-        '("_workbench_station_v1","workbench._mac_attended"))))'],
+        '("_workbench_station_v1","_workbench_release_v1","workbench._mac_attended"))))'],
         cwd='/', env={}, timeout=5, stdin=subprocess.DEVNULL)
     if check.returncode:
         stop('station_worker_identity')

@@ -110,11 +110,31 @@ approve its single rev1 mapping and protected-session issuer. These are
 required roles, not a claim that a signing service or launcher exists.
 There is no CLI enrollment or fallback to a local file. No physical
 identifier, public key material, private runtime path or grant belongs
-in this repository. The private release embeds an immutable pair in
-`station_deployment._ENROLLMENTS`: the executable SHA-256 and the SHA-256
-of canonical JSON [domain fields..., image SHA-256, public PEM SHA-256,
-resource digest, grant]. The empty set shipped here stops before any
-launcher lookup, lease or prompt. It is not populated from a running host.
+in this repository. Two separate checks avoid embedding a digest of the
+launcher inside that same launcher. Below, H is lowercase SHA-256 hex of
+raw bytes; arrays use `station_deployment._encode` (compact ASCII JSON).
+
+* Before building, pin the pair `(H(release PEM), scope)` in immutable
+  `station_deployment._RELEASE_POLICY`. Scope is
+  `H([*_DOMAIN, H(issuer PEM), resource digest, grant])`. The public
+  set is empty and stops before launcher lookup, lease or prompt.
+* After packaging, independently review the final image digest and the
+  enrollment pin `H([*_DOMAIN, image digest, H(issuer PEM), resource digest, grant])`.
+  The release custodian approves exactly
+  `[*_RELEASE, H(release PEM), scope, image digest, enrollment pin]` with a
+  detached SHA-256 signature. The release domain replaces the first
+  protected-session tag with `workbench.station-release/1`. The private
+  statically linked `_workbench_release_v1.approval()` takes no arguments
+  and reads only this pre-existing approval from authenticated custody:
+  a tuple of release public PEM bytes, scope, enrollment pin and signature
+  bytes. It must never sign runtime measurements on request.
+* Verify policy and signature against the measured image and recheck
+  that image before initializing the station. Recompute both digests from
+  its independent enrollment and require distinct public keys (DER, not
+  just different PEM formatting). Release approval grants no activation.
+  The public builder supplies neither private built-in. The verifier test
+  signs the digest of a scratch build with synthetic keys outside that
+  executable; this does not exercise private issuance or enroll the host.
 
 The proposed native ABI is a statically registered CPython built-in
 `_workbench_station_v1`, not a Python module search or a new listener.
