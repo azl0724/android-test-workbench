@@ -21,10 +21,9 @@ from .run_provider_channel import RunProviderChannel
 from .ui_profile import owned_adb_options
 
 
-def _installed_station():
-    # No independent helper owner / Android lifecycle source enrolled in this
-    # distribution. LA nominates a resource, not the provenance of installed APKs.
-    return None
+def _installed_station(profile):
+    from .station_deployment import load
+    return load(profile)
 
 
 def _require(ok):
@@ -43,7 +42,7 @@ class Preparation:
 
 
 def prepare(profile):
-    station = _installed_station()
+    station = _installed_station(profile)
     if station is None or profile.get('package') != 'com.pengyou.cloneapp':
         raise ValueError('helper_live_verifier_unavailable: no session created')
     resource = hashlib.sha256(profile['serial'].encode()).hexdigest()
@@ -122,7 +121,7 @@ class Coordinator:
         if op=='reserve':
             _require(self.state=='new' and fields==dict(resource=self.plan.resource,lease=self.key))
             self.state='reserving'
-            self.ticket=self.plan.station.reserve(self.plan.resource,self.key,self.end)
+            self.ticket=self.plan.station.reserve(self.lease,self.end)
             _require(self.ticket is not None)
             self.authority=self.ticket.generation
             _require(type(self.authority) is ServiceGeneration)

@@ -1,5 +1,6 @@
 """Explicit read-only legacy entry, independent of the S1 coverage reducer."""
 import json
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -78,6 +79,8 @@ def load_scope(package, profile_path, task_path):
     require(isinstance(limits,dict) and set(limits) <= {'max_seconds','max_actions'}, 'driver_limits')
     profile, limits, _ = session_inputs(profile, {'max_seconds':limits.get('max_seconds',900),
                                                   'max_actions':limits.get('max_actions',10000)})
+    profile['_task_digest']=hashlib.sha256(json.dumps(task,sort_keys=True,separators=(',',':'),
+                                                     allow_nan=False).encode('ascii')).hexdigest()
     return profile, limits
 
 

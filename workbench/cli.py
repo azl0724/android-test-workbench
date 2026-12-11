@@ -220,6 +220,9 @@ def execute(args, device_factory=AndroidDevice):
                 device = ScopedLegacyDevice(package,args.device_profile,args.task_config,
                                             root.with_name(root.name+'-driver-private'))
                 device.validate_rules(rules)
+                device.profile['_invocation']=dict(command=args.command,repeats=args.repeats,
+                    issue=fingerprint(issue),rules=fingerprint(rules),limits=dict(device.limits),
+                    exploration=[args.max_pages,args.max_depth,args.max_actions] if args.command=='run' else None)
                 return device
         if device_factory is AndroidDevice:
             raise ValueError('driver_lifecycle_unverified: no session created')

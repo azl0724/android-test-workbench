@@ -32,6 +32,7 @@ with socket.socket(fileno=int(sys.argv[1])) as listener:
         conn,_=listener.accept()
         command=frame(conn)
         if command==b'host:tport:serial:synthetic':
+            print('selected',flush=True)
             tid=8 if held and sys.argv[2]=='changed' else 7
             conn.sendall(b'OKAY'+struct.pack('=Q',tid))
             if held is None:
@@ -41,6 +42,7 @@ with socket.socket(fileno=int(sys.argv[1])) as listener:
                 query=frame(conn)
                 if query is None: continue
                 assert tid==7 and query==sys.argv[3].encode()
+                print('measured',flush=True)
                 raw=sys.argv[4].encode()
                 conn.sendall(b'OKAY'+struct.pack('<BI',1,len(raw))+raw+struct.pack('<BIB',3,1,0))
             continue
@@ -70,7 +72,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 with socket.fromfd(fd,socket.AF_INET,socket.SOCK_STREAM) as sock:
                     endpoints.append(sock.getsockname())
                 payload=''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS)
-                child=original([sys.executable,'-I','-c',PEER,str(fd),mode,_SERVICE,payload],pass_fds=(fd,))
+                child=original([sys.executable,'-I','-c',PEER,str(fd),mode,_SERVICE,payload],
+                               pass_fds=(fd,),stdout=subprocess.PIPE)
+                stack.callback(child.stdout.close)
                 children.append(child)
                 wait=child.wait
                 def interrupt(**options):
@@ -94,11 +98,14 @@ class OwnershipBoundaryTests(unittest.TestCase):
             try:
                 if command:
                     self.cli_boundary(command,mode,runtime,stack,home)
-                    if mode=='reserve_unknown':
+                    if mode in ('reserve_unknown','bad_activation'):
                         self.assertEqual(children,[])
                         return
                     self.assertEqual(len(children),1)
                     self.assertIsNotNone(children[0].poll())
+                    if runtime is not None:
+                        self.assertEqual(children[0].stdout.read().splitlines(),
+                            [b'selected',b'selected']+([] if mode=='changed' else [b'measured']))
                     return
                 if mode in ('measured','changed'):
                     @contextmanager
@@ -156,6 +163,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
         fixture.package=fixture.profile['package']=fixture.task['package']='com.pengyou.cloneapp'
         fixture.profile['serial']='synthetic'
         fixture.profile['runtime']['sdk']=str(home)
+        if runtime is not None:
+            fixture.profile['runtime'].update({k:str(getattr(runtime,k))
+                                               for k in ('runtime','candidate','node','java')})
         (home/'platform-tools').mkdir()
         (home/'adb').rename(home/'platform-tools/adb')
         fixture.write()
@@ -173,18 +183,33 @@ class OwnershipBoundaryTests(unittest.TestCase):
         if mode=='reserve_unknown':
             station.reserve=Mock(side_effect=OSError('reservation lost'))
             station.revoke_reservation=Mock(side_effect=OSError('revoke lost'))
-        stack.enter_context(patch('workbench.local_run_provider._installed_station',return_value=station))
+        if runtime is not None or mode=='bad_activation':
+            from test_station_deployment import enroll
+            host=enroll(stack,home,station)
+            if mode=='bad_activation':host.sign=lambda _:b'bad'
+        else:
+            stack.enter_context(patch('workbench.local_run_provider._installed_station',return_value=station))
         simulated=runtime is None
         if simulated:runtime=serve_fixture(station,stack)
         native=stack.enter_context(patch('workbench._mac_attended',create=True))
         native.console_session.return_value=1
         native.perform_run_resource.side_effect=lambda choice:choice._consume()
-        for name,value in [('verify_code',None),('verify_toolchain',None),
-                           ('ManagedAppium',runtime)]:
+        if simulated:stack.enter_context(patch('workbench.driver_session.verify_code'))
+        for name,value in [('verify_toolchain',None),('ManagedAppium',runtime)]:
             stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
         if not simulated:http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
         code,folder=execute(args)
         report=json.loads((folder/'report.json').read_bytes())
+        if mode=='bad_activation':
+            self.assertEqual((code,host.activated,station.requests),(2,[],[]))
+            self.assertEqual(len(host.revoked),1)
+            self.assertEqual(host.revoked[0],(host.messages[0][8],host.messages[0][13],host.messages[0][14]))
+            self.assertEqual(report['provider_release']['status'],'unconfirmed')
+            native.perform_run_resource.assert_not_called()
+            return
+        if not simulated:
+            self.assertEqual(host.activated,[command])
+            self.assertEqual(host.messages[0][13],station.key)
         if mode=='reserve_unknown':
             self.assertEqual((code,station.requests),(2,[]))
             native.perform_run_resource.assert_not_called()
@@ -216,6 +241,10 @@ class OwnershipBoundaryTests(unittest.TestCase):
         self.assertEqual(errors,['helper_build_transport_changed' if mode=='changed'
                                  else 'driver_owned_endpoint_policy_unsupported'])
         http.assert_not_called()
+
+    @unittest.skipUnless(Path('/usr/bin/openssl').is_file(),'host signature verifier')
+    def test_invalid_activation_before_presence_or_transport(self):
+        for command in ('run','retest'):self.exercise('bad_activation',command=command)
 
     def test_official_entry_with_local_coordinator(self):
         for command in ('run','retest'):

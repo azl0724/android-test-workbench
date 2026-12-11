@@ -59,12 +59,58 @@ The host selection remains open throughout the owned session; the live check
 runs at the HTTP final send boundary and around terminal validation. A stale
 binding may block even DELETE; the normal lifecycle then retains quarantine.
 
-This checkout has no deployed implementation of that coordinator. Android
+This checkout contains the coordinator but no enrolled station. Android
 PackageManager signing/version APIs are potential identity sources for a
 separately trusted provider, not ownership signals. A host child exit or
 outer WebDriver acknowledgement is not the required device-side exit/peer
 receipt. A future coordinator must be reviewed at both ends before dispatch;
 these host hooks, fixture tests and the local prompt do not supply those facts.
+
+### Enrolling the private launcher (not provisioned in this distribution)
+
+The deployment owner of the original Mac must provide an independently
+reviewed isolated CPython launcher. The resource custodian must separately
+approve its single rev1 mapping and protected-session issuer. These are
+required roles, not a claim that a signing service or launcher exists.
+There is no CLI enrollment or fallback to a local file. No physical
+identifier, public key material, private runtime path or grant belongs
+in this repository. The private release embeds an immutable pair in
+`station_deployment._ENROLLMENTS`: the executable SHA-256 and the SHA-256
+of canonical JSON [domain fields..., image SHA-256, public PEM SHA-256,
+resource digest, grant]. The empty set shipped here stops before any
+launcher lookup, lease or prompt. It is not populated from a running host.
+
+The proposed native ABI is a statically registered CPython built-in
+`_workbench_station_v1`, not a Python module search or a new listener.
+The loader requires isolated mode and checks the executable against the
+kernel-mapped vnode and the approved image before initialization. Only
+the trusted launcher may register this built-in. Its enforcement must
+include the reviewed Workbench code, native libraries and process context;
+hashing an interpreter alone does not attest those dependencies.
+
+1. `enrollment()` supplies (resource digest, grant, issuer public PEM)
+   from the original independent ledger. It has no device effects.
+2. Under the actual lease, `authorize(body, deadline)` authenticates the
+   invocation independently and returns a SHA-256 signature. The body in
+   `_Deployment.reserve` covers the protected domain, enrollment, command,
+   intent digest (normalized profile, task digest, limits, rule/issue
+   digests and budgets), PID, lease generation, nonce, activation and run
+   deadlines on the same host clock. Never blindly sign caller bytes.
+   A package-presence signature has a different domain. A durable
+   per-lease intent is consumed even when the response is lost.
+3. After verification only, `activate(body, signature, deadline)` atomically
+   redeems this exact challenge for a same-process ticket. This is a
+   bounded local handoff under the lease lock; no prompt, network or
+   device work is allowed there. The ticket must enforce the original
+   run bound and supply the live interfaces below. Ambiguity invokes
+   `revoke_reservation(resource, lease, nonce, end)` on this host only.
+   No new registration, retry or cross-attempt release is implied.
+
+Synthetic issuer tests patch only the enrollment and host boundary; their
+keys are transient. The pinned runtime cases use the real verifier and
+reader process against an inherited local test listener, not a handset.
+Neither test enrollment nor signature verification proves Android process
+ownership or authorizes deployment of the detached driver.
 
 ### Locked verification and driver admission
 

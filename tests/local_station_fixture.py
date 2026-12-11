@@ -22,9 +22,9 @@ class Station:
         self.requests=[]
         self.generation=ServiceGeneration()
 
-    def reserve(self,resource,lease,end):
-        assert resource==self.resource
-        self.key=lease
+    def reserve(self,lease,end):
+        assert lease.acquired and lease.key==self.resource
+        self.key=lease.verification_key
         self.events.append('reserve')
         return self
 
