@@ -1,4 +1,4 @@
-"""Host-only identity contract. No online verifier is admitted yet."""
+"""Independent helper authorization and measurement under the run lease."""
 import re
 import math
 import copy
@@ -48,12 +48,9 @@ def validate_helper_identities(expected, observed, authorization_ref):
 
 
 def prepare_run_channel(profile):
-    """Pre-lease availability gate, not a verification of installed packages.
-
-    No enrolled launcher supplies a channel in this build. The native attended
-    selector alone is not an independent grant; never use profile data as one.
-    """
-    raise ValueError('helper_live_verifier_unavailable: no session created')
+    """Prepare a local plan only. Start the private peer under DeviceLease."""
+    from .local_run_provider import prepare
+    return prepare(profile)
 
 
 def validate_bound_observation(expected, observation, *, device_key, lease_key,

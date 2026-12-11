@@ -68,8 +68,10 @@ these host hooks, fixture tests and the local prompt do not supply those facts.
 
 ### Locked verification and driver admission
 
-Pre-lease preparation checks availability only. There is no coordinator
-factory in this release; the CLI still stops before requesting attendance.
+Pre-lease preparation checks availability only. The local coordinator
+factory takes an independently enrolled station, not a profile-selected
+issuer. No such station is installed in this distribution, so the CLI
+still stops before requesting attendance.
 For an already authenticated channel, the protected branch reserves one
 verification per lease. Its helper_authority exchanges carry a fresh nonce,
 phase, resource, attempt, lease, current listener, user 0 and decimal transport.
@@ -126,16 +128,30 @@ directory before accepting a visible commit. A lost rename or a prior token
 does not grant reuse. The token is for the current generation only; a historical
 report is not an admission source. Legacy exact clean records remain readable.
 
-Provider waits are no longer arbitrary Python callbacks under the lease. The
-internal verifier would have to supply a preauthenticated, attempt-exclusive
-`RunProviderChannel` before lease acquisition. There is no path/FD/URL option,
-listener or issuer in this change. A Unix socket or a positive reply is not
-itself authentication. A provider must independently attest the kernel-selected
+Provider waits use a private, non-inheritable AF_UNIX socketpair created inside
+the acquired lease. The coordinator and client share a trusted process; this
+establishes channel provenance, not device authority. There is no path/FD/URL
+option, public listener or signing key. The product integration point is
+`local_run_provider._installed_station`. Deployment must supply the independent
+resource digest and grant, a bounded reservation per lease, live installed
+identity reads and an observer of the actual POST/DELETE and Android process
+events. A positive local authentication reply is not any of these. The
+station must independently attest the kernel-selected
 connection, constrain downstream dispatch, maintain that constraint until
 release and revoke on EOF. Tuple/transport equality alone is insufficient.
 The host exchanges bounded, sequence-matched reserve/ready, bind/check,
-terminal/unbind and release messages on that one stream. Timeouts close it;
+helper_authority before/after measurement, started/terminal, unbind and
+release messages on that one stream. The channel never sends expected
+session identity or HTTP nonces to the observer. Timeouts close it;
 no retry and no late result. Waiting for a witness is outside the HTTP send
 mutex; the last local deadline/revocation check and send remain serialized.
 Binding exits precede any clean decision. Absence of POST bytes alone does
 not release a quarantined transport or an unconfirmed binding exit.
+
+The formal run/retest integration tests use a synthetic station and a
+fixture WebDriver peer for the success case. They exercise the production
+coordinator, real file lease, selected child listener and HTTP transport,
+but model LA and driver policy. A separate Darwin test retains the pinned
+driver validator and actual appium-adb read: it stops before POST. Neither
+test grants ownership, imports a wireless transport into an isolated daemon
+or makes package-wide force-stop safe.

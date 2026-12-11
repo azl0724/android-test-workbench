@@ -93,7 +93,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     verify_toolchain(paths["sdk"], paths["java"])
     prepared=None
     if guest_transport is None:
-        # No broker/transport configured: preserve the pre-lease failure path.
+        # No resource occupation until the independent station is available.
         prepared=prepare_run_channel(profile)
     error = None
     cleanup_errors = []

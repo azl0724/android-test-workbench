@@ -10,6 +10,7 @@ import time
 from .resource_nomination import _Nomination
 from .transport_selection import retained_selection
 from .run_provider_channel import RunProviderChannel
+from .local_run_provider import Preparation, serve_run
 from .run_helper_builds import observe_builds
 from .run_selection_watch import watch_selection
 from .owned_adb import host_owner
@@ -29,7 +30,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
     end=time.monotonic()+limit
-    if type(prepared) is not RunProviderChannel:
+    if type(prepared) not in (Preparation,RunProviderChannel):
         raise ValueError('driver_run_coordinator_unavailable')
     if type(authorization) is not str or not authorization.strip():
         raise ValueError('helper_observation_binding')
@@ -43,6 +44,10 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             raise ValueError('driver_run_lease_changed')
     stable()
     with ExitStack() as stack:
+        if type(prepared) is Preparation:
+            if prepared.grant!=authorization:
+                raise ValueError('helper_authority_binding')
+            prepared=stack.enter_context(serve_run(prepared,lease,end))
         stack.callback(prepared.sock.close)
         stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
         prepared.exchange('ready',{},end)
@@ -88,6 +93,8 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             raise ValueError('resource_transport_unconfirmed')
         guard();live()
         witness=stack.enter_context(watch_selection(lease,sock,tid,end))
+        if type(sources) is RunProviderChannel and hasattr(sources,'coordinator'):
+            sources.coordinator.attach(endpoint,sock,tid)
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.

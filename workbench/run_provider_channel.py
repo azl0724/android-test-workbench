@@ -41,7 +41,10 @@ class RunProviderChannel:
         try:
             remaining()
             self.seq+=1
-            raw=json.dumps([self.seq,operation,fields],allow_nan=False,separators=(',',':')).encode()
+            frame=[self.seq,operation,fields]
+            if hasattr(self,'coordinator'):
+                frame.append(end)  # same-process monotonic clock, never extend the lease
+            raw=json.dumps(frame,allow_nan=False,separators=(',',':')).encode()
             if len(raw)>16384:raise ValueError('driver_run_provider_frame')
             wire=struct.pack('!I',len(raw))+raw
             ready(True)

@@ -146,7 +146,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
     def cli_boundary(self, command, mode, runtime, stack, home):
         from test_driver_entry import EntryTests
         from workbench.cli import execute, fingerprint
-        from workbench.run_provider_channel import RunProviderChannel
+        from local_station_fixture import Station,serve_fixture
         fixture=EntryTests()
         fixture.setUp()
         stack.callback(fixture.doCleanups)
@@ -166,33 +166,45 @@ class OwnershipBoundaryTests(unittest.TestCase):
             ['--report',str(old),'--issue','one'] if command=='retest' else []))
         stack.enter_context(patch.dict(os.environ,HOME=str(home)))
         # Host fixture only: synthetic authority and attended confirmation.
-        a,b=socket.socketpair()
-        stack.callback(a.close)
-        stack.callback(b.close)
-        channel=RunProviderChannel(a)
-        def exchange(op,request,end):
-            if op!='helper_authority':
-                return True
-            return dict(scope=request,authorization_ref='fixture-grant',components={
-                b.package:dict(version_code=b.version,installed_apk_sha256s=[b.sha256],
-                    signer_sha256=b.artifact_signer,authorization_ref='fixture-grant') for b in _BUILDS})
-        channel.exchange=Mock(side_effect=exchange)
+        station=Station(mode)
+        stack.enter_context(patch('workbench.local_run_provider._installed_station',return_value=station))
+        simulated=runtime is None
+        if simulated:runtime=serve_fixture(station,stack)
         native=stack.enter_context(patch('workbench._mac_attended',create=True))
         native.console_session.return_value=1
         native.perform_run_resource.side_effect=lambda choice:choice._consume()
         for name,value in [('verify_code',None),('verify_toolchain',None),
-                           ('prepare_run_channel',channel),('ManagedAppium',runtime)]:
+                           ('ManagedAppium',runtime)]:
             stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
-        http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
+        if not simulated:http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
         code,folder=execute(args)
+        report=json.loads((folder/'report.json').read_bytes())
+        self.assertEqual(station.events[-2:],['unbind','release'],report['errors'])
+        self.assertEqual(station.events.count('installed'),1 if mode=='changed' else 2)
+        if simulated:
+            self.assertEqual(code,0 if mode=='healthy' else 2,report['errors'])
+            if mode=='drift':
+                self.assertEqual(station.requests,[])
+                return
+            self.assertEqual(station.requests[0],('POST','/session'))
+            if mode=='stale':
+                self.assertEqual(len(station.requests),1)
+            else:
+                self.assertEqual(station.requests[-1],('DELETE','/session/fixture'))
+                self.assertEqual(station.events[-4:],['started','terminal','unbind','release'])
+            if mode!='healthy':self.assertTrue(report['cleanup_status']['quarantined'])
+            else:self.assertEqual(report['validation']['coverage'][0]['status'],'passed')
+            return
         self.assertEqual(code,2)
         errors=json.loads((folder/'report.json').read_bytes())['errors']
         self.assertEqual(errors,['helper_build_transport_changed' if mode=='changed'
                                  else 'driver_owned_endpoint_policy_unsupported'])
-        phases=[c.args[1]['phase'] for c in channel.exchange.call_args_list if c.args[0]=='helper_authority']
-        self.assertEqual(phases,['before'] if mode=='changed' else ['before','after'])
         http.assert_not_called()
-        self.assertEqual([c.args[0] for c in channel.exchange.call_args_list][-2:],['unbind','release'])
+
+    def test_official_entry_with_local_coordinator(self):
+        for command in ('run','retest'):
+            for mode in ('healthy','drift','stale','lost_exit'):
+                with self.subTest(command=command,mode=mode):self.exercise(mode,command=command)
 
     @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_CANDIDATE'),
                          'requires pinned host dependencies and Darwin sandbox')
