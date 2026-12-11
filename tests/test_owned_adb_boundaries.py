@@ -2,6 +2,8 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import hashlib
+import errno
+import fcntl
 import json
 import os
 import signal
@@ -53,7 +55,7 @@ with socket.socket(fileno=int(sys.argv[1])) as listener:
 
 
 class OwnershipBoundaryTests(unittest.TestCase):
-    def exercise(self, mode, runtime=None, command=None):
+    def exercise(self, mode, runtime=None, command=None, cleanup=None):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             home=Path(tmp)
             (home/'.android').mkdir()
@@ -97,7 +99,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 stack.enter_context(patch('workbench.owned_adb.'+name,value))
             try:
                 if command:
-                    self.cli_boundary(command,mode,runtime,stack,home)
+                    self.cli_boundary(command,mode,runtime,stack,home,cleanup)
                     if mode in ('reserve_unknown','bad_activation'):
                         self.assertEqual(children,[])
                         return
@@ -153,7 +155,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
     def test_release_before_launch(self):
         self.exercise('released')
 
-    def cli_boundary(self, command, mode, runtime, stack, home):
+    def cli_boundary(self, command, mode, runtime, stack, home, cleanup):
         from test_driver_entry import EntryTests
         from workbench.cli import execute, fingerprint
         from local_station_fixture import Station,serve_fixture
@@ -198,8 +200,35 @@ class OwnershipBoundaryTests(unittest.TestCase):
         for name,value in [('verify_toolchain',None),('ManagedAppium',runtime)]:
             stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
         if not simulated:http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
-        code,folder=execute(args)
+        samples=[]
+        unlink=os.unlink
+        def observe_unlink(name,*a,**kw):
+            if not samples and name=='core.js' and 'dir_fd' in kw:
+                path,=(home/'.local/state/android-test-workbench/device-leases').glob('*.lock')
+                with path.open('rb') as lock:
+                    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                    except BlockingIOError:free=False
+                    else:free=True
+                samples.append((station.events[-2:],free))
+                if cleanup=='io':raise OSError(errno.EIO,'fixture','/private/sentinel/core.js')
+                if cleanup=='slow':time.sleep(.25)
+            return unlink(name,*a,**kw)
+        with patch('os.unlink',observe_unlink if cleanup else unlink):
+            code,folder=execute(args)
         report=json.loads((folder/'report.json').read_bytes())
+        if cleanup:
+            self.assertEqual(report['errors'],['helper_build_transport_changed'])
+            self.assertEqual(samples,[(['unbind','release'],True)])
+            self.assertEqual(report['provider_release']['status'],'confirmed')
+            self.assertTrue(report['cleanup_status']['quarantined'])
+            self.assertNotIn('sentinel',json.dumps(report))
+            private=folder.with_name(folder.name+'-driver-private')
+            self.assertEqual(len(list(private.glob('reader-*.pending'))),int(cleanup=='io'))
+            self.assertEqual(len(list(private.glob('reader-*/reader'))),int(cleanup=='io'))
+            if cleanup=='io':
+                self.assertEqual(report['cleanup_errors'],[dict(phase='reader_cleanup',
+                        type='OSError',reason='reader_cleanup_failed')])
+            else:self.assertFalse(report.get('cleanup_errors'))
         if mode=='bad_activation':
             self.assertEqual((code,host.activated,station.requests),(2,[],[]))
             self.assertEqual(len(host.revoked),1)
@@ -285,6 +314,18 @@ class OwnershipBoundaryTests(unittest.TestCase):
             peer.write_bytes(peer.read_bytes()+b' ')
             with self.assertRaisesRegex(RuntimeMismatch,'runtime_reader_core_drift'):
                 _verify_reader_core(root,core)
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_CANDIDATE'),
+                         'requires pinned host dependencies and Darwin sandbox')
+    def test_cli_after_release_reader_cleanup(self):
+        from workbench.driver_runtime import ManagedAppium
+        with tempfile.TemporaryDirectory() as d:
+            runtime=ManagedAppium(os.environ['WB_HOST_DRIVER_RUNTIME'],os.environ['WB_HOST_DRIVER_CANDIDATE'],
+                                  shutil.which('node'),Path(d)/'unused',d,d)
+            for fault in ('io','slow'):
+                for command in ('run','retest'):
+                    with self.subTest(command=command,fault=fault):
+                        self.exercise('changed',runtime,command,fault)
 
     def test_interrupt_wait_reaps_foreground_and_listener(self):
         self.exercise('wait')

@@ -7,7 +7,6 @@ import hashlib
 from contextlib import contextmanager
 from types import SimpleNamespace
 import sys
-import tempfile
 from http.client import HTTPConnection
 from functools import partial
 import json
@@ -345,26 +344,27 @@ class ManagedAppium:
         self.url = None
 
     @contextmanager
-    def measurement_runtime(self,end):
+    def measurement_runtime(self,end,scratch):
         """Build privately from the verified installation; never register this copy."""
         from .guest_baseline import _remaining
         verify_code_before(self.runtime,self.candidate,self.node,end)
         builder=Path(__file__).resolve().parents[1]/'scripts/prepare_policy_driver.py'
         upstream=self.runtime/'node_modules/appium-uiautomator2-driver'
-        with tempfile.TemporaryDirectory() as tmp:
-            core=Path(tmp).resolve()/'reader'
-            try:
-                subprocess.run([sys.executable,'-I','-B',str(builder),'--route-a-candidate',
-                                '--source',str(upstream),'--output',str(core)],
-                               check=True,cwd='/',env={},stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                               timeout=_remaining(end))
-            except (OSError,subprocess.SubprocessError):
-                raise RuntimeMismatch('runtime_reader_build') from None
+        try:
+            core=scratch.create()
+            subprocess.run([sys.executable,'-I','-B',str(builder),'--route-a-candidate',
+                            '--source',str(upstream),'--output',str(core)],
+                           check=True,cwd='/',env={},stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                           timeout=_remaining(end))
             # The reader repeats both checks at its own dispatch boundary.
             verify_code_before(self.runtime,self.candidate,self.node,end,reader_core=core)
-            yield SimpleNamespace(runtime=self.runtime,node=self.node,candidate=self.candidate,
-                                  reader_core=core)
+            scratch.seal()
+        except (OSError,subprocess.SubprocessError):
+            raise RuntimeMismatch('runtime_reader_build') from None
+        _remaining(end)
+        yield SimpleNamespace(runtime=self.runtime,node=self.node,candidate=self.candidate,
+                              reader_core=core)
 
     def __enter__(self):
         # Verify before creating output, executing code or opening a socket.

@@ -86,6 +86,15 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
     Callers first validate their explicit profile. A failed business assertion
     does not taint confirmed cleanup; unknown transport/lifecycle results do.
     """
+    from .reader_scratch import ReaderScratch
+    with ReaderScratch(root) as scratch:
+        with _owned_session(profile, limits, root, journal, guest_transport, scratch) as result:
+            scratch.state=result[2]
+            yield result
+
+
+@contextmanager
+def _owned_session(profile, limits, root, journal, guest_transport, scratch):
     profile, limits, capabilities = session_inputs(profile, limits)
     paths = {k: Path(v) for k, v in profile["runtime"].items()}
     # Local code checks precede any resource occupation or device activity.
@@ -133,7 +142,7 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
             from .run_resource import bound_run
             check_resource,run_terminal=bindings.enter_context(bound_run(
                 profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',
-                capabilities, runtime=runtime, authorization=profile.get('authorization_ref')))
+                capabilities, runtime=runtime, authorization=profile.get('authorization_ref'), scratch=scratch))
         binding_uncertain=False
         try:
             with runtime:

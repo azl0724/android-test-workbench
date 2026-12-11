@@ -26,7 +26,7 @@ class _RunChoice(_Nomination):
 
 
 @contextmanager
-def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,authorization):
+def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,authorization,scratch):
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
     end=time.monotonic()+limit
@@ -68,7 +68,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             current=native.console_session()
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
         live()
-        reader=stack.enter_context(runtime.measurement_runtime(end))
+        reader=stack.enter_context(runtime.measurement_runtime(end,scratch))
         live()
         with host_owner(lease,platform_tools,end) as endpoint:
             options=owned_adb_options(endpoint.address)

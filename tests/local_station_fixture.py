@@ -114,7 +114,7 @@ def serve_fixture(station,stack):
     class Fixture:
         process=None
         url=station.url
-        def measurement_runtime(self,end):return nullcontext(self)
+        def measurement_runtime(self,end,scratch):return nullcontext(self)
         def verify_live(self):pass
         def __enter__(self):return self
         def __exit__(self,*args):pass

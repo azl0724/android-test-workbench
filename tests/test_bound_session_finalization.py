@@ -86,7 +86,7 @@ class FinalizationTests(unittest.TestCase):
                     try:peer.sendall(b'late')
                     except OSError:pass
         @contextmanager
-        def binding(serial,lease,prepared,seconds,platform_tools,capabilities,*,runtime,authorization):
+        def binding(serial,lease,prepared,seconds,platform_tools,capabilities,*,runtime,authorization,scratch):
             self.assertEqual(authorization,'fixture-grant')
             self.assertEqual(platform_tools.name,'platform-tools')
             self.assertNotIn('appium:adbPort',capabilities)

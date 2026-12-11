@@ -240,3 +240,16 @@ cannot attest installed identities, ticket ownership or Android exit.
 The dedicated WebDriver JSON client accepts bounded plain HTTP chunks
 with strict CRLF delimiters and an empty trailer section. Extensions,
 trailers, truncation and incomplete terminal framing are not admitted.
+
+The verified reader copy belongs to one private attempt. Unbind, station
+release and exit from the file lease precede reader disposal, even on a
+measurement failure. Removal is fd-relative, checks the directory and
+sealed entry identities, and never follows dependency links. The caller
+waits at most one second; an in-flight filesystem operation may finish,
+but the worker stops at its next checkpoint. An unsealed partial copy,
+identity mismatch or failed removal is left for private inspection.
+The sibling reader-*.pending record names the attempt-local directory
+and its identity; it is neither a deletion capability nor a release receipt.
+No later run sweeps or adopts it. Retain unmatched material for the
+original workspace custodian. A cleanup error is reported separately,
+without paths, and does not reverse the lease verdict.
