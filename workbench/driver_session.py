@@ -154,14 +154,18 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
                     value = response.get("value") if isinstance(response, dict) else None
                     require(isinstance(value, dict) and isinstance(value.get("sessionId"), str) and
                             value["sessionId"], "session_identity_missing")
+                    binding_uncertain = run_terminal is not None
                     session = "/session/" + quote(value["sessionId"], safe="")
+                    if run_terminal is not None:
+                        run_terminal.started(runtime, session, http.creation_nonce, http.deadline)
+                        binding_uncertain = False
                     yield http, value["sessionId"], state
                 except BaseException as exc:
                     error = exc
                 finally:
                     watchdog.shorten(CLEANUP_SECONDS)
                     try:
-                        if session:
+                        if session and not binding_uncertain:
                             response = http.request("DELETE", session, category="cleanup", cleanup=True)
                             cleanup_confirmed = (isinstance(response, dict) and "value" in response and
                                                  response["value"] is None)

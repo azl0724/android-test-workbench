@@ -13,6 +13,7 @@ from unittest.mock import Mock,patch
 from workbench.cli import main
 from workbench.device_lease import DeviceLease
 from workbench.run_provider_channel import RunProviderChannel
+from workbench.helper_terminal import SessionWitness
 from helper_terminal_fixture import owned_end
 
 
@@ -24,8 +25,10 @@ class FinalizationTests(unittest.TestCase):
         e.task['limits']={'max_seconds':1 if mode.startswith('late') else 5,'max_actions':10}
         e.write()
         requests=[];phases=[];exit_states=[];peers=[];lock_samples=[];runtime_entries=[]
+        observed={}
         class Peer(BaseHTTPRequestHandler):
             def respond(self,value):
+                observed[self.command]=self.headers.get('X-Workbench-'+('Create' if self.command=='POST' else 'Cleanup'))
                 requests.append(self.command)
                 raw=json.dumps({'value':value}).encode()
                 self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
@@ -95,15 +98,42 @@ class FinalizationTests(unittest.TestCase):
                     checked.set()
                     return binding_end
                 return end
-            def terminal(runtime,session,exchange):
-                receipt=owned_end(None,None,session)
+            def record(op):
+                receipt=owned_end(None,None,'/session/fixture')
+                receipt['creation_nonce']=observed['POST']
                 for event in receipt['events']:
                     if len(event)==3 and event[2]=='fixture-lease':event[2]=lease.verification_key
-                    if event[0] in ('cleanup_dispatch','peer_delete'):event[2]=exchange[1]
-                receipt['binding']=[lease.verification_key,runtime.url,session];phases.append('terminal')
+                    if event[0] in ('cleanup_dispatch','peer_delete'):event[2]=observed.get('DELETE')
+                receipt['binding']=[lease.verification_key,runtime.url,'/session/fixture']
+                if op=='started':
+                    receipt['events']=receipt['events'][:6]
+                    if mode=='wrong_create':receipt['creation_nonce']='stale'
+                    if mode=='wrong_owner':receipt['binding'][0]='stale'
+                    if mode=='no_start':receipt['events'].clear()
+                else:
+                    phases.append('terminal')
+                    if mode=='swap_generation':
+                        receipt['generation']='H'
+                        for event in receipt['events']:
+                            event[:]=['H' if value=='G' else value for value in event]
+                    if mode=='wrong_delete':receipt['events'][6][2]='stale'
                 return receipt
-            try:yield check,terminal
+            source,other=channel()
+            def serve():
+                with other.makefile('rb') as stream:
+                    for op in ('started','terminal'):
+                        header=stream.read(4)
+                        if not header:return
+                        seq,actual,fields=json.loads(stream.read(struct.unpack('!I',header)[0]))
+                        if actual!=op or fields!={}:other.shutdown(socket.SHUT_WR);return
+                        reply=json.dumps([seq,op,record(op)]).encode()
+                        other.sendall(struct.pack('!I',len(reply))+reply)
+            observer=threading.Thread(target=serve,daemon=True)
+            observer.start()
+            try:yield check,SessionWitness(lease.verification_key,source,check,time.monotonic()+seconds)
             finally:
+                source.sock.close()
+                observer.join(1)
                 phases.append('exit')
                 state_file=next(lease.directory.glob('*.state'))
                 exit_states.append(json.loads(state_file.read_text())['status'])
@@ -328,6 +358,13 @@ except LeaseBlocked as e: print(e)
                 self.assertEqual(report['cleanup_errors'][0]['phase'],'lease_finish')
                 return
             self.assertEqual(exit_states,['active'])
+            if mode in ('wrong_create','wrong_owner','no_start','swap_generation','wrong_delete'):
+                early=mode in ('wrong_create','wrong_owner','no_start')
+                self.assertEqual(requests,['POST'] if early else ['POST','DELETE'])
+                self.assertTrue(report['cleanup_status']['quarantined'])
+                if early:self.assertEqual(report['errors'],['driver_helper_start_unverified'])
+                else:self.assertEqual(report['cleanup_errors'][0]['phase'],'helper_terminal')
+                return
             if mode in ('invalid','late_send','lock_expired'):
                 self.assertEqual(requests,[]);self.assertTrue(final['transport_quarantined'] and final['no_creation_sent'])
                 self.assertTrue(report['cleanup_status']['quarantined'])
@@ -342,6 +379,10 @@ except LeaseBlocked as e: print(e)
                 if not clean:
                     self.assertEqual(report['cleanup_errors'][0]['phase'],'resource_binding_exit')
                     self.assertEqual(report['errors'],['first-work' if mode=='both' else 'fixture exit failure'])
+
+    def test_session_witness(self):
+        for mode in ('wrong_create','wrong_owner','no_start','swap_generation','wrong_delete'):
+            with self.subTest(mode=mode):self.exercise(mode)
 
     def test_cases(self):
         for mode in ('ok','exit','both','invalid','late_prepare','late_send'):

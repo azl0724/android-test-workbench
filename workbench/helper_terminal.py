@@ -17,9 +17,35 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
             and isinstance(exchange[2],str) and exchange[2].startswith('http-')
             and type(exchange[3]) is int and 200 <= exchange[3] < 300):
         return False
+    if not _valid_start(receipt,owner):
+        return False
     nonce=exchange[1]
-    # The trusted observer must independently confirm an idle baseline, the
-    # admitted instrumentation generation, peer DELETE and both helper ends.
+    generation=receipt['generation']
+    events=receipt['events'][START_LENGTH:]
+    core=[['cleanup_dispatch',session,nonce],['peer_delete',generation,nonce],['exit',generation]]
+    if events[:len(core)]!=core:
+        return False
+    phases={pkg:'stop_owned' for pkg in HELPERS}
+    for event in events[len(core):]:
+        if not isinstance(event,list) or len(event)!=3:
+            return False
+        phase,pkg,observed=event
+        if (not isinstance(pkg,str) or pkg not in phases or phase!=phases[pkg]
+                or observed!=generation):
+            return False
+        if phase=='stop_owned':
+            phases[pkg]='terminal_idle'
+        else:
+            del phases[pkg]
+    return not phases
+
+
+START_LENGTH = 2 * len(HELPERS) + 2
+
+
+def _valid_start(receipt,owner):
+    # The trusted observer must confirm both idle baselines and the admitted
+    # instrumentation generation before this session can be handed to a user.
     generation = receipt.get('generation')
     if not isinstance(generation,str) or not generation:
         return False
@@ -40,20 +66,46 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
             preflight[pkg]='preflight_stop_idle'
         else:
             del preflight[pkg]
-    core=[['start',generation,HELPERS[1]],['peer_post',generation],
-          ['cleanup_dispatch',session,nonce],['peer_delete',generation,nonce],['exit',generation]]
-    if preflight or events[offset:offset+len(core)]!=core:
-        return False
-    phases={pkg:'stop_owned' for pkg in HELPERS}
-    for event in events[offset+len(core):]:
-        if not isinstance(event,list) or len(event)!=3:
-            return False
-        phase,pkg,observed=event
-        if (not isinstance(pkg,str) or pkg not in phases or phase!=phases[pkg]
-                or observed!=generation):
-            return False
-        if phase=='stop_owned':
-            phases[pkg]='terminal_idle'
-        else:
-            del phases[pkg]
-    return not phases
+    return not preflight and events[offset:START_LENGTH]==[
+        ['start',generation,HELPERS[1]],['peer_post',generation]]
+
+
+class SessionWitness:
+    """Join two independent observations on an already reserved/bound channel.
+
+    The provider is not given either wire nonce or the expected session.
+    This join is not a source of Android events or a trust root.
+    """
+    def __init__(self, owner, channel, check, end):
+        self.owner, self.channel, self.check, self.end = owner, channel, check, end
+        self.start = None
+        self.used = False
+
+    def started(self, runtime, session, nonce, deadline):
+        if self.used or not nonce:
+            raise ValueError('driver_helper_start_unverified')
+        self.used = True
+        limit = min(deadline, self.end)
+        self.check(limit)
+        receipt = self.channel.exchange('started', {}, limit)
+        self.check(limit)
+        if (receipt.get('binding') != [self.owner, runtime.url, session]
+                or receipt.get('creation_nonce') != nonce
+                or not _valid_start(receipt, self.owner)
+                or len(receipt['events']) != START_LENGTH):
+            raise ValueError('driver_helper_start_unverified')
+        self.start = receipt
+
+    def __call__(self, runtime, session, exchange):
+        start, self.start = self.start, None
+        self.check()
+        if not start or not isinstance(exchange, tuple) or len(exchange)!=4 or exchange[3]!=200:
+            raise ValueError('driver_helper_terminal_unverified')
+        receipt = self.channel.exchange('terminal', {}, self.end)
+        self.check()
+        if (any(receipt.get(k) != start[k] for k in ('generation','binding','creation_nonce'))
+                or not terminal_confirmed(receipt,owner=self.owner,endpoint=runtime.url,
+                                          session=session,exchange=exchange)
+                or receipt['events'][:START_LENGTH] != start['events']):
+            raise ValueError('driver_helper_terminal_unverified')
+        return receipt

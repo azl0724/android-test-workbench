@@ -63,8 +63,8 @@ class OwnedBindingTests(unittest.TestCase):
                 builds.assert_called_once_with('fixture',lease,token,7,check,binding_end)
                 self.assertEqual(check(binding_end+10),binding_end)
                 self.assertEqual(events,['open','bind'])
-                self.assertEqual(terminal(Mock(url='endpoint'),'fixture','exchange'),
-                                 dict(endpoint='endpoint',session='fixture',exchange='exchange'))
+                with self.assertRaisesRegex(ValueError,'terminal_unverified'):
+                    terminal(Mock(url='endpoint'),'fixture','exchange')
                 invalid.append(1)
                 with self.assertRaisesRegex(ValueError,'changed'):check()
                 invalid.clear();peer.close()

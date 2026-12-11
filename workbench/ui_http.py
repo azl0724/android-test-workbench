@@ -41,6 +41,7 @@ class DeadlineHTTP:
         self.revoked = self.quarantined = False
         self.cleanup_deadline = None
         self.cleanup_exchange = None
+        self.creation_nonce = None
         self.resource_guard = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
@@ -99,8 +100,11 @@ class DeadlineHTTP:
             raise ValueError("cleanup category mismatch")
         payload = b"" if body is None else json.dumps(body, allow_nan=False, separators=(",", ":")).encode()
         path = self.prefix + route
-        nonce = secrets.token_hex(16) if cleanup else None
+        creating = method == "POST" and route == "/session" and self.resource_guard is not None
+        nonce = secrets.token_hex(16) if cleanup or creating else None
         correlation = f"X-Workbench-Cleanup: {nonce}\r\n" if cleanup else ""
+        if creating:
+            correlation = f"X-Workbench-Create: {nonce}\r\n"
         wire = (f"{method} {path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n{correlation}"
                 f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
                 "Connection: close\r\n\r\n").encode() + payload
@@ -108,6 +112,8 @@ class DeadlineHTTP:
             raise ValueError("request too large")
         # One socket/decision at a time. Waiting here does not pre-authorize send.
         with self.serial:
+            if creating:
+                self.creation_nonce = None
             if self.closed:
                 raise Halt("transport_closed")
             if cleanup:
@@ -238,6 +244,8 @@ class DeadlineHTTP:
             if failure:
                 raise Halt(failure)
             self.last_completed_dispatch = key
+            if creating and sent and response_code == 200:
+                self.creation_nonce = nonce
             if cleanup and sent and result == {"value": None}:
                 self.cleanup_exchange = (route, nonce, key, response_code)
             return result

@@ -135,11 +135,7 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
                 measurement=measure(end)
             measurement.handoff()
             check(measurement.deadline)
-            def terminal(runtime,session,exchange):
-                check()
-                receipt=sources.exchange('terminal',dict(endpoint=runtime.url,session=session,exchange=exchange),end)
-                check()
-                return receipt
+            from .helper_terminal import SessionWitness
             measurement.handoff()
-            yield check,terminal
+            yield check,SessionWitness(lease.verification_key,sources,check,end)
         finally:active=False

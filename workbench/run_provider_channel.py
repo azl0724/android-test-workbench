@@ -60,7 +60,7 @@ class RunProviderChannel:
                 raise ValueError('driver_run_release_denied')
             if (type(reply)!=list or len(reply)!=3 or type(reply[0])!=int or
                     reply[:2]!=[self.seq,operation] or
-                    (type(reply[2]) is not dict if operation in ('terminal','helper_authority') else reply[2] is not True)):
+                    (type(reply[2]) is not dict if operation in ('started','terminal','helper_authority') else reply[2] is not True)):
                 raise ValueError('driver_run_binding_unverified')
             return reply[2]
         except BaseException:
