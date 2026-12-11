@@ -79,7 +79,7 @@ def _read(sock, deadline):
             expected = ''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS)
             if out != expected.encode('ascii'):
                 raise ValueError('helper_build_mismatch')
-            return _BUILDS
+            return _BUILDS, bytes(out)
         else:
             break
     raise ValueError('helper_build_unconfirmed')
@@ -99,7 +99,7 @@ class Measurement:
         self.validate(self.deadline)
 
 
-def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=None):
+def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=None, runtime=None):
     """Internal additional veto under the already admitted, retained selection."""
     key = lease.verification_key
     if (type(serial) is not str or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
@@ -156,7 +156,13 @@ def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=
                     raise ValueError('helper_build_transport_changed')
                 _service(sock, _SERVICE, deadline, guard)
                 return _read(sock, deadline)
-            result = read_measurement()
+            if runtime is not None:
+                from .appium_build_reader import read
+                if endpoint is None:
+                    raise ValueError('driver_reader_binding')
+                result = read(runtime, endpoint.address, transport, _SCRIPT, deadline, read_measurement)
+            else:
+                result, _ = read_measurement()
             if endpoint is None:
                 live()
     # Context exits themselves may invalidate the service or consume the

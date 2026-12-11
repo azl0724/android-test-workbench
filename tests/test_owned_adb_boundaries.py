@@ -2,8 +2,11 @@
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import hashlib
+import json
 import os
 import signal
+import shutil
+from types import SimpleNamespace
 import socket
 import subprocess
 import sys
@@ -48,19 +51,20 @@ with socket.socket(fileno=int(sys.argv[1])) as listener:
 
 
 class OwnershipBoundaryTests(unittest.TestCase):
-    def exercise(self, mode):
+    def exercise(self, mode, runtime=None, command=None):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             home=Path(tmp)
             (home/'.android').mkdir()
             (home/'.android/adbkey').touch(mode=0o600)
             (home/'adb').write_bytes(b'not executable')
-            lease=stack.enter_context(DeviceLease('synthetic',home))
+            if command is None:
+                lease=stack.enter_context(DeviceLease('synthetic',home))
             original=subprocess.Popen
             children=[]
             endpoints=[]
             reads=[]
             def launch(argv, **kw):
-                if argv[0]!='/usr/bin/sandbox-exec':
+                if argv[0]!='/usr/bin/sandbox-exec' or 'pass_fds' not in kw:
                     return original(argv,**kw)
                 fd,=kw['pass_fds']
                 with socket.fromfd(fd,socket.AF_INET,socket.SOCK_STREAM) as sock:
@@ -88,6 +92,11 @@ class OwnershipBoundaryTests(unittest.TestCase):
                                 ('ServiceGeneration',init),('_peer',peer),('subprocess.Popen',launch)]:
                 stack.enter_context(patch('workbench.owned_adb.'+name,value))
             try:
+                if command:
+                    self.cli_boundary(command,mode,runtime,stack,home)
+                    self.assertEqual(len(children),1)
+                    self.assertIsNotNone(children[0].poll())
+                    return
                 if mode in ('measured','changed'):
                     @contextmanager
                     def bind(op,fields,finish,end):
@@ -95,13 +104,13 @@ class OwnershipBoundaryTests(unittest.TestCase):
                         self.assertEqual(fields['peer'],endpoints[0])
                         yield
                     sources=Mock(phase=bind)
-                    with owner.host_owner(lease,home,time.monotonic()+5) as endpoint:
-                        end=time.monotonic()+4
+                    with owner.host_owner(lease,home,time.monotonic()+15) as endpoint:
+                        end=time.monotonic()+14
                         with self.assertRaisesRegex(ValueError,'owned_adb_target'):
                             with endpoint.selection('other',lambda:None,end):self.fail()
                         with patch.object(run_resource,'retained_selection') as shared:
                             scope=run_resource._selected_scope('synthetic',lease,sources,lambda:None,
-                                                               end,endpoint=endpoint)
+                                                               end,endpoint=endpoint,runtime=runtime)
                             if mode=='changed':
                                 with self.assertRaisesRegex(ValueError,'helper_build_transport_changed'):
                                     with scope:self.fail('wrong transport admitted')
@@ -133,6 +142,62 @@ class OwnershipBoundaryTests(unittest.TestCase):
 
     def test_release_before_launch(self):
         self.exercise('released')
+
+    def cli_boundary(self, command, mode, runtime, stack, home):
+        from test_driver_entry import EntryTests
+        from workbench.cli import execute, fingerprint
+        from workbench.run_provider_channel import RunProviderChannel
+        fixture=EntryTests()
+        fixture.setUp()
+        stack.callback(fixture.doCleanups)
+        fixture.package=fixture.profile['package']=fixture.task['package']='com.pengyou.cloneapp'
+        fixture.profile['serial']='synthetic'
+        fixture.profile['runtime']['sdk']=str(home)
+        (home/'platform-tools').mkdir()
+        (home/'adb').rename(home/'platform-tools/adb')
+        fixture.write()
+        rule=dict(id='home',name='Home',steps=[{'expect':{'desc':'home'}}])
+        rules=home/'rules'
+        rules.write_text(json.dumps({'rules':[rule]}))
+        old=home/'report'
+        old.write_text(json.dumps(dict(schema=1,package=fixture.package,
+            issues=[dict(id='one',kind='business_assertion',rule_id='home')],rule_hashes={'home':fingerprint(rule)})))
+        args=fixture.args(command,extra=['--rules',str(rules)]+(
+            ['--report',str(old),'--issue','one'] if command=='retest' else []))
+        stack.enter_context(patch.dict(os.environ,HOME=str(home)))
+        # Host fixture only: synthetic authority and attended confirmation.
+        a,b=socket.socketpair()
+        stack.callback(a.close)
+        stack.callback(b.close)
+        channel=RunProviderChannel(a)
+        channel.exchange=Mock(return_value=True)
+        native=stack.enter_context(patch('workbench._mac_attended',create=True))
+        native.console_session.return_value=1
+        native.perform_run_resource.side_effect=lambda choice:choice._consume()
+        for name,value in [('verify_code',None),('verify_toolchain',None),
+                           ('verify_preinstalled_helpers',channel),('ManagedAppium',runtime)]:
+            stack.enter_context(patch('workbench.driver_session.'+name,return_value=value))
+        http=stack.enter_context(patch('workbench.driver_session.DeadlineHTTP'))
+        code,folder=execute(args)
+        self.assertEqual(code,2)
+        errors=json.loads((folder/'report.json').read_bytes())['errors']
+        self.assertEqual(errors,['helper_build_transport_changed' if mode=='changed'
+                                 else 'driver_downstream_transport_unbound'])
+        http.assert_not_called()
+        self.assertEqual([c.args[0] for c in channel.exchange.call_args_list][-2:],['unbind','release'])
+
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_CANDIDATE'),
+                         'requires pinned host dependencies and Darwin sandbox')
+    def test_real_appium_shell_in_child_on_private_fixture_transport(self):
+        runtime=SimpleNamespace(runtime=Path(os.environ['WB_HOST_DRIVER_RUNTIME']).resolve(),
+                                candidate=Path(os.environ['WB_HOST_DRIVER_CANDIDATE']).resolve(),
+                                node=Path(shutil.which('node')).resolve())
+        for mode in ('measured','changed'):
+            with self.subTest(mode=mode):
+                self.exercise(mode,runtime)
+            for command in ('run','retest'):
+                with self.subTest(mode=mode,command=command):
+                    self.exercise(mode,runtime,command)
 
     def test_interrupt_wait_reaps_foreground_and_listener(self):
         self.exercise('wait')

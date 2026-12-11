@@ -19,6 +19,7 @@ const observer=arm();
 assert.throws(arm,/slot_not_empty/);
 let submitted;
 if (process.env.WB_HOST_DRIVER_CANDIDATE) {
+  if (process.env.WB_HOST_DRIVER_RUNTIME) await import('./driver_peer.mjs');
   const core=join(process.env.WB_HOST_DRIVER_CANDIDATE,'build/lib/uiautomator2-server/core.js');
   const {UiAutomator2Server}=await import(pathToFileURL(core));
   const {SubProcess}=createRequire(core)('teen_process');

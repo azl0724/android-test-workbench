@@ -68,3 +68,27 @@ clean records stay intact for independent recovery.
 If publication is interrupted, the CLI rechecks the original decision
 under the same flock using that same recovery rule. A confirmed seal
 survives a command interruption; the command still exits with an error.
+
+### One downstream operation, not session admission
+
+For a prepared run/retest, the locked selection now carries the fixed three-APK
+read through the pinned appium-adb ADB.shell in a separate Darwin child.
+Its adbExec transport uses a private socketpair; there is no SDK subprocess,
+network connect, server restart or user-selectable command in that child.
+The supervisor compares the complete request with its own listener, decimal
+transport ID and fixed script. It sends only its own constant via the existing
+guarded second connection, after verifying the service peer and matching the
+transport returned by tport. Only validated package/version/digest rows go
+back to the reader. The digest round trip checks delivery, not ownership.
+
+The test peer supplies synthetic APK data. To run on the pinned host, set
+WB_HOST_DRIVER_RUNTIME and WB_HOST_DRIVER_CANDIDATE to the verified trees,
+then run unittest discovery. The detached lifecycle fixture resolves the
+Appium peer dependency from that runtime only in the test process.
+No private SDK or guest is needed by the protocol tests.
+
+This does not bind the remaining UiAutomator2 calls, instrumentation or
+helper termination. With fixture authority and a healthy measurement the
+session gate still reports driver_downstream_transport_unbound before POST;
+without independent authority the earlier helper_live_verifier_unavailable
+remains. Neither the reader nor its stdout supplies that authority.

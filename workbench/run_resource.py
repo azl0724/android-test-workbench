@@ -22,7 +22,7 @@ class _RunChoice(_Nomination):
 
 
 @contextmanager
-def bound_run(serial,lease,prepared,limit,platform_tools,capabilities):
+def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime):
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
     end=time.monotonic()+limit
@@ -59,7 +59,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities):
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
         live()
         with host_owner(lease,platform_tools,end) as endpoint:
-            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint) as binding:
+            with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=runtime) as binding:
                 # Check only internally constructed capabilities. Never let an
                 # otherwise valid selection fall through to the driver's 5037.
                 # Equality is necessary, not a substitute for provider binding.
@@ -69,7 +69,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities):
 
 
 @contextmanager
-def _selected_scope(serial,lease,sources,live,end,*,endpoint=None):
+def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None):
     with ExitStack() as stack:
         selection = (endpoint.selection(serial,live,end) if endpoint is not None else
                      retained_selection(serial,live,lambda _:None,end))
@@ -102,6 +102,8 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None):
             # Additional build veto only. The coordinator's downstream
             # transport binding and independent terminal source remain required.
             options={} if endpoint is None else {'endpoint':endpoint}
+            if runtime is not None:
+                options['runtime']=runtime
             measurement=observe_builds(serial, lease, sock, tid, check, end, **options)
             measurement.handoff()
             check(measurement.deadline)

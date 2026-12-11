@@ -132,7 +132,8 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
         if profile['package']=='com.pengyou.cloneapp':
             from .run_resource import bound_run
             check_resource,run_terminal=bindings.enter_context(bound_run(
-                profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',capabilities))
+                profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',
+                capabilities, runtime=runtime))
         binding_uncertain=False
         try:
             with runtime:

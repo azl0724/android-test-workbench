@@ -5,6 +5,7 @@ import {EventEmitter} from 'node:events';
 import {createInterface} from 'node:readline/promises';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
+import './driver_peer.mjs';
 const [root,jsonCaps,owner,endpoint,only]=process.argv.slice(2), caps=JSON.parse(jsonCaps);
 assert.equal(caps['appium:udid'],'SYNTHETIC');
 assert.equal(caps['appium:app'],undefined);
