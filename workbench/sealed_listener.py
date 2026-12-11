@@ -13,7 +13,8 @@ from .mac_guest_preflight import check, _mapped_image
 class SealedListener:
     # Startup, resource selection, measurement, instrumentation, session and
     # terminal legs. Never reopen the pathname or fall back to TCP on depletion.
-    CAPACITY = 32
+    CAPACITY = 34  # original 32 plus one pair sample at each lifecycle edge
+    TERMINAL_STREAMS = 2  # peer DELETE and the separate post-exit sample
 
     def __init__(self):
         self.address = ('sealed-unix', secrets.token_hex(32))
@@ -56,7 +57,7 @@ class SealedListener:
               'owned_adb_queue_changed')
 
     def take(self, *, cleanup=False):
-        check(len(self.clients) > (0 if cleanup else 1) and self.listener.fileno() >= 0,
+        check(len(self.clients) > (0 if cleanup else self.TERMINAL_STREAMS) and self.listener.fileno() >= 0,
               'owned_adb_pool_exhausted')
         return self.clients.pop(0)
 

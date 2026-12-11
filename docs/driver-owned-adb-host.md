@@ -8,7 +8,7 @@ supply a generation to the read-only shared-service path.
 
 An inherited loopback listener is not exclusive. On the tested Mac, a
 child-only network-inbound deny rule still let a second local client through
-the inherited listener. The peer-capable ticket path instead queues 32
+the inherited listener. The peer-capable ticket path instead queues 34
 private Unix stream connections before spawning ADB. The socket pathname
 and temporary directory are removed before launch. The local SDK's
 proc_pidfdinfo must show the exact queue size and no incomplete connections
@@ -17,8 +17,8 @@ the connected socket handles against exactly one descriptor in the live
 child, and separately checks the pinned mapped executable. Opaque kernel
 handles and paths stay local. An extra queued connection, unsupported
 native check or exhausted pool stops the attempt without a TCP retry.
-Ordinary reads and actions cannot consume the last connection. The trusted
-bridge may request it only on its DELETE leg. This is finite headroom for
+Ordinary reads and actions cannot consume the last two connections. The trusted
+bridge reserves them for DELETE and the post-exit sample. This is finite headroom for
 a short observation/round trip, not a budget for unconstrained traversal
 or proof that Android acknowledged cleanup.
 
@@ -180,6 +180,17 @@ return the same handle, generation and **inner** session id. No expected id
 is passed to that observer. The separate outer SessionWitness remains
 mandatory. A lost callback is uncertain, not permission to retry or stop by
 package. The station retains responsibility for its own pending instance.
+
+Immediately before launch and again after matching the independent exit
+observation, the bridge reselects on a fresh stream of the same generation
+and verifies the held transport ID. A fixed shell-v2 query brackets the
+expected instrumentation registration and server/test pidof checks with
+Android user 0. Only a complete match line, zero exit and EOF pass. Busy,
+unreadable or ambiguous results veto the handoff. No PID is logged, no
+Settings process is queried or stopped, and no stop command is issued.
+These are point samples, not proof of absence, causal ownership or exclusion
+between samples. Neither replaces the station's independent launch, ownership
+and terminal evidence.
 
 For observed-home deployments the activated ticket must also expose
 `observe_android(op, deadline)` for `started` and `terminal`. Missing

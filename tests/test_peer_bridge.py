@@ -25,6 +25,7 @@ from workbench.local_run_provider import prepare, serve_run
 from workbench.run_helper_builds import _BUILDS, _SERVICE
 from workbench.run_resource import _selected_scope
 from workbench.peer_observation import _FOCUS, _SETTINGS, TARGET
+from workbench.peer_bridge import _PAIR
 from workbench.ui_elements import ELEMENT, FIELDS
 
 BODY=b'{"capabilities":{"firstMatch":[{"platformName":"Android"}],"alwaysMatch":{}}}'
@@ -72,6 +73,8 @@ class Endpoint:
         self.mode=mode
         self.generation=ServiceGeneration()
         self.services=[]
+        self.pair_checks=[]
+        self.busy_at=None
         self.requests=[]
         self.observed=[]
         self.moves=[]
@@ -106,6 +109,13 @@ class Endpoint:
                     if service==_SERVICE.encode():
                         raw=''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS).encode()
                         peer.sendall(b'OKAY'+struct.pack('<BI',1,len(raw))+raw+struct.pack('<BIB',3,1,0))
+                        return
+                    if service==_PAIR.encode():
+                        stage='terminal' if cleanup else 'baseline'
+                        self.pair_checks.append(stage)
+                        ok=stage!=self.busy_at
+                        peer.sendall(b'OKAY'+(struct.pack('<BI',1,6)+b'match\n' if ok else b'')
+                                     +struct.pack('<BIB',3,1,0 if ok else 54))
                         return
                     if service==_FOCUS.encode():
                         self.observed.append('focus')
@@ -189,6 +199,37 @@ class Endpoint:
 
 
 class BridgeTests(unittest.TestCase):
+    def test_pair_filter_is_fixed_and_reduces_locally(self):
+        # No Android tools, PATH lookup or inherited shell initialization.
+        script = _PAIR.removeprefix('shell,v2,raw:')
+        stubs = """
+am() { [ "$*" = get-current-user ] || exit 8; echo "$USER_ID"; }
+pm() {
+    [ "$*" = 'list instrumentation io.appium.uiautomator2.server' ] || exit 8
+    echo "instrumentation:io.appium.uiautomator2.server.test/$RUNNER (target=io.appium.uiautomator2.server)"
+    return "$PM"
+}
+pidof() {
+    case "$1" in
+        io.appium.uiautomator2.server) code=$SERVER ;;
+        io.appium.uiautomator2.server.test) code=$TEST ;;
+        *) exit 8 ;;
+    esac
+    [ -z "$PID_OUTPUT" ] || echo "$PID_OUTPUT"
+    return "$code"
+}
+"""
+        base = dict(USER_ID='0', RUNNER='androidx.test.runner.AndroidJUnitRunner',
+                    PM='0', SERVER='1', TEST='1', PATH='')
+        for change, result in [({},0),({'USER_ID':'1'},51),({'PM':'1'},52),
+                               ({'RUNNER':'different'},53),({'SERVER':'0'},54),
+                               ({'TEST':'0'},54),({'TEST':'127'},54),({'PID_OUTPUT':'42'},54)]:
+            with self.subTest(change=change):
+                proc=subprocess.run(['/bin/sh'],input=stubs+script,env=base|change,
+                                    capture_output=True,text=True,timeout=2)
+                self.assertEqual((proc.returncode,proc.stdout,proc.stderr),
+                                 (result,'match\n' if not result else '',''))
+
     def test_child_requires_both_station_hooks(self):
         for missing in ('launch_peer','observe_peer_exit'):
             station=Ticket('healthy')
@@ -540,7 +581,7 @@ class BridgeTests(unittest.TestCase):
                         self.assertEqual(endpoint.moves,['tap','back'])
                         self.assertEqual(first['session'],second['session'])
                         self.assertNotEqual(first['dispatch_id'],second['dispatch_id'])
-                        self.assertLessEqual(len(endpoint.services)+5,32)
+                        self.assertLessEqual(len(endpoint.services)-len(endpoint.pair_checks)+5,32)
             if mode in ('healthy','foreign-row','lost-focus','short-row'):
                 from workbench.driver_entry import ScopedLegacyDevice
                 from workbench.ui_observation import ScopedObserver

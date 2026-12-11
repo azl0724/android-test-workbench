@@ -12,7 +12,7 @@ static PyObject *sealedQueue(PyObject *self, PyObject *args) {
     int fd, expected;
     struct socket_fdinfo info;
     if (!PyArg_ParseTuple(args,"ii",&fd,&expected)) return NULL;
-    return PyBool_FromLong(expected>0 && expected<=32 && local_stream(getpid(),fd,&info)
+    return PyBool_FromLong(expected>0 && expected<=34 && local_stream(getpid(),fd,&info)
         && (info.psi.soi_options & SO_ACCEPTCONN) && info.psi.soi_incqlen==0
         && info.psi.soi_qlen==expected);
 }

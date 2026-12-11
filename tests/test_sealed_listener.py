@@ -74,7 +74,7 @@ class SealedTests(unittest.TestCase):
                 other,remote=socket.socketpair()
                 with other,remote:
                     self.assertFalse(self.native.sealed_peer(other.fileno(),children[0].pid))
-                for _ in range(SealedListener.CAPACITY-2):
+                for _ in range(SealedListener.CAPACITY-1-SealedListener.TERMINAL_STREAMS):
                     self.assertEqual(endpoint(),'0029')
                 with self.assertRaisesRegex(ValueError,'pool_exhausted'):endpoint()
             self.assertIsNotNone(children[0].poll())

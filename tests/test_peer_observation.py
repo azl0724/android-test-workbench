@@ -15,15 +15,17 @@ from workbench.peer_observation import Observations, TARGET, _FOCUS_FILTER, _SET
 
 
 class ObservationTests(unittest.TestCase):
-    def test_last_sealed_connection_is_for_cleanup(self):
+    def test_last_two_sealed_connections_are_for_cleanup(self):
         from workbench.sealed_listener import SealedListener
         pool=SealedListener()
         with socket.socket(socket.AF_UNIX) as listener,socket.socket() as ordinary,socket.socket() as reserved:
             pool.listener=listener
-            pool.clients=[ordinary,reserved]
+            terminal=object()
+            pool.clients=[ordinary,reserved,terminal]
             self.assertIs(pool.take(),ordinary)
             with self.assertRaisesRegex(ValueError,'pool_exhausted'):pool.take()
             self.assertIs(pool.take(cleanup=True),reserved)
+            self.assertIs(pool.take(cleanup=True),terminal)
             with self.assertRaisesRegex(ValueError,'pool_exhausted'):pool.take(cleanup=True)
 
     @unittest.skipUnless(Path('/usr/bin/openssl').is_file(),'host verifier')

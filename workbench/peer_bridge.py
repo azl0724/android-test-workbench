@@ -14,6 +14,20 @@ import struct
 import threading
 
 from .guest_baseline import _recv, _remaining, _service
+from .helper_admission import PACKAGES
+
+# A negative process sample is only a veto check. Neither instance ownership
+# nor a successful exit can be derived from pidof, including exit status 1.
+_PAIR = f"""shell,v2,raw:
+user=$(am get-current-user) && [ "$user" = 0 ] || exit 51
+runner=$(pm list instrumentation {PACKAGES[0]}) || exit 52
+[ "$runner" = 'instrumentation:{PACKAGES[1]}/androidx.test.runner.AndroidJUnitRunner (target={PACKAGES[0]})' ] || exit 53
+for package in {PACKAGES[0]} {PACKAGES[1]}; do
+    ids=$(pidof "$package")
+    [ "$?" = 1 ] && [ -z "$ids" ] || exit 54
+done
+user=$(am get-current-user) && [ "$user" = 0 ] || exit 55
+echo match"""
 
 _DEVICE = 'tcp:6790'  # UiAutomator2 8.7.3 DEVICE_PORT, not an Appium host port
 _CREATE = hashlib.sha256(
@@ -23,6 +37,20 @@ _CREATE = hashlib.sha256(
 def _require(ok):
     if not ok:
         raise ValueError('driver_peer_unverified')
+
+
+def _confirmed_match(sock, end):
+    out = bytearray()
+    for _ in range(12):
+        kind, n = struct.unpack('<BI', _recv(sock, 5, end))
+        if kind == 3:
+            _require(n == 1 and _recv(sock, 1, end) == b'\0' and out == b'match\n')
+            sock.settimeout(_remaining(end))
+            _require(not sock.recv(1))
+            return
+        _require(kind == 1 and n <= 6-len(out))
+        out.extend(_recv(sock, n, end))
+    raise ValueError('driver_peer_unverified')
 
 
 def _frame(sock, end):
@@ -136,6 +164,28 @@ class PeerBridge:
                 _remaining(end)
                 yield
 
+        def sample_pair():
+            # Only this fixed service is available outside the instance lifetime.
+            # Re-select on a fresh owned stream, never reuse a prior sample.
+            with current():
+                pass
+            with endpoint.measurement(held, end, cleanup=exiting) as (sock, identity):
+                def send(target, frame, limit):
+                    target.setblocking(False)
+                    with current():
+                        identity()
+                        sockets = [*pending, target]
+                        _require(select.select(sockets, [], sockets, 0) == ([], [], []))
+                        _remaining(limit)
+                        _require(target.send(frame) == len(frame))
+                _service(sock, 'host:tport:serial:' + self.serial, end, send)
+                _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
+                _service(sock, _PAIR, end, send)
+                _confirmed_match(sock, end)
+                identity()
+
+        if not exiting:
+            sample_pair()
         with current():
             if not exiting:
                 # Only initiate under the send lock. Await independent evidence
@@ -150,6 +200,7 @@ class PeerBridge:
             handle, generation, sid = ticket.observe_peer_exit(end)
             _require(handle is self.instance and type(generation) is str and generation == self.generation
                      and type(sid) is str and sid == self.session)
+            sample_pair()
         else:
             self.instance, self.generation, digest = ticket.peer_instance(endpoint, tid, owner.key, end)
             _require(self.instance is handle and type(self.generation) is str and self.generation.strip()

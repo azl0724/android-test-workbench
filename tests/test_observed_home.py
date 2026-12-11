@@ -14,6 +14,7 @@ from test_peer_bridge import Endpoint, Ticket, TARGET, POST, DELETE
 from test_station_deployment import enroll
 from workbench.cli import execute, fingerprint
 from workbench.owned_adb import _Endpoint
+from workbench.sealed_listener import SealedListener
 from helper_terminal_fixture import owned_end
 
 
@@ -85,7 +86,7 @@ class ObservedHomeTests(unittest.TestCase):
         for command,mode in (('run','nav-discover'),('run','home'),('retest','home'),
                              ('retest','wrong-start'),('run','wrong-session'),('run','wrong-peer'),
                              ('retest','wrong-home'),('run','missing-terminal'),
-                             ('run','nav-missing-return')):
+                             ('run','nav-missing-return'),('run','busy-before'),('retest','busy-after')):
             with self.subTest(command=command,mode=mode),ExitStack() as stack:
                 self.exercise(stack,command,mode)
 
@@ -110,6 +111,7 @@ class ObservedHomeTests(unittest.TestCase):
         if mode.startswith('nav-'):extra=['--max-depth','1','--max-actions','1']
         args=f.args(command,extra)
         guest=Endpoint(mode if mode.startswith('nav-') else 'nav-discover')
+        guest.busy_at={'busy-before':'baseline','busy-after':'terminal'}.get(mode)
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
 
@@ -155,18 +157,23 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertEqual(host.activated,[command],data['errors'])
         self.assertEqual(station.events.count('installed'),2,data['errors'])
         self.assertEqual(station.events[-2:],['unbind','release'],data['errors'])
-        if mode=='wrong-peer':
+        if mode in ('wrong-peer','busy-before'):
             self.assertEqual(code,2)
+            self.assertEqual(guest.pair_checks,[] if mode=='wrong-peer' else ['baseline'])
             self.assertNotIn('launch',station.events)
             self.assertFalse(guest.requests)
             self.assertTrue(data['cleanup_status']['quarantined'])
             return
         self.assertEqual(station.events.count('launch'),1,data['errors'])
         self.assertEqual(guest.requests,[] if mode=='wrong-start' else [POST,DELETE],data['errors'])
-        self.assertLessEqual(2+len(guest.services),32) # version + selection
+        self.assertLessEqual(2+len(guest.services),SealedListener.CAPACITY) # version + selection
+        if mode=='nav-discover':
+            self.assertEqual(2+len(guest.services)-len(guest.pair_checks),32)
         final=json.loads((private/'lifecycle-final.json').read_bytes())
         self.assertTrue(final['server_stopped'])
-        if mode in ('wrong-start','wrong-session','missing-terminal'):
+        self.assertEqual(guest.pair_checks, ['baseline'] if mode in ('wrong-start','wrong-session')
+                         else ['baseline','terminal'])
+        if mode in ('wrong-start','wrong-session','missing-terminal','busy-after'):
             self.assertEqual(code,2)
             self.assertTrue(data['cleanup_status']['quarantined'])
             self.assertFalse(final['clean_decision'])

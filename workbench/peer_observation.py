@@ -2,12 +2,11 @@
 import json
 import re
 import select
-import struct
 import threading
 import time
 
 from .guest_baseline import _recv, _remaining, _service
-from .peer_bridge import _DEVICE, _encode, _frame, _require, _unique
+from .peer_bridge import _DEVICE, _confirmed_match, _encode, _frame, _require, _unique
 from .ui_elements import ELEMENT, FIELDS, decode_elements, fingerprint
 from .station_deployment import _Deployment
 
@@ -48,17 +47,8 @@ def _json(value):
 
 def _focus(sock, send, end):
     _service(sock,_FOCUS,end,send)
-    out=bytearray()
-    for _ in range(12):
-        kind,n=struct.unpack('<BI',_recv(sock,5,end))
-        if kind==3:
-            _require(n==1 and _recv(sock,1,end)==b'\0' and out==b'match\n')
-            sock.settimeout(_remaining(end))
-            _require(not sock.recv(1))
-            return TARGET
-        _require(kind==1 and n<=6-len(out))
-        out.extend(_recv(sock,n,end))
-    raise ValueError('driver_peer_unverified')
+    _confirmed_match(sock,end)
+    return TARGET
 
 
 def _uia(sock, send, end, sid, op):
