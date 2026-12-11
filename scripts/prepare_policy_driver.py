@@ -134,6 +134,9 @@ def build(source, destination, *, route_a=False):
         manifest["wire_sha256"]=digest(wire)
         routes=Path(__file__).with_name("owned_appium_routes.mjs").read_bytes()
         manifest["routes_sha256"]=digest(routes)
+        child=(Path(__file__).resolve().parents[1]/"workbench/owned_appium_child.mjs").read_bytes()
+        manifest["host_child_sha256"]=digest(child)
+        (destination/"owned-appium-child.mjs").write_bytes(child)
         for base in ("lib","build/lib"):
             (destination/base/"uiautomator2-server/owned-peer.js").write_bytes(peer)
             (destination/base/"uiautomator2-server/owned-wire.js").write_bytes(wire)

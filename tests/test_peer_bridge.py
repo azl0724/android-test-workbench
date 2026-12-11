@@ -42,9 +42,21 @@ class Ticket(Station):
     creation='b'*32
     deletion='a'*32
 
+    def launch_peer(self, endpoint, tid, key, end):
+        assert (endpoint,tid,key)==(self.endpoint,7,self.key)
+        self.events.append('launch')
+        self.handle=object()
+        return self.handle
+
+    def observe_peer_exit(self,end):
+        self.events.append('exit')
+        return (self.handle if self.mode!='lost-exit' else object(),
+                'G' if self.mode!='wrong-generation' else 'H',
+                'uia2-7' if self.mode!='wrong-session' else 'uia2-8')
+
     def peer_instance(self, endpoint, tid, key, end):
         assert (endpoint,tid,key)==(self.endpoint,7,self.key)
-        self.instance=object()
+        self.instance=object() if self.mode=='wrong-start' else getattr(self,'handle',object())
         return self.instance, 'other' if self.mode=='mixed' else 'G', hashlib.sha256(BODY).hexdigest()
 
     def owns_peer(self, instance, generation, endpoint, tid, stream, end):
@@ -174,6 +186,39 @@ class Endpoint:
 
 
 class BridgeTests(unittest.TestCase):
+    def test_child_requires_both_station_hooks(self):
+        for missing in ('launch_peer','observe_peer_exit'):
+            station=Ticket('healthy')
+            setattr(station,missing,None)
+            with self.scope(Endpoint('healthy'),station) as (terminal,end):
+                with self.assertRaisesRegex(ValueError,'driver_peer_unverified'):
+                    with terminal.bridge.child_pipes():self.fail('child handoff')
+                self.assertEqual(terminal.bridge.phase,'unused')
+                self.assertNotIn('launch',station.events)
+
+    def test_child_control_checks_digest_and_current_instance(self):
+        from workbench.peer_bridge import _CREATE
+        for mode in ('healthy','bad-body','wrong-start','premature-wire'):
+            station=Ticket(mode)
+            with self.scope(Endpoint('healthy'),station) as (terminal,end),ExitStack() as stack:
+                bridge=terminal.bridge
+                pipes=stack.enter_context(bridge.child_pipes())
+                outer,client=socket.socketpair()
+                stack.enter_context(outer)
+                stack.enter_context(client)
+                if mode=='premature-wire':pipes[0].sendall(b'POST')
+                digest='0'*64 if mode=='bad-body' else _CREATE
+                pipes[-1].sendall(json.dumps(['launch',digest],separators=(',',':')).encode()+b'\n')
+                if mode=='healthy':
+                    bridge._lifecycle(end,outer,exiting=False)
+                    self.assertEqual(pipes[-1].recv(64),b'["launch",true]\n')
+                    self.assertEqual(bridge.lifecycle,'running')
+                else:
+                    with self.assertRaises(ValueError):bridge._lifecycle(end,outer,exiting=False)
+                    self.assertFalse(select.select([pipes[-1]],[],[],0)[0])
+                self.assertEqual(station.events.count('launch'),int(mode in ('healthy','wrong-start')))
+                self.assertEqual(bridge.attempted,[])
+
     @contextmanager
     def scope(self, endpoint, station, signed=None):
         profile=dict(serial='synthetic',package='com.pengyou.cloneapp',authorization_ref=station.grant)
@@ -333,28 +378,86 @@ class BridgeTests(unittest.TestCase):
         with ExitStack() as outer:
             self._appium(root,mode,outer)
 
+    def sandboxed(self,runtime,dest,mode,outer):
+        from types import SimpleNamespace
+        from workbench.owned_appium_child import launched
+        from workbench.ui_profile import policy_capabilities
+        from workbench.ui_android import AndroidExplorerTransport
+        from workbench.ui_observation import ScopedObserver
+        reader=SimpleNamespace(runtime=runtime,node=Path(shutil.which('node')).resolve(),
+                               candidate=Path(os.environ['WB_HOST_DRIVER_CANDIDATE']).resolve(),
+                               reader_core=dest)
+        endpoint,station=Endpoint('nav-return'),Ticket(mode)
+        caps=policy_capabilities('synthetic',TARGET,'.Home',8201)
+        device,signed,host=self.navigation_fixture(outer,station,'nav-return')
+        with self.scope(endpoint,station,signed) as (terminal,end):
+            with launched(reader,terminal.bridge,caps,end) as (child,url):
+                http=DeadlineHTTP(url,Mock(),7,40)
+                try:
+                    http.resource_guard=terminal.check
+                    http.peer_bridge=terminal.bridge
+                    if mode=='wrong-start':
+                        with self.assertRaises(Halt):
+                            http.request('POST','/session',dict(capabilities=dict(alwaysMatch=caps,firstMatch=[{}])))
+                        self.assertTrue(http.quarantined)
+                        self.assertEqual(endpoint.requests,[])
+                        self.assertEqual(terminal.bridge.lifecycle,'launch_pending')
+                        return
+                    response=http.request('POST','/session',dict(capabilities=dict(alwaysMatch=caps,firstMatch=[{}])))
+                    session='/session/'+response['value']['sessionId']
+                    # Synthetic observer only; never a production authorization.
+                    station.url,station.observed_session,station.creation=url,session,http.creation_nonce
+                    terminal.started(station,session,http.creation_nonce,end)
+                    self.assertEqual(host.activated,['run'])
+                    device.session=session
+                    device.observer=ScopedObserver(http,session.split('/')[-1],TARGET,
+                        navigation=[tuple(v) for v in device.profile['navigation']],anchors=[('content-desc','home')])
+                    device.adapter=AndroidExplorerTransport(http,device.observer,http.journal)
+                    device.tap({'desc':'Open'})
+                    self.assertEqual(device.observer.nodes[0][1]['content-desc'],'Catalog')
+                    device.rule_back()
+                    self.assertEqual(device.observer.nodes[0][1]['content-desc'],'home')
+                    self.assertEqual(endpoint.moves,['tap','back'])
+                    if mode=='wrong-session':
+                        with self.assertRaises(Halt):
+                            http.request('DELETE',session,cleanup=True,category='cleanup')
+                        self.assertTrue(http.quarantined)
+                        self.assertEqual(endpoint.requests,[POST,DELETE])
+                        self.assertEqual(terminal.bridge.lifecycle,'exit_pending')
+                        self.assertNotIn('terminal',station.events)
+                        return
+                    self.assertEqual(http.request('DELETE',session,cleanup=True,category='cleanup'),{'value':None})
+                    station.deletion=http.cleanup_exchange[1]
+                    self.assertEqual(terminal(station,session,http.cleanup_exchange,end)['generation'],'G')
+                    self.assertEqual(endpoint.requests,[POST,DELETE])
+                finally:
+                    http.close()
+            self.assertEqual(child.returncode,0)
+
+    def navigation_fixture(self,outer,station,mode):
+        from test_station_deployment import enroll
+        from test_driver_entry import EntryTests
+        from workbench.driver_entry import ScopedLegacyDevice
+        fixture=EntryTests()
+        fixture.setUp()
+        outer.callback(fixture.doCleanups)
+        fixture.task['package']=TARGET
+        fixture.profile.update(package=TARGET,serial='synthetic',activity='.Home',system_port=8201)
+        fixture.write()
+        device=ScopedLegacyDevice(TARGET,fixture.p,fixture.t,fixture.root/'trace')
+        signed=dict(device.profile,_invocation={'command':'run'})
+        if mode=='nav-other':signed['navigation']=[['content-desc','Different']]
+        return device,signed,enroll(outer,fixture.root,station)
+
     def _appium(self,root,mode,outer):
         from workbench.ui_profile import policy_capabilities
         endpoint,station=Endpoint(mode),Ticket('healthy')
         caps=policy_capabilities('synthetic','com.pengyou.cloneapp','.Home',8201)
         signed=None
         if mode.startswith('nav-'):
-            from test_station_deployment import enroll
-            from test_driver_entry import EntryTests
-            from workbench.driver_entry import ScopedLegacyDevice
-            fixture=EntryTests()
-            fixture.setUp()
-            outer.callback(fixture.doCleanups)
-            fixture.task['package']=TARGET
-            fixture.profile.update(package=TARGET,serial='synthetic',activity='.Home',system_port=8201)
-            fixture.write()
-            device=ScopedLegacyDevice(TARGET,fixture.p,fixture.t,fixture.root/'trace')
-            signed=dict(device.profile,_invocation={'command':'run'})
-            if mode=='nav-other':signed['navigation']=[['content-desc','Different']]
-            host=enroll(outer,fixture.root,station)
-        with self.scope(endpoint,station,signed) as (terminal,end),terminal.bridge.pipes() as pipes,ExitStack() as stack:
-            pipes+=stack.enter_context(terminal.bridge.dispatch_pipes())
-            pipes+=(stack.enter_context(terminal.bridge.observation_pipe()),)
+            device,signed,host=self.navigation_fixture(outer,station,mode)
+        station.mode=mode
+        with self.scope(endpoint,station,signed) as (terminal,end),terminal.bridge.child_pipes() as pipes,ExitStack() as stack:
             fds=tuple(s.fileno() for s in pipes)
             child=subprocess.Popen([shutil.which('node'),'tests/owned_appium_case.mjs',str(root),*map(str,fds)],
                 cwd=ROOT,pass_fds=fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -390,17 +493,19 @@ class BridgeTests(unittest.TestCase):
             if mode=='wrong-target':caps['appium:appPackage']='other.fixture'
             def create():
                 return http.request('POST','/session',dict(capabilities=dict(alwaysMatch=caps,firstMatch=[{}])))
-            if mode in ('wrong-target','unbound-POST','nonce-POST'):
+            if mode in ('wrong-target','unbound-POST','nonce-POST','wrong-start'):
                 with self.assertRaises(Halt):create()
                 self.assertTrue(http.quarantined)
                 self.assertEqual(endpoint.requests,[])
                 self.assertIsNone(http.creation_nonce)
                 self.assertRegex(read(),r'^[a-f0-9]{32}$')
                 self.assertEqual(terminal.bridge.attempted,[])
+                self.assertEqual(station.events.count('launch'),int(mode=='wrong-start'))
                 return
             session='/session/'+create()['value']['sessionId']
             station.creation=read()
-            self.assertEqual([read(),read()],['launch','opening'])
+            self.assertEqual(station.events.count('launch'),1)
+            self.assertEqual(terminal.bridge.lifecycle,'running')
             station.observed_session='/session/'+read()['id']
             self.assertNotEqual(session,'/session/uia2-7')
             terminal.started(station,session,http.creation_nonce,end)
@@ -459,21 +564,23 @@ class BridgeTests(unittest.TestCase):
                                      (['focus'] if mode=='lost-focus' else []))
             def close():
                 return http.request('DELETE',session,cleanup=True,category='cleanup')
-            if mode in ('unbound-DELETE','nonce-DELETE','lost-exit'):
+            if mode in ('unbound-DELETE','nonce-DELETE','lost-exit','wrong-generation','wrong-session'):
                 with self.assertRaises(Halt):close()
                 self.assertTrue(http.quarantined)
                 self.assertIsNone(http.cleanup_exchange)
                 self.assertRegex(read(),r'^[a-f0-9]{32}$')
-                if mode=='lost-exit':
-                    self.assertEqual([read(),read()],['closing','exited'])
-                self.assertEqual(endpoint.requests,[POST,DELETE] if mode=='lost-exit' else [POST])
+                observed=mode not in ('unbound-DELETE','nonce-DELETE')
+                self.assertEqual(station.events.count('exit'),int(observed))
+                self.assertNotEqual(terminal.bridge.phase,'deleted')
+                self.assertEqual(endpoint.requests,[POST,DELETE] if observed else [POST])
                 self.assertNotIn('terminal',station.events)
                 return
             self.assertEqual(close(),{'value':None})
             station.deletion=read()
             self.assertEqual(http.quarantined,mode in ('foreign-row','lost-focus','short-row',
                                                        'nav-other','nav-lost','nav-stayed','nav-drift'))
-            self.assertEqual([read(),read()],['closing','exited'])
+            self.assertEqual(station.events.count('exit'),1)
+            self.assertEqual(terminal.bridge.lifecycle,'exited')
             self.assertEqual(endpoint.requests,[POST,DELETE])
             self.assertEqual(terminal(station,session,http.cleanup_exchange,end)['generation'],'G')
             child.stdin.write(b'finish\n')
@@ -489,7 +596,12 @@ class BridgeTests(unittest.TestCase):
             dest=Path(d)/'driver'
             builder.build(runtime/'node_modules/appium-uiautomator2-driver',dest,route_a=True)
             _verify_reader_core(runtime,dest)
-            for mode in ('healthy','wrong-target','unbound-POST','unbound-DELETE',
+            if os.uname().sysname=='Darwin':
+                for mode in ('healthy','wrong-start','wrong-session'):
+                    with self.subTest(sandboxed=mode),ExitStack() as outer:
+                        self.sandboxed(runtime,dest,mode,outer)
+            for mode in ('healthy','wrong-target','wrong-start','wrong-generation','wrong-session',
+                         'unbound-POST','unbound-DELETE',
                          'nonce-POST','nonce-DELETE','lost-exit','foreign-row','lost-focus','short-row',
                          'nav-return','nav-other','nav-stayed','nav-lost','nav-drift'):
                 with self.subTest(mode=mode):

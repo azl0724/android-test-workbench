@@ -88,7 +88,7 @@ After reservation and attended selection, before starting the foreground
 owner, the run/retest binding builds a private reader copy from the
 verified runtime. It checks the original runtime, Node and server candidate,
 the three bundled APKs against the role-specific digests, and the extra
-reader tree (ecafe1e1f2c8e16dc6031723de8767cefbcf63719d668ef6cfc48f935137b8fa).
+reader tree (7d419087afb30ae82571a76747ce3f9cba288756d703158e88632173470eaee1).
 The child loads that UiAutomator2Server core with its one constrained ADB
 object. Only the fixed measurement goes through its shell; the parent still
 owns both sockets and checks the exact command and reply. No registration,
@@ -156,3 +156,34 @@ helper termination. With fixture authority and a healthy measurement the
 session gate still reports driver_downstream_transport_unbound before POST;
 without independent authority the earlier helper_live_verifier_unavailable
 remains. Neither the reader nor its stdout supplies that authority.
+
+### Detached Appium host lifecycle (review candidate, not enrollment)
+
+The same detached tree now includes the Node entry script. On Darwin
+`owned_appium_child.launched` verifies both trees and Node, then passes
+an already-listening ephemeral IPv4 loopback FD to the pinned Appium
+server under the lease and service locks. The child inherits the reader
+sandbox (no outbound, bind or file writes). It does not invoke the SDK.
+The parent checks the child listener PID. Loopback is not authentication:
+two private dispatch pipes bind actual client ports and nonces, two carry
+the fixed peer exchanges, one serves observations and one orders lifecycle
+requests. Child output is not an Android receipt.
+
+The station ticket must implement launch_peer(endpoint, transport, lease_key,
+deadline) as a bounded initiation returning a fresh opaque handle. The
+independent peer_instance observation must identify that same object and
+generation with the exact peer payload digest before the first transmission.
+After the inner DELETE reply, observe_peer_exit(deadline) must independently
+return the same handle, generation and **inner** session id. No expected id
+is passed to that observer. The separate outer SessionWitness remains
+mandatory. A lost callback is uncertain, not permission to retry or stop by
+package. The station retains responsibility for its own pending instance.
+
+    PYTHONPATH=tests python3.12 -m unittest -v test_peer_bridge
+
+With pinned dependencies the sandboxed host test exercises the real child,
+Appium router and detached core. The resource authority, observations, ADB
+and Android responses are synthetic. This is not the installed driver, an
+approved station, Android instrumentation or a physical screenshot. The
+normal CLI gate remains closed pending an enrolled source and reviewed
+runtime integration.

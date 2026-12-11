@@ -16,6 +16,8 @@ import threading
 from .guest_baseline import _recv, _remaining, _service
 
 _DEVICE = 'tcp:6790'  # UiAutomator2 8.7.3 DEVICE_PORT, not an Appium host port
+_CREATE = hashlib.sha256(
+    b'{"capabilities":{"firstMatch":[{"platformName":"Android"}],"alwaysMatch":{}}}').hexdigest()
 
 
 def _require(ok):
@@ -95,6 +97,71 @@ class PeerBridge:
         self.dispatch = None
         self.observations = None
         self.outer_session = None
+        self.control = None
+        self.lifecycle = 'unused'
+
+    @contextmanager
+    def child_pipes(self):
+        """The only complete descriptor set for the detached Appium child."""
+        _require(all(callable(getattr(self.ticket, name, None)) for name in
+                     ('launch_peer', 'peer_instance', 'owns_peer', 'observe_peer_exit')))
+        with self.pipes() as wire, self.dispatch_pipes() as auth, self.observation_pipe() as reads:
+            host, child = socket.socketpair()
+            with host, child:
+                self.control = host
+                yield (*wire, *auth, reads, child)
+
+    def _lifecycle(self, end, outer, *, exiting):
+        owner, ticket = self.owner, self.ticket
+        endpoint, held, tid = self.selected
+        phase = 'exit' if exiting else 'launch'
+        _require(self.lifecycle == ('running' if exiting else 'unused'))
+        expected = json.dumps([phase, self.session if exiting else _CREATE],
+                              separators=(',', ':')).encode() + b'\n'
+        watched = [outer, held]
+        if not exiting:
+            watched.extend(self.local)
+        pending = [self.control, *watched]
+        _require(select.select(pending, [], pending, _remaining(end)) == ([self.control], [], []))
+        _require(_recv(self.control, len(expected), end) == expected)
+        self.control.setblocking(False)
+
+        @contextmanager
+        def current():
+            self.check(end)
+            with owner.commit(end):
+                _require(owner.ticket is ticket and owner.selected is self.selected
+                         and owner.state == ('started' if exiting else 'after'))
+                _require(select.select(pending, [], pending, 0) == ([], [], []))
+                _remaining(end)
+                yield
+
+        with current():
+            if not exiting:
+                # Only initiate under the send lock. Await independent evidence
+                # outside it. A lost acknowledgement never retries the launch.
+                self.lifecycle = 'launch_pending'
+                handle = ticket.launch_peer(endpoint, tid, owner.key, end)
+                _require(handle is not None and type(handle) not in (bool, int, str, bytes))
+            else:
+                self.lifecycle = 'exit_pending'
+        if exiting:
+            # Neither the child nor this request supplies the expected IDs.
+            handle, generation, sid = ticket.observe_peer_exit(end)
+            _require(handle is self.instance and type(generation) is str and generation == self.generation
+                     and type(sid) is str and sid == self.session)
+        else:
+            self.instance, self.generation, digest = ticket.peer_instance(endpoint, tid, owner.key, end)
+            _require(self.instance is handle and type(self.generation) is str and self.generation.strip()
+                     and type(digest) is str and digest == _CREATE)
+        with current():
+            if not exiting:
+                _require(ticket.owns_peer(handle, self.generation, endpoint, tid, None, end) is True)
+            answer = json.dumps([phase, True], separators=(',', ':')).encode() + b'\n'
+            _require(select.select(pending, [], pending, 0) == ([], [], []))
+            _remaining(end)
+            _require(self.control.send(answer) == len(answer))
+            self.lifecycle = 'exited' if exiting else 'running'
 
     @contextmanager
     def pipes(self):
@@ -139,6 +206,8 @@ class PeerBridge:
         _require(threading.get_ident() == self.thread and
                  self.phase == ('opened' if deleting else 'ready') and self.dispatch is not None)
         watch = [self.local[int(deleting)], self.dispatch[int(deleting)]]
+        if self.control is not None:
+            watch.append(self.control)
         _require(select.select(watch, [], watch, 0) == ([], [], []))
 
     def dispatched(self, conn, method, route, nonce, end):
@@ -163,10 +232,15 @@ class PeerBridge:
         end = min(self.end, deadline)
         local = self.local[int(deleting)]
         watch = [] if outer is None else [outer]
+        if self.control is not None:
+            _require(outer is not None)
+            if not deleting:
+                self._lifecycle(end, outer, exiting=False)
+            watch.append(self.control)
         if outer is not None:
             # An early outer reply (even 200), hangup or simultaneous readiness
             # is not a request to perform the inner operation.
-            waiting = [local, outer]
+            waiting = [local, *watch]
             _require(select.select(waiting, [], waiting, _remaining(end)) == ([local], [], []))
         first, fields, body = _frame(local, end)
         expected = (b'DELETE /session/' + self.session.encode() if deleting else b'POST /session')
@@ -179,7 +253,9 @@ class PeerBridge:
         endpoint, held, tid = self.selected
         self.check(end)
         _require(owner.ticket is ticket and owner.selected is self.selected)
-        if not deleting:
+        if not deleting and self.control is not None:
+            _require(self.lifecycle == 'running' and hashlib.sha256(body).hexdigest() == _CREATE)
+        elif not deleting:
             claim = getattr(ticket, 'peer_instance', None)
             _require(callable(claim) and callable(getattr(ticket, 'owns_peer', None)))
             self.instance, self.generation, digest = claim(endpoint, tid, owner.key, end)
@@ -198,7 +274,9 @@ class PeerBridge:
         with commit():
             _require(local.send(reply) == len(reply))
             self.session = self.session if deleting else sid
-            self.phase = 'deleted' if deleting else 'opened'
+        if deleting and self.control is not None:
+            self._lifecycle(end, outer, exiting=True)
+        self.phase = 'deleted' if deleting else 'opened'
 
     @contextmanager
     def _transport(self, local, watch, end, state, *, cleanup=False):

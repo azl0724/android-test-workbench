@@ -2,6 +2,7 @@
 // an admission mechanism. The host must own both the client and the core.
 import {isDeepStrictEqual} from 'node:util';
 import {Socket} from 'node:net';
+import {createHash} from 'node:crypto';
 import appium from 'appium/driver.js';
 import {validatePolicyCaps} from '../workbench-policy.js';
 import {UiAutomator2Server} from './core.js';
@@ -59,6 +60,48 @@ function observe(pipe,claim,station) {
     pipe.once('error',fail).once('close',fail).on('data',receive);
     pipe.write(JSON.stringify(claim)+'\n');
   });
+}
+
+// All six sockets are inherited privately from one lease owner. No ADB
+// executable, stop operation, service address or launch command from HTTP.
+export function ownedRouter(expected, signal, deadline, pipes) {
+  if (pipes.length!==6 || new Set(pipes).size!==6 || !(signal instanceof AbortSignal) ||
+      signal.aborted || !(deadline>performance.now() && deadline<=performance.now()+86400000))
+    throw invalid();
+  const [open,close,createAuth,deleteAuth,reads,control]=pipes;
+  for (const pipe of [open,close,control]) {
+    if (!(pipe instanceof Socket) || claimed.has(pipe) || pipe.remoteAddress!==undefined ||
+        !pipe.readable || !pipe.writable || pipe.connecting || pipe.bytesRead || pipe.bytesWritten)
+      throw invalid();
+    claimed.add(pipe);
+  }
+  const scope={},peer={},adb=Object.freeze({});
+  const core=new UiAutomator2Server({debug(){}},
+      {adb,host:'127.0.0.1',systemPort:0,disableWindowAnimation:false});
+  const creationDigest=createHash('sha256').update(
+    '{"capabilities":{"firstMatch":[{"platformName":"Android"}],"alwaysMatch":{}}}').digest('hex');
+  let instance;
+  const station=Object.freeze({
+    scope,peer,adb,proxy:core.jwproxy,signal,deadline,creationDigest,
+    async launch(s) {
+      if (s!==scope || instance ||
+          await observe(control,['launch',creationDigest],station)!==true) throw invalid();
+      instance=Object.freeze({});
+      return instance;
+    },
+    takeStream(s,p,i,phase) {
+      if (s!==scope || p!==peer || !instance || i!==instance) throw invalid();
+      if (phase==='opening') return open;
+      if (phase==='closing') return close;
+      throw invalid();
+    },
+    async exited(i,p,s,id) {
+      if (s!==scope || p!==peer || !instance || i!==instance ||
+          await observe(control,['exit',id],station)!==true) throw invalid();
+      return instance;
+    }
+  });
+  return lifecycleRoutes(core,station,expected,createAuth,deleteAuth,reads);
 }
 
 export function lifecycleRoutes(core, station, expected, createPipe, deletePipe, reads) {
