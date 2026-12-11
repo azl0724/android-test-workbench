@@ -1,5 +1,5 @@
 """Real local lease and socket frames. No guest, ADB, Appium or LA."""
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import socket
 import struct
@@ -21,12 +21,14 @@ class BuildWitnessTests(unittest.TestCase):
         root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.lease = stack.enter_context(DeviceLease('fixture', root))
         self.generation = ServiceGeneration()
-        self.selection = object()
+        self.selection, self.original_peer = socket.socketpair()
+        stack.callback(self.selection.close)
+        stack.callback(self.original_peer.close)
         self.requests = []
 
     def read(self):
         return builds.observe_builds('fixture', self.lease, self.selection, 17,
-                                     lambda deadline: None, time.monotonic()+3)
+                                     lambda deadline: None, time.monotonic()+60)
 
     def test_missing_owner_is_a_veto_before_open(self):
         self.setup_attempt(self.enterContext(ExitStack()))
@@ -39,7 +41,7 @@ class BuildWitnessTests(unittest.TestCase):
         self.setup_attempt(self.enterContext(ExitStack()))
         # Parse the fixed command; do not execute it on the host or a guest.
         subprocess.run(['/bin/sh','-n'], input=builds._SCRIPT, text=True, check=True)
-        result = self.exchange('ok')
+        result = self.exchange('ok').builds
         self.assertEqual([b.version for b in result], [285, 0, 203])
         self.assertEqual([b.package for b in result], list(builds.PACKAGES))
         self.assertEqual(self.requests, [b'host:tport:serial:fixture', builds._SERVICE.encode()])
@@ -70,12 +72,78 @@ class BuildWitnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'verification_already_reserved'):
                     self.read()
 
+    def test_disconnect_waiting_for_actual_second_send(self):
+        self.setup_attempt(self.enterContext(ExitStack()))
+        with self.assertRaisesRegex(ValueError, 'selection_changed'):
+            self.exchange('disconnect')
+        self.assertEqual(self.requests,[b'host:tport:serial:fixture'])
+
+    def test_revocation_or_expiry_at_image_close_vetoes_handoff(self):
+        for mode in ('close_revoke','close_expire'):
+            with self.subTest(mode=mode), ExitStack() as stack:
+                self.setup_attempt(stack)
+                with self.assertRaisesRegex(ValueError,'service_changed|deadline'):
+                    self.exchange(mode)
+                self.assertEqual(len(self.requests),2)
+
+    def test_waiter_expires_before_first_claim_releases(self):
+        self.setup_attempt(self.enterContext(ExitStack()))
+        held, release = threading.Event(), threading.Event()
+        def reserve():
+            with self.lease.verification_claim('first','a'*64,time.monotonic()+3,time.monotonic):
+                held.set()
+                release.wait(.5)
+        worker=threading.Thread(target=reserve)
+        worker.start()
+        try:
+            self.assertTrue(held.wait(1))
+            start=time.monotonic()
+            with patch.object(builds,'_service_owner_generation',return_value=self.generation), patch.object(
+                    builds,'_open_peer') as opened, self.assertRaisesRegex(ValueError,'verification_deadline'):
+                builds.observe_builds('fixture',self.lease,self.selection,17,lambda end:None,start+.04)
+            self.assertLess(time.monotonic()-start,.25)
+            self.assertTrue(worker.is_alive())
+            opened.assert_not_called()
+            self.assertEqual(len(list(self.lease.directory.glob('*.verification.*'))),1)
+        finally:
+            release.set()
+            worker.join(1)
+
     def exchange(self, mode):
         def replace(name, **options):
             return self.stack.enter_context(patch.object(builds, name, **options))
         replace('_service_owner_generation', return_value=self.generation)
         image = self.stack.enter_context(open(__file__,'rb'))
-        replace('official_qt_adb', return_value=nullcontext((image, lambda: None)))
+        @contextmanager
+        def pinned():
+            yield image, lambda: None
+            if mode=='close_revoke':self.generation.revoke()
+            if mode=='close_expire':clock.return_value=116
+        if mode=='close_expire':
+            clock=self.stack.enter_context(patch('time.monotonic',return_value=100))
+        replace('official_qt_adb', side_effect=pinned)
+        if mode=='disconnect':
+            sending=self.generation.sending
+            calls=[]
+            waiting=threading.Event()
+            locked=threading.Event()
+            def close_during_wait():
+                with sending(time.monotonic()+2):
+                    locked.set()
+                    if waiting.wait(1):
+                        self.original_peer.close()
+            @contextmanager
+            def contend(end):
+                calls.append(True)
+                if len(calls)==2:
+                    worker=threading.Thread(target=close_during_wait)
+                    worker.start()
+                    self.addCleanup(worker.join,2)
+                    self.assertTrue(locked.wait(1))
+                    waiting.set()
+                with sending(end):
+                    yield
+            self.stack.enter_context(patch.object(self.generation,'sending',contend))
         client, peer = socket.socketpair()
         self.stack.callback(client.close)
         replace('_open_peer', return_value=client)

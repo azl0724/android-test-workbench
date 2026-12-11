@@ -84,6 +84,20 @@ def _read(sock, deadline):
     raise ValueError('helper_build_unconfirmed')
 
 
+@dataclass(frozen=True, slots=True)
+class Measurement:
+    builds: tuple
+    generation: ServiceGeneration
+    deadline: float
+
+    def validate(self, end):
+        with self.generation.sending(end):
+            _remaining(end)
+
+    def handoff(self):
+        self.validate(self.deadline)
+
+
 def observe_builds(serial, lease, selection, transport, check, end):
     """Internal additional veto under the already admitted, retained selection."""
     key = lease.verification_key
@@ -120,13 +134,26 @@ def observe_builds(serial, lease, selection, transport, check, end):
                     if select.select([sock], [], [sock], 0) != ([], [], []):
                         raise ValueError('helper_build_unsolicited_reply')
 
-                guard = wire_guard(lease, key, before_send, generation=generation)
+                def final():
+                    # No blocking provider calls between this poll and send.
+                    ready, _, errors = select.select([selection,sock],[],[selection,sock],0)
+                    if selection in ready or selection in errors:
+                        raise ValueError('driver_run_selection_changed')
+                    if ready or errors:
+                        raise ValueError('helper_build_unsolicited_reply')
+
+                guard = wire_guard(lease, key, before_send, generation=generation, final=final)
                 _service(sock, 'host:tport:serial:' + serial, deadline, guard)
                 if struct.unpack('=Q', _recv(sock, 8, deadline))[0] != transport:
                     raise ValueError('helper_build_transport_changed')
                 _service(sock, _SERVICE, deadline, guard)
                 result = _read(sock, deadline)
             live()
-            with generation.sending(deadline):
-                _remaining(deadline)
-                return result
+    # Context exits themselves may invalidate the service or consume the
+    # remaining time. No admission decision inside those contexts survives.
+    measurement = Measurement(result, generation, deadline)
+    check(deadline)
+    if not lease.acquired or lease.finished or lease.verification_key != key:
+        raise ValueError('guest_lease_changed')
+    measurement.handoff()
+    return measurement

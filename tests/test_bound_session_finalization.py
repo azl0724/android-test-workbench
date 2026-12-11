@@ -111,6 +111,29 @@ class FinalizationTests(unittest.TestCase):
                 s.enter_context(patch('workbench.driver_session.DeadlineHTTP',capture))
             s.enter_context(patch.dict(os.environ,HOME=str(e.root)))
             lease=DeviceLease(e.profile['serial'])
+            if mode.startswith('seal_'):
+                import errno
+                import signal
+                replace, sync, write = os.replace, os.fsync, DeviceLease.write_state
+                renamed = []
+                def interrupt(src, dst, **kw):
+                    replace(src, dst, **kw)
+                    if str(dst).endswith('.commit'):
+                        renamed.append(True)
+                        if mode != 'seal_sync':
+                            signal.raise_signal(signal.SIGINT)
+                def fault(fd):
+                    if renamed and mode == 'seal_sync' and os.path.samestat(
+                            os.fstat(fd),lease.directory.stat()):
+                        raise OSError(errno.EIO, 'seal sync')
+                    sync(fd)
+                def restore(obj, status, **kw):
+                    if renamed and status == 'active' and mode != 'seal_interrupt':
+                        raise OSError(errno.EROFS,'restore read only')
+                    return write(obj,status,**kw)
+                s.enter_context(patch('os.replace',interrupt))
+                s.enter_context(patch('os.fsync',fault))
+                s.enter_context(patch.object(DeviceLease,'write_state',restore))
             if mode in ('sync_restore','health_sync'):
                 import stat
                 original_sync=os.fsync
@@ -191,7 +214,7 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(requests,[])
             clean=mode in ('ok','lock_valid');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
-            if mode!='sync_restore':
+            if mode not in ('sync_restore','seal_readonly','seal_sync'):
                 self.assertEqual(persisted['status'],'clean' if clean else 'active')
             if clean:
                 self.assertEqual(lease.inspect_prior_state(),'prior_clean_record')
@@ -218,6 +241,16 @@ class FinalizationTests(unittest.TestCase):
                 never.perform_run_resource.assert_not_called()
                 self.assertEqual(report['errors'],['driver_run_provider_deadline']);return
             final=json.loads(next((e.root/'out').glob('*-driver-private/lifecycle-final.json')).read_bytes())
+            if mode.startswith('seal_'):
+                self.assertEqual(renamed,[True])
+                self.assertEqual(requests,['POST','DELETE'])
+                self.assertTrue(report['cleanup_status']['quarantined'])
+                self.assertFalse(report['cleanup_status']['clean'])
+                self.assertEqual(report['cleanup_errors'][0]['type'],
+                                 'OSError' if mode=='seal_sync' else 'KeyboardInterrupt')
+                self.assertEqual([x['phase'] for x in report['cleanup_errors']],
+                                 ['lifecycle_finalize'] + ([] if mode=='seal_interrupt' else ['lease_restore']))
+                return lease
             self.assertEqual(final['clean_decision'],clean)
             if clean:
                 self.assertEqual(final['requires_commit'],persisted['decision'])
@@ -264,6 +297,31 @@ class FinalizationTests(unittest.TestCase):
     def test_cases(self):
         for mode in ('ok','exit','both','invalid','late_prepare','late_send'):
             with self.subTest(mode=mode):self.exercise(mode)
+
+    def test_renamed_seal_is_provisional_until_directory_sync(self):
+        for mode in ('seal_readonly','seal_sync','seal_interrupt','ok'):
+            with self.subTest(mode=mode):
+                lease=self.exercise(mode)
+                if lease:
+                    # Re-open after fault injection is removed as well.
+                    self.assertTrue((lease.directory/(lease.key+'.state')).is_file())
+                    with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.inspect_prior_state()
+                    with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.__enter__()
+
+    def test_unsealed_legacy_clean_is_not_a_release(self):
+        import tempfile
+        for stale in (False, True):
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as root:
+                lease=DeviceLease('fixture',root)
+                with lease:
+                    lease.write_state('clean')
+                state=lease.directory/(lease.key+'.state')
+                raw=state.read_bytes()
+                if stale:
+                    (lease.directory/(lease.key+'.commit')).write_bytes(b'a'*64)
+                with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.inspect_prior_state()
+                with self.assertRaisesRegex(ValueError,'device_quarantined'):lease.__enter__()
+                self.assertEqual(state.read_bytes(),raw)
 
     def test_lease_verdict_precedes_success(self):
         for mode in ('work','write','ok'):

@@ -58,6 +58,7 @@ class OwnedBindingTests(unittest.TestCase):
         with patch.object(rr,'retained_selection',selection), patch.object(rr,'observe_builds') as builds:
             sources=Mock(phase=bind,exchange=lambda op,fields,end: fields if op=='terminal' else live())
             binding_end=time.monotonic()+10
+            builds.return_value.deadline=binding_end
             with rr._selected_scope('fixture',lease,sources,live,binding_end) as (check,terminal):
                 builds.assert_called_once_with('fixture',lease,token,7,check,binding_end)
                 self.assertEqual(check(binding_end+10),binding_end)
@@ -71,6 +72,36 @@ class OwnedBindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'released'):check()
             with self.assertRaisesRegex(ValueError,'released'):terminal('runtime','fixture','exchange')
             self.assertEqual(events,['open','bind','unbind','close'])
+
+    def test_measurement_rechecked_after_last_provider_round_trip(self):
+        import tempfile
+        from workbench.device_lease import DeviceLease
+        from workbench.guest_baseline import ServiceGeneration
+        from workbench.run_helper_builds import Measurement, _BUILDS
+        for stage in ('during_handoff','after_handoff','expired'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as root, DeviceLease('fixture',root) as lease:
+                token,peer=socket.socketpair()
+                generation=ServiceGeneration()
+                @contextmanager
+                def selection(*args):
+                    yield token,dict(reply='OKAY',transport_id=7),lambda:None,lambda:None
+                @contextmanager
+                def bind(*args):
+                    yield
+                def exchange(*args):
+                    if observed.called and stage=='during_handoff':
+                        generation.revoke()
+                end=time.monotonic()+5
+                m=Measurement(_BUILDS,generation,0 if stage=='expired' else end)
+                with token,peer,patch.object(rr,'retained_selection',selection),patch.object(
+                        rr,'observe_builds',return_value=m) as observed:
+                    with self.assertRaisesRegex(ValueError,'service_changed|deadline'):
+                        with rr._selected_scope('fixture',lease,Mock(phase=bind,exchange=exchange),
+                                                lambda:None,end) as (check,_):
+                            self.assertEqual(stage,'after_handoff')
+                            check()
+                            generation.revoke()
+                            check()
 
     def test_private_watch_pins_generation_and_never_consumes_selection(self):
         import tempfile

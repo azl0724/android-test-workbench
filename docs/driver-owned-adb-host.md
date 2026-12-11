@@ -1,0 +1,58 @@
+# Private ADB foreground host: scope and reproduction
+
+This increment owns a **host-only** ADB service under a live DeviceLease.
+It grants no device access. It does not replace the verifier in run/retest or
+supply a generation to the read-only shared-service path.
+
+On Darwin arm64 with the existing pinned Google platform-tools distribution,
+an existing private ADB identity and the project Python:
+
+    WB_TEST_OWNED_ADB=1 PYTHONPATH=tests python3.12 -m unittest -v test_owned_adb
+
+The opt-in test uses a temporary lease directory, never the device lease
+directory. The production module accepts no listener, command, server address,
+provider, credential, or generation from an environment variable or CLI.
+It verifies the platform-tools tree against driver_toolchain_pin.json and the
+adb bytes against the original payload in driver-darwin-distribution-audit.md.
+The owner passes the **listening** socket on a fresh IPv4 loopback port to
+the pinned executable via -L acceptfd:<fd> server nodaemon. It retains the
+listener for the lifetime of the child. A child-only sandbox prohibits
+outbound connections, new binds and file writes. No key provisioning.
+Only host:version is implemented. Its 0029 is the protocol revision, not
+a build identity or evidence of a transport.
+
+## Fixed build evidence
+
+Darwin arm64, 37.0.1-15733141, strict all-architecture Google signature.
+The adb help identifies -L, acceptfd (listen only) and the USB-only scope
+of --one-device. In the pinned arm64 slice (otool -arch arm64 -tvV):
+
+* 0x10001cee8–0x10001cf0c: mDNS and USB init are conditional; the reads at
+  0x1000c8fc0 and 0x100090620 compare with the complete string "0".
+* 0x10001cf14–0x10001cf50: ADB_EMU=0 skips init_emulator_scanner.
+* Set ADB_USB=0, ADB_MDNS=0, ADB_EMU=0 on this child only. No global
+  changes. Reject a missing pin, unavailable sandbox, wrong accepted peer,
+  changed lease, terminated child or stale callback. The accepted socket
+  must resolve to the launched PID, uid and mapped pinned executable vnode.
+
+## Boundaries
+
+The endpoint is not a per-client authentication mechanism. Do not enable
+outbound access on this host trial. A device-capable successor needs
+exclusive access to the listener, independently authorized original wireless
+selection, and enforcement at the actual driver command transport (including
+instrumentation, clones and implicit server start), not a second connection.
+The current policy_caps.mjs rejects adbPort, remoteAdbHost and
+suppressKillServer. Merely adding these fields would not constrain
+setDeviceId (-s) or catch a transport replacement. The protected candidate
+and its runtime pin are unchanged. No guest POST, helper operation or
+terminal verdict follows from a host response.
+
+For the existing measurement path, the retained and measurement sockets
+are polled again under the send locks. The original measurement deadline
+bounds handoff, while the same generation remains required after handoff.
+A successful lease decision now needs a matching single-link commit seal:
+the extra link persists through rename and directory sync. A visible token
+with a pending link is provisional even if a lifecycle record mentions it.
+The next opener re-syncs before relying on publication. Legacy unbound
+clean records stay intact for independent recovery.

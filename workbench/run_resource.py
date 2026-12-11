@@ -75,6 +75,7 @@ def _selected_scope(serial,lease,sources,live,end):
         stack.enter_context(sources.phase('bind',dict(transport=tid,local=sock.getsockname(),
                                                      peer=sock.getpeername()),'unbind',end))
         active=True
+        measurement=None
         def check(send_end=None):
             if not active:raise ValueError('driver_run_binding_released')
             limit=end if send_end is None else min(end,send_end)
@@ -82,18 +83,22 @@ def _selected_scope(serial,lease,sources,live,end):
             if select.select([sock],[],[sock],0)!= ([],[],[]):
                 raise ValueError('driver_run_selection_changed')
             witness(limit)
+            if measurement is not None:
+                measurement.validate(limit)
             # The send mutex may still be contended after this witness check.
             return end
         try:
             check()
             # Additional build veto only. The coordinator's downstream
             # transport binding and independent terminal source remain required.
-            observe_builds(serial, lease, sock, tid, check, end)
-            check()
+            measurement=observe_builds(serial, lease, sock, tid, check, end)
+            measurement.handoff()
+            check(measurement.deadline)
             def terminal(runtime,session,exchange):
                 check()
                 receipt=sources.exchange('terminal',dict(endpoint=runtime.url,session=session,exchange=exchange),end)
                 check()
                 return receipt
+            measurement.handoff()
             yield check,terminal
         finally:active=False

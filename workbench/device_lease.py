@@ -36,13 +36,26 @@ class DeviceLease:
         self.decision = None
 
     @contextmanager
+    def _claim_lock(self, deadline, clock):
+        if type(deadline) not in (int,float) or not math.isfinite(deadline):
+            raise LeaseBlocked('verification_binding_invalid')
+        if not self._verification_lock.acquire(blocking=False):
+            left = deadline - clock()
+            if not 0 < left <= threading.TIMEOUT_MAX or not self._verification_lock.acquire(timeout=left):
+                raise LeaseBlocked('verification_deadline')
+        try:
+            yield
+        finally:
+            self._verification_lock.release()
+
+    @contextmanager
     def verification_claim(self, attempt_key, binding_digest, deadline, clock):
         """Durable at-most-once admission, not a proof of device authorization.
 
         A reserved or incomplete record is never retried, including across object
         reconstruction. No receipt is reused to authorize another session.
         """
-        with self._verification_lock:
+        with self._claim_lock(deadline, clock):
             if not self.acquired or self.finished or self.verification_key is None:
                 raise LeaseBlocked('verification_lease_inactive')
             if (not isinstance(attempt_key,str) or not 0 < len(attempt_key) <= 256 or
@@ -101,8 +114,8 @@ class DeviceLease:
                 pass
 
     def _require_committed(self, raw, directory):
-        if raw == (json.dumps({"schema":"device-lease/1","status":"clean"})+"\n").encode():
-            return  # Historical records predate the two-phase protocol.
+        # Legacy clean has no decision identity. Preserve it for recovery;
+        # neither a missing seal nor one from another attempt proves release.
         try:
             state=json.loads(raw)
         except (ValueError,UnicodeError):
@@ -116,6 +129,8 @@ class DeviceLease:
         except FileNotFoundError:
             raise LeaseBlocked("device_quarantined") from None
         try:
+            if os.fstat(fd).st_nlink != 1:
+                raise LeaseBlocked("device_quarantined")
             self.private(os.fstat(fd))
             if os.pread(fd,65,0)!=token.encode("ascii"):
                 raise LeaseBlocked("device_quarantined")
@@ -137,8 +152,18 @@ class DeviceLease:
                     stream.write(self.decision.encode("ascii"))
                     stream.flush()
                     os.fsync(stream.fileno())
+                # An extra link vetoes admission independently of .state.
+                # Persist it BEFORE exposing the matching seal; never remove
+                # it on rollback, even if restoring active fails read-only.
+                pending=tmp+'.pending'
+                os.link(tmp,pending,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd,
+                        follow_symlinks=False)
                 os.fsync(self.dirfd)
                 os.replace(tmp,name,src_dir_fd=self.dirfd,dst_dir_fd=self.dirfd)
+                os.fsync(self.dirfd)
+                # Publication point. Re-open re-syncs under flock; a lost
+                # unlink after a crash leaves two links and stays quarantined.
+                os.unlink(pending,dir_fd=self.dirfd)
             except BaseException:
                 try:os.unlink(tmp,dir_fd=self.dirfd)
                 except FileNotFoundError:pass
