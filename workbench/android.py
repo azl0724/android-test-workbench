@@ -287,6 +287,9 @@ class AndroidDevice:
             raise RuntimeError("Could not set text on the selected field") from None
         self._dirty = True
 
+    def scroll_dispatched(self, direction, dispatch):
+        return self.scroll(direction, dispatch=dispatch)
+
     def scroll(self, direction, *, dispatch=None):
         if direction not in ("up", "down", "left", "right"):
             raise ValueError("Invalid scroll direction")

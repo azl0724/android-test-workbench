@@ -63,6 +63,16 @@ def projected_rules(data, rule_definitions=()):
             rule['reported_status'] = rule['status']
             rule['status'] = 'unknown'
             rule['reason'] = 'classification_unverified'
+    # A case ID has one evidence class. Never credit a single favorable row
+    # while another row for that ID contradicts it or lacks a valid binding.
+    kinds = {}
+    for row in rules:
+        kinds.setdefault(row.get('rule_id'), set()).add(row['assertion_kind'])
+    for row in rules:
+        if len(kinds[row.get('rule_id')]) > 1:
+            row.setdefault('reported_status', row.get('status'))
+            row.update(assertion_kind='unknown', status='unknown',
+                       reason='conflicting_case_classification')
     return rules
 
 

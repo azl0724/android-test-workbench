@@ -134,6 +134,11 @@ def _coverage(folder, data):
             if attempt.get("evidence_note"):
                 lines.append("  - " + _literal(attempt["evidence_note"]))
         lines.append("")
+    if data.get("replay_steps"):
+        lines += ["## 故障复测逐步回执", ""]
+        for item in data["replay_steps"]:
+            lines.append(f"- 第 {_literal(item['attempt'])} 次，第 {_literal(item['position'])} 步："
+                         f"{_literal(item['dispatch_state'])}；随后观测 {_literal(item['observed_page'] or '未知')}。")
     lines += ["## 可达页面", ""]
     if "page_evidence" in data:
         lines += ["### 本轮实际页面证据", ""]

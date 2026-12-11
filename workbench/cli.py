@@ -126,6 +126,9 @@ class Evidence:
         self.bound_only = bound_only
 
     def __call__(self, label, xml=None):
+        return self.capture(label, xml)
+
+    def capture(self, label, xml=None, *, on_saved=None):
         self.count += 1
         prefix = f"{self.count:03}-" + re.sub(r"[^A-Za-z0-9_-]", "-", label)[:70]
         if self.bound_only:
@@ -151,6 +154,8 @@ class Evidence:
                 file = destination / f"{prefix}.{ext}"
                 file.write_bytes(data)
                 paths.append(file.relative_to(self.directory).as_posix())
+                if on_saved is not None:
+                    on_saved(list(paths))
             except Exception as error:
                 self.notes.append(f"{prefix} 采集 {ext} 失败 ({type(error).__name__})")
         return paths
@@ -267,8 +272,10 @@ def execute(args, device_factory=AndroidDevice):
                                                             "steps":[], "actual":reason}]})
             elif issue["kind"] != "business_assertion":
                 from .explore import replay_fault
+                result["replay_steps"] = []
                 result["exploration"] = replay_fault(device, package, issue, repeats=args.repeats,
-                    evidence=capture, progress=lambda snapshot: result.update(exploration=snapshot))
+                    evidence=capture, replay_steps=result["replay_steps"],
+                    progress=lambda snapshot: result.update(exploration=snapshot))
             if rules and (issue is None or issue["kind"] == "business_assertion"):
                 result['validation']['execution_started'] = True
                 prior = {field: list(result['validation'][field]) for field in ('coverage', 'issues')}

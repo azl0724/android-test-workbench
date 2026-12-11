@@ -65,6 +65,110 @@ class Review(unittest.TestCase):
             self.assertEqual([a["attempt"] for a in attempts],list(range(1,expected+1)))
             self.assertIn("共记录 1 个问题",(folder/"issues.md").read_text())
 
+    def test_retest_interrupt_during_evidence_preserves_observed_fault(self):
+        class Fault(HostDevice):
+            count = 0
+            def restart(self):
+                super().restart()
+                self.count += 1
+            def exit_events(self):
+                return ([dict(key=str(self.count), kind="process_crash", detail="fixture")]
+                        if self.count else [])
+            def screenshot(self):
+                captures.append(self.count)
+                if self.count == interrupt_at:
+                    signal.raise_signal(signal.SIGINT)
+                return super().screenshot()
+
+        interrupt_at, captures = None, []
+        rc, data, source = self.entry(Fault)
+        self.assertEqual(rc, 1)
+        issue = data["issues"][0]["id"]
+        for interrupt_at, count, expected_rc in [(1, 1, 2), (2, 2, 2), (None, 2, 1)]:
+            captures.clear()
+            args = cli.parser().parse_args(["retest", "--report", str(source/"report.json"),
+                "--issue", issue, "--repeats", "2", "--output", str(self.root), "--html-report"])
+            rc, folder = cli.execute(args, Fault)
+            result = json.loads((folder/"report.json").read_text())
+            self.assertEqual((rc, captures), (expected_rc, list(range(1, count + 1))))
+            self.assertEqual([(i["id"], i["failures"]) for i in result["issues"]], [(issue, count)])
+            attempts = result["exploration"]["coverage"][0]["attempts"]
+            self.assertEqual([a["attempt"] for a in attempts], captures)
+            self.assertEqual("KeyboardInterrupt" in result["errors"], interrupt_at is not None)
+            if interrupt_at is not None:
+                xml, = attempts[-1]["evidence"]
+                self.assertTrue(xml.endswith(".xml"))
+                self.assertTrue((folder / xml).is_file())
+                self.assertIn(xml, result["issues"][0]["evidence"])
+                self.assertEqual({path.relative_to(folder).as_posix() for path in
+                                  (folder / "evidence").glob("*.xml")},
+                                 {ref for attempt in attempts for ref in attempt["evidence"]
+                                  if ref.endswith(".xml")})
+
+    def test_second_retest_ack_before_destination_interrupt(self):
+        interrupt = False
+        class Fault(HostDevice):
+            number = 0
+            def restart(self):
+                self.number += 1
+                super().restart()
+            tap_dispatched = AndroidDevice.tap_dispatched
+            def _one(self, query):
+                return "fixture-element"
+            def _require_target(self):
+                pass
+            def _request(self, method, path, body):
+                self_test.assertEqual((method, path, body), ("POST", "/element/fixture-element/click", {}))
+                clicks.append(self.number)
+                self.tap({"text":"Help"})
+            def source(self):
+                if self.page == "help":
+                    if interrupt and self.number == 2:
+                        signal.raise_signal(signal.SIGINT)
+                    return tree("Error", ("Close", {"resource-id":"android:id/aerr_close"}),
+                                package="android")
+                return super().source()
+        self_test = self
+        clicks = []
+        rc, normal, source = self.entry(Fault)
+        issue = normal["issues"][0]["id"]
+        self.assertEqual(rc, 1)
+        for interrupt in (False, True):
+            clicks.clear()
+            args = cli.parser().parse_args(["retest", "--report", str(source/"report.json"),
+                "--issue", issue, "--repeats", "2", "--output", str(self.root)])
+            rc, folder = cli.execute(args, Fault)
+            data = json.loads((folder/"report.json").read_text())
+            self.assertEqual(rc, 2 if interrupt else 1)
+            self.assertEqual(clicks, [1, 2])
+            self.assertEqual(data["issues"][0]["failures"], 1 if interrupt else 2)
+            self.assertEqual([(r["attempt"], r["dispatch_state"]) for r in data["replay_steps"]],
+                             [(1,"acknowledged"), (2,"acknowledged")])
+            if interrupt:
+                self.assertIsNone(data["replay_steps"][-1]["observed_page"])
+            self.assertIn("acknowledged", (folder/"coverage.md").read_text())
+
+    def test_scroll_lookup_interrupt_precedes_gesture_in_both_modes(self):
+        class Peer(Fixture):
+            metadata = {}
+            scroll_dispatched = AndroidDevice.scroll_dispatched
+            scroll = AndroidDevice.scroll
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def _one(self, query):
+                lookups.append(query)
+                signal.raise_signal(signal.SIGINT)
+            def _mobile(self, *args, **kwargs):
+                gestures.append(args)
+        for options in ([], ["--page-evidence"]):
+            lookups, gestures = [], []
+            peer = Peer({"home":tree("Library", scroll=True)}, {})
+            rc, report, _ = self.entry(lambda *a, **kw: peer, *options)
+            self.assertEqual(rc, 2)
+            self.assertEqual((len(lookups), len(gestures)), (1, 0))
+            interrupted = [r for r in report["exploration"]["coverage"] if "dispatch_state" in r]
+            self.assertEqual([r["dispatch_state"] for r in interrupted], ["not_sent"])
+
     def test_sigint_keeps_current_entry_and_distinguishes_lookup_from_ack(self):
         class Peer(Fixture):
             metadata = {}

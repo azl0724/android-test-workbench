@@ -296,6 +296,9 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             verify(device.source())
             guarded(step["tap"], verify, session, lambda send: dispatch(step, source, send, pending))
             return session
+        if "scroll" in step and pending is not None and hasattr(device, "scroll_dispatched"):
+            device.scroll_dispatched(step["scroll"], lambda send: dispatch(step, source, send, pending))
+            return
         if page_event and "scroll" in step:
             device.scroll(step["scroll"], dispatch=lambda send: dispatch(step, source, send, pending))
             return
@@ -514,7 +517,7 @@ def _issue_record(screen, package, path):
                 exit_detail=screen.exit_detail, attempts=1, failures=1, observed=1, occurrences=1, evidence=[])
 
 
-def _capture(record, name, evidence, xml, package):
+def _capture(record, name, evidence, xml, package, on_observed=None):
     # System evidence (dialog identifiers or a process exit record) is available
     # even when Android's launcher or another application's UI is foreground.
     if evidence and xml:
@@ -527,12 +530,19 @@ def _capture(record, name, evidence, xml, package):
             record["evidence_note"] = "界面含系统或其他窗口，仅保留异常摘要"
             return
         try:
-            record["evidence"] = evidence(name, xml) or []
+            capture = getattr(evidence, "capture", None)
+            if on_observed is not None and callable(capture):
+                def saved(paths):
+                    record["evidence"] = paths
+                    on_observed(record)
+                record["evidence"] = capture(name, xml, on_saved=saved) or []
+            else:
+                record["evidence"] = evidence(name, xml) or []
         except Exception as exc:
             record["evidence_error"] = f"现场保存失败 ({type(exc).__name__})"
 
 
-def _replay_attempt(device, package, issue, number, evidence):
+def _replay_attempt(device, package, issue, number, evidence, on_observed, replay_steps):
     path = issue["path"]
     step_index = 0
     try:
@@ -542,7 +552,27 @@ def _replay_attempt(device, package, issue, number, evidence):
                 return dict(status="blocked", step=step_index, reason="重现步骤前页面已被遮挡或异常")
             if not isinstance(step, dict) or not any(e.step == step and not e.reason for e in screen.entries):
                 return dict(status="blocked", step=step_index, reason="当前页面缺少允许自动操作的对应入口")
-            screen, xml = _observe(device, package, lambda: _perform(device, step))
+            row = dict(attempt=number, position=step_index, action=step,
+                       source_page=screen.key, dispatch_state="not_sent", observed_page=None)
+            replay_steps.append(row)
+
+            def dispatch(send):
+                row["dispatch_state"] = "unknown"
+                reply = send()
+                row["dispatch_state"] = "acknowledged"
+                return reply
+
+            def act():
+                kind = "tap" if "tap" in step else "scroll"
+                guarded = getattr(device, kind + "_dispatched", None)
+                if guarded is not None:
+                    return guarded(step[kind], dispatch)
+                row["dispatch_state"] = "unknown"
+                _perform(device, step)
+                row["dispatch_state"] = "adapter_completed"
+
+            screen, xml = _observe(device, package, act)
+            row["observed_page"] = screen.key or None
     except Exception as exc:
         return dict(status="blocked", step=step_index, reason=f"重放操作未完成 ({type(exc).__name__})")
 
@@ -556,14 +586,15 @@ def _replay_attempt(device, package, issue, number, evidence):
         item = dict(status="reproduced", step=step_index, reason=screen.attribution,
                     signal=observed["signal"], actual=observed["actual"], dialog=screen.dialog,
                     exit_detail=screen.exit_detail, evidence=[])
-        _capture(item, f"{issue['id']}-run{number}", evidence, xml, package)
+        on_observed(item)
+        _capture(item, f"{issue['id']}-run{number}", evidence, xml, package, on_observed)
         return item
     if screen.barrier:
         return dict(status="blocked", step=step_index, reason=screen.barrier)
     return dict(status="not_observed", step=step_index, reason="走完原路径，本轮未观察到记录的系统异常")
 
 
-def replay_fault(device, package, issue, *, repeats=1, evidence=None, progress=None):
+def replay_fault(device, package, issue, *, repeats=1, evidence=None, progress=None, replay_steps=None):
     """Replay only actions still permitted on the live screen of the same app."""
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")
@@ -572,8 +603,15 @@ def replay_fault(device, package, issue, *, repeats=1, evidence=None, progress=N
             or issue.get("package") != package or not isinstance(issue.get("path"), list)):
         raise ValueError("Expected a recorded system fault for the selected package")
     attempts = []
+    if replay_steps is None:
+        replay_steps = []
     for n in range(1, repeats + 1):
-        attempts.append(dict(_replay_attempt(device, package, issue, n, evidence), attempt=n))
+        def on_observed(item):
+            # The fault is known before optional evidence I/O can be interrupted.
+            if progress is not None:
+                progress(_fault_result(issue, [*attempts, dict(item, attempt=n)], repeats))
+
+        attempts.append(dict(_replay_attempt(device, package, issue, n, evidence, on_observed, replay_steps), attempt=n))
         snapshot = _fault_result(issue, attempts, repeats)
         if progress is not None:
             progress(snapshot)

@@ -108,6 +108,39 @@ class HTMLReviewTests(unittest.TestCase):
             self.assertIn("尝试次数：4",md)
             self.assertIn("无可判定用例",(out/"report.html").read_text())
 
+    def test_same_identity_business_and_navigation_not_counted_in_either_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rulefile = root / "manual.json"
+            rulefile.write_text(json.dumps({"rules": [{"id": "manual.control", "name": "control",
+                "steps": [{"expect": {"text": "Home"}}]}]}))
+            _, _, original, _ = self.run_cli(root, "--rules", str(rulefile))
+            for modern in (True, False):
+                for reverse in (True, False):
+                    data = copy.deepcopy(original)
+                    rows = data["validation"]["coverage"]
+                    row, = rows
+                    if not modern:
+                        for k in ("rule_hashes", "rule_classifications"):
+                            data.pop(k)
+                        row.pop("rule_hash")
+                        data["validation"].pop("execution_started")
+                        data["exploration"].pop("suggested_rules", None)
+                    duplicate = copy.deepcopy(row)
+                    duplicate["assertion_kind"] = "navigation_reachability"
+                    for attempt in duplicate["attempts"]:
+                        attempt["assertion_kind"] = "navigation_reachability"
+                    rows.insert(0 if reverse else 1, duplicate)
+                    before = copy.deepcopy(data)
+                    out = root / f"{modern}-{reverse}"
+                    out.mkdir()
+                    write_report(out, data, html_report=True)
+                    md = (out / "coverage.md").read_text()
+                    self.assertIn("执行 0 条业务规则", md)
+                    self.assertIn("分类待定", md)
+                    self.assertIn("无可判定用例", (out / "report.html").read_text())
+                    self.assertEqual(data, before)
+
     def test_configured_difference_does_not_duplicate_coverage_or_change_input(self):
         data = {"rule_hashes": {"done": "a", "missing": "b"}, "validation": {"execution_started": False, "coverage": [
             {"rule_id": "done", "status": "passed", "attempts": [{"status": "passed"}]}]}}
