@@ -134,7 +134,7 @@ class ObservedHomeTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
                          os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
     def test_toggle_observation(self):
-        for mode in ('nav-toggle-true','nav-toggle-missing','nav-toggle-late','nav-discover'):
+        for mode in ('nav-toggle-true','nav-toggle-missing','nav-toggle-late','nav-ref-select','nav-ref-final','nav-discover','diagnostic-closed'):
             with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
 
     @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
@@ -145,6 +145,11 @@ class ObservedHomeTests(unittest.TestCase):
 
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
+        if mode=='diagnostic-closed':
+            import io
+            sink=io.StringIO();sink.close()
+            stack.enter_context(patch('sys.stderr',sink))
+            stack.enter_context(patch('workbench.observed_html.render',side_effect=OSError('private diagnostic')))
         if mode=='wrong-home':
             f.task['start']['anchor']['id']='absent'
             f.profile['home_anchor'][1]='absent'
@@ -259,6 +264,14 @@ class ObservedHomeTests(unittest.TestCase):
             self.assertEqual(2+len(guest.services)-len(guest.pair_checks),32)
         final=json.loads((private/'lifecycle-final.json').read_bytes())
         self.assertTrue(final['server_stopped'])
+        if mode=='diagnostic-closed':
+            self.assertEqual((code,data['exit_code'],guest.moves),(0,0,[]))
+            self.assertEqual(data['validation']['coverage'][0]['status'],'passed')
+            self.assertEqual(json.loads((folder/'report-errors.json').read_bytes()),
+                             [dict(phase='observed_html',type='OSError')])
+            self.assertFalse((folder/'observed-home.html').exists())
+            self.assertNotIn('](observed-home.html)',(folder/'coverage.md').read_text())
+            return
         if mode!='wrong-start':
             from workbench.observed_html import render
             html=(folder/'observed-home.html').read_text(encoding='utf-8')
@@ -312,10 +325,12 @@ class ObservedHomeTests(unittest.TestCase):
                 self.assertEqual(data['observed_trace']['accounting_errors'],data['cleanup_errors'])
                 self.assertNotIn('private-secondary',json.dumps(data))
             return
-        if mode.startswith('nav-toggle-'):
+        if mode.startswith(('nav-toggle-','nav-ref-')):
             self.assertEqual((code,guest.moves,actions,uncertain),(2,[],[],[]))
             self.assertTrue(data['exploration']['coverage'])
             self.assertEqual(data['exploration']['coverage'][0]['status'],'blocked')
+            if mode.startswith('nav-ref-'):
+                self.assertIn('driver_observed_element_changed',data['exploration']['coverage'][0]['reason'])
             return
         if mode in ('nav-no-tap-reply','nav-no-back-reply','nav-outer-interrupted'):
             expected=['tap'] if mode=='nav-no-tap-reply' else ['tap','back']

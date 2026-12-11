@@ -146,8 +146,9 @@ class Endpoint:
                             assert json.loads(body)==_SETTINGS
                             self.observed.append('settings')
                             value=None
-                        elif request==b'POST /session/uia2-7/element/link/click HTTP/1.1':
-                            assert not self.moves and json.loads(body)=={'element':'link'}
+                        elif request in (b'POST /session/uia2-7/element/link/click HTTP/1.1',
+                                         b'POST /session/uia2-7/element/replacement/click HTTP/1.1'):
+                            assert not self.moves and json.loads(body)=={'element':request.split(b'/')[4].decode()}
                             self.moves.append('tap')
                             if self.mode in ('nav-lost','nav-no-tap-reply'):return
                             value=None
@@ -194,6 +195,11 @@ class Endpoint:
                                         elif self.mode=='nav-toggle-late':
                                             value[-1]['attribute/checkable']=self.observed.count('inventory')>=3
                                         else:value[-1]['attribute/checkable']=True
+                                    if self.mode.startswith('nav-ref-'):
+                                        value[-1]['attribute/content-desc']='Help'
+                                        threshold={'nav-ref-select':2,'nav-ref-final':3}[self.mode]
+                                        if self.observed.count('inventory')>=threshold:
+                                            value[-1][ELEMENT]='replacement'
                         answer=json.dumps({'value':value},separators=(',',':')).encode()
                         length=len(answer)+int(self.mode=='short-row' and value is not None)
                         peer.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n'.encode()+answer)

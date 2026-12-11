@@ -188,6 +188,13 @@ class ScopedLegacyDevice:
         field,value=self.profile['home_anchor']
         require(sum(n[field]==value for _,n in self.observer.nodes)==1,'driver_home_mismatch')
         self._home=fingerprint([n for _,n in self.observer.nodes])
+        # A selector describes what was shown. Only the W3C reference on
+        # this observer's session identifies the object selected for a click.
+        self._home_targets={}
+        for field,value in self.observer.navigation:
+            refs=[ref for ref,node in self.observer.nodes if node[field]==value]
+            if len(refs)==1:
+                self._home_targets[field,value]=(self.observer.session,refs[0])
         self.observer.trace.last['home_verified']=True
         return xml
 
@@ -327,8 +334,14 @@ class ScopedLegacyDevice:
         matches = [d for (_,n),d in zip(self.observer.nodes,descriptors(self.observer.nodes)) if n[field]==value]
         require(len(matches)==1,'driver_selector_ambiguous')
         edge = matches[0]
+        selected=None
+        if self.observed_home:
+            selected=getattr(self,'_home_targets',{}).get((field,value))
+            require(selected is not None and selected[0]==self.observer.session
+                    and fingerprint(selected[1])==edge['element_hash'],'driver_observed_element_changed')
         self.adapter.request('tap',edge=edge['id'],item=edge['item'],category='user_action',
-                             semantic_context=[snapshot['page'],snapshot['viewport']])
+                             semantic_context=[snapshot['page'],snapshot['viewport']],
+                             **({'selected_target':selected} if selected is not None else {}))
         semantic=self.adapter.last_completed_dispatch
         physical=self.adapter.last_completed_command
         require(isinstance(semantic,str) and semantic and isinstance(physical,str) and physical,

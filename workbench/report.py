@@ -249,11 +249,20 @@ def write_report(folder, data):
             os.replace(md,folder/md.name)
     except (Exception,KeyboardInterrupt) as exc:
         error=dict(phase=phase,type=type(exc).__name__)
-        print('derived_report_error:',phase,error['type'],file=sys.stderr)
+        diagnostics=[(phase,error['type'])]
         try:
-            with (folder/'report-errors.json').open('x',encoding='utf-8') as stream:
-                json.dump([error],stream)
-        except OSError:
-            print('derived_report_error: diagnostic_write_failed',file=sys.stderr)
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                sidecar=Path(temp)/'report-errors.json'
+                sidecar.write_text(json.dumps([error]),encoding='utf-8')
+                os.link(sidecar,folder/sidecar.name)
+        except (Exception,KeyboardInterrupt) as secondary:
+            diagnostics.append(('diagnostic_write_failed',type(secondary).__name__))
+        # Optional diagnostics are independent. A closed output stream
+        # must not override the result already committed to report.json.
+        try:
+            for stage,kind in diagnostics:
+                print('derived_report_error:',stage,kind,file=sys.stderr,flush=True)
+        except (Exception,KeyboardInterrupt):
+            pass
         if isinstance(exc,KeyboardInterrupt):
             raise

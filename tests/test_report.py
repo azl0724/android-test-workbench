@@ -138,3 +138,33 @@ class ReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             write_report(self.root, report())
         self.assertEqual(private.read_text(encoding="utf-8"), "unchanged")
+
+    def test_derived_diagnostic_channels_fail_independently(self):
+        import contextlib, io
+        from unittest.mock import patch
+        from workbench.cli import main
+        from workbench import report as writer
+        # Exercise the CLI result boundary with real report files. Only the
+        # completed task result, failing output sinks and argv are fixtures.
+        data=report()|dict(exit_code=1, observed_trace=dict(events=[],session='a'*64))
+        for sidecar,stderr in ((True,False),(False,True),(False,False)):
+            folder=self.root/f'{sidecar}-{stderr}';folder.mkdir()
+            sink=io.StringIO()
+            if not stderr:sink.close()
+            real_link=writer.os.link
+            def link(src,dst):
+                if not sidecar and Path(dst).name=='report-errors.json':raise OSError('private path')
+                return real_link(src,dst)
+            def completed(args):
+                write_report(folder,data)
+                return data['exit_code'],folder
+            with patch('workbench.cli.execute',side_effect=completed),patch.object(writer.os,'link',link), \
+                 patch('workbench.observed_html.render',side_effect=ValueError('private message')), \
+                 contextlib.redirect_stderr(sink),contextlib.redirect_stdout(io.StringIO()):
+                code=main(['run','--package','dev.reader'])
+            self.assertEqual(code,json.loads((folder/'report.json').read_bytes())['exit_code'])
+            self.assertNotIn('](observed-home.html)',(folder/'coverage.md').read_text())
+            self.assertEqual((folder/'report-errors.json').exists(),sidecar)
+            if sidecar:self.assertEqual(json.loads((folder/'report-errors.json').read_bytes()),
+                                        [dict(phase='observed_html',type='ValueError')])
+            if stderr:self.assertIn('diagnostic_write_failed OSError',sink.getvalue())

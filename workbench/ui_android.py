@@ -21,7 +21,7 @@ class AndroidExplorerTransport:
     def check_business(self):
         self.http.check_business()
 
-    def request(self, op, category="observation", semantic_context=None, **action):
+    def request(self, op, category="observation", semantic_context=None, *, selected_target=None, **action):
         self.last_completed_dispatch = None
         self.last_completed_command = None
         if op not in {"observe", "restart", "tap", "back"}:
@@ -44,6 +44,8 @@ class AndroidExplorerTransport:
                 if (not element or element["item"] != action.get("item") or
                         element["kind"] != "navigation" or element["selector"] is None):
                     raise Halt("action_not_admitted")
+                if selected_target is not None and selected_target!=(self.observer.session,element["element"]):
+                    raise Halt("driver_observed_element_changed")
         elif action or semantic_context is not None:
             raise Halt("unexpected_action_context")
         self.sequence += 1
