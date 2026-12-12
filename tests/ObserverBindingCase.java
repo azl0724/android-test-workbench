@@ -229,6 +229,8 @@ public final class ObserverBindingCase extends Context {
         }
         case "recipient-missing": case "recipient-target": case "recipient-class":
         case "recipient-uid": case "recipient-signer": case "recipient-mismatch":
+        case "recipient-collision-server-test": case "recipient-collision-observer-server":
+        case "recipient-collision-observer-test":
         case "recipient-drift": case "recipient-expired": case "recipient-retired":
         case "bootstrap": case "bootstrap-copy": case "bootstrap-stale":
         case "bootstrap-revoke": case "bootstrap-repeat": {
@@ -242,6 +244,10 @@ public final class ObserverBindingCase extends Context {
                     if (mode.equals("recipient-expired")) PackageManager.finalRead=() -> SystemClock.now=end;
                     denied(() -> owner.takeRunnerArguments(one,two));
                     int queries=PackageManager.queries;
+                    if (mode.startsWith("recipient-collision-")) {
+                        if (PackageManager.registrations!=0) throw new AssertionError("continued after collision");
+                        PackageManager.mode=""; // Healthy identities must not revive a spent reservation.
+                    }
                     denied(() -> owner.takeRunnerArguments(one,two));
                     if (queries!=PackageManager.queries || Binder.frames!=0 || app.releases!=1
                             || (mode.equals("recipient-retired") && queries!=13)

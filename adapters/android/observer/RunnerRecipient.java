@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Process;
 import android.os.SystemClock;
 import android.os.UserHandle;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import static workbench.diagnostics.HelperSample.require;
@@ -31,17 +32,21 @@ public final class RunnerRecipient {
             PackageManager pm = app.getPackageManager();
             Map<?,?> components = (Map<?,?>) batch.get("components");
             String signer = null;
+            HashSet<Integer> seenUids = new HashSet<>();
             for (String name : new String[]{OBSERVER, SERVER, TEST}) {
                 current(end, live);
                 PackageInfo pkg = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES);
                 ApplicationInfo info = pkg.applicationInfo;
+                int uid = info.uid;
                 require(name.equals(pkg.packageName) && name.equals(info.packageName)
                         && info.enabled && (info.flags & ApplicationInfo.FLAG_INSTALLED) != 0
-                        && info.uid >= 0 && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(info.uid))
-                        && (OBSERVER.equals(name) == (info.uid == Process.myUid()))
+                        && uid >= 0 && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(uid))
+                        && (OBSERVER.equals(name) == (uid == Process.myUid()))
                         && pkg.sharedUserId == null && pkg.signingInfo != null);
+                // Separate PM replies can each look exclusive yet reuse a UID.
+                require(seenUids.add(uid));
                 current(end, live);
-                String[] names = pm.getPackagesForUid(info.uid);
+                String[] names = pm.getPackagesForUid(uid);
                 require(names != null && names.length == 1 && name.equals(names[0]));
                 HelperSample.monolithic(pkg.signingInfo.hasMultipleSigners(),
                         pkg.signingInfo.hasPastSigningCertificates(), pkg.splitNames,

@@ -54,7 +54,10 @@ SERVICE_API = {
             if (!name.equals("io.appium.uiautomator2.server")) throw new AssertionError();
             return 42;
         }
+        private String currentPackage;
         public String[] getPackagesForUid(int uid){
+            // Each reverse lookup agrees locally, but the combined identities conflict.
+            if (mode.startsWith("recipient-collision-")) return new String[]{currentPackage};
             return new String[]{uid==42?"io.appium.uiautomator2.server":
                     uid==43?"workbench.diagnostics.observer":uid==44?"io.appium.uiautomator2.server.test":"other"};
         }
@@ -73,6 +76,12 @@ SERVICE_API = {
                 };
             }
             if (name.equals("workbench.diagnostics.observer")) p.applicationInfo.uid=43;
+            currentPackage=name;
+            if (mode.equals("recipient-collision-server-test") && name.endsWith(".test"))
+                p.applicationInfo.uid=42;
+            if ((mode.equals("recipient-collision-observer-server") && name.endsWith(".server"))
+                    || (mode.equals("recipient-collision-observer-test") && name.endsWith(".test")))
+                p.applicationInfo.uid=43;
             p.packageName=p.applicationInfo.packageName=name;
             p.applicationInfo.sourceDir="/data/app/~~fixture/"+name+"-fixture/base.apk";
             return p;

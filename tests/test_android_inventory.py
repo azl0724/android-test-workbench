@@ -129,6 +129,8 @@ class InventoryTests(unittest.TestCase):
                      'intent-expiry','intent-late','fail-bound-expiry',
                      'bootstrap','bootstrap-copy','bootstrap-stale','bootstrap-revoke','bootstrap-repeat',
                      'recipient-missing','recipient-target','recipient-class','recipient-uid',
+                     'recipient-collision-server-test','recipient-collision-observer-server',
+                     'recipient-collision-observer-test',
                      'recipient-signer','recipient-mismatch','recipient-drift','recipient-expired','recipient-retired',
                      'owned-cycle','owned-other','owned-session','owned-revoke','owned-no-death','owned-no-reply',
                      'finish-before','finish-at','finish-after','finish-slow','finish-error',
