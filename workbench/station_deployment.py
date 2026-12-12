@@ -110,7 +110,7 @@ def _enrollment():
     image,approved,policy,release_key,host=_launcher()
     resource,grant,public=host.enrollment()
     _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
-             and type(grant) is str and 0<len(grant)<=160
+             and type(grant) is str and grant.strip() and len(grant)<=160
              and type(public) is bytes and len(public)<=8192
              and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
     pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))

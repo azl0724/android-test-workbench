@@ -159,6 +159,23 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(deploy.deployment_preflight()['status'],'blocked')
         self.assertFalse(host.messages or host.activated)
 
+    def test_grant_preflight_matches_run_without_normalizing_signed_bytes(self):
+        for grant in (' \t ', ' scoped grant '):
+            with self.subTest(grant=grant),ExitStack() as stack:
+                self.station.grant=grant
+                host=enroll(stack,self.home,self.station)
+                host.custodian_linked=lambda:True
+                stack.enter_context(patch.object(sys,'builtin_module_names',sys.builtin_module_names+(deploy._NAME,)))
+                profile=dict(self.profile,authorization_ref=grant)
+                if grant.strip():
+                    self.assertEqual(deploy.deployment_preflight()['status'],'enrollment_verified')
+                    self.assertEqual(prepare(profile).grant,grant)
+                    with self.assertRaises(ValueError):prepare(dict(profile,authorization_ref=grant.strip()))
+                else:
+                    self.assertEqual(deploy.deployment_preflight()['status'],'blocked')
+                    with self.assertRaises(ValueError):prepare(profile)
+                self.assertFalse(host.messages or host.activated)
+
     def test_one_live_lease_and_no_transfer(self):
         host=enroll(self.enterContext(ExitStack()),self.home,self.station)
         plan=prepare(self.profile)

@@ -13,6 +13,48 @@ from workbench.station_runtime import ManagedStation, OwnedTicket
 
 
 class ManagedTests(unittest.TestCase):
+    def test_observers_required_at_ready_and_dispatch(self):
+        for missing in ('observe_android','observe_peer_exit',None):
+            with self.subTest(missing=missing):
+                raw=Mock(generation=ServiceGeneration())
+                raw.ready.return_value=raw.bind.return_value=raw.current.return_value=True
+                ticket=OwnedTicket(raw,'key')
+                end=time.monotonic()+3
+                if missing:
+                    method=getattr(raw,missing)
+                    setattr(raw,missing,None)
+                    with self.assertRaises(ValueError):ticket.ready(end)
+                    raw.ready.assert_not_called()
+                    setattr(raw,missing,method)
+                self.assertTrue(ticket.ready(end))
+                ep=_Endpoint(None,None,None,ServiceGeneration(),('sealed-unix',1),True)
+                a,b=socket.socketpair()
+                with a,b:
+                    self.assertTrue(ticket.bind(ep,a,7,end))
+                    if missing:
+                        setattr(raw,missing,None)
+                        with self.assertRaises(ValueError):ticket.launch_peer(ep,7,'key',end)
+                        raw.launch_peer.assert_not_called()
+                    else:
+                        self.assertIs(ticket.launch_peer(ep,7,'key',end),raw.launch_peer.return_value)
+                        raw.launch_peer.assert_called_once()
+
+    def test_late_current_never_starts(self):
+        raw=Mock(generation=ServiceGeneration())
+        raw.ready.return_value=raw.bind.return_value=raw.current.return_value=True
+        ticket=OwnedTicket(raw,'key')
+        ep=_Endpoint(None,None,None,ServiceGeneration(),('sealed-unix',1),True)
+        a,b=socket.socketpair()
+        with a,b,patch('workbench.station_runtime.time.monotonic',return_value=100) as clock:
+            def slow(*args):
+                clock.return_value=101
+                return True
+            self.assertTrue(ticket.ready(101))
+            self.assertTrue(ticket.bind(ep,a,7,101))
+            raw.current.side_effect=slow
+            with self.assertRaises(ValueError):ticket.launch_peer(ep,7,'key',101)
+            raw.launch_peer.assert_not_called()
+
     def test_one_challenge_no_other_reservation_or_replay(self):
         p=Mock()
         p.authorize.return_value=b'fixture'

@@ -91,9 +91,19 @@ class OwnedTicket:
         require(self.pid==os.getpid() and self.raw.generation is self.generation
                 and time.monotonic()<end)
 
+    def require_observers(self):
+        # Wrapper methods exist even when the independent ticket lacks
+        # either source. Check the actual ticket, not this adapter.
+        require(callable(getattr(self.raw,'observe_android',None)) and
+                callable(getattr(self.raw,'observe_peer_exit',None)))
+
     def ready(self,end):
         self.check(end)
-        return self.phase=='new' and self.raw.ready(end) is True
+        self.require_observers()
+        result=self.phase=='new' and self.raw.ready(end) is True
+        self.require_observers()
+        self.check(end)
+        return result
 
     def bind(self,endpoint,sock,tid,end):
         self.check(end)
@@ -126,9 +136,14 @@ class OwnedTicket:
         return rows
 
     def launch_peer(self,endpoint,tid,key,end):
+        self.require_observers()
         require(not self.launched and key==self.key and self.current(endpoint,tid,end))
+        # Both current() and provider attribute lookup can consume budget.
+        launch=self.raw.launch_peer
+        self.require_observers()
+        self.check(end)
         self.launched=True
-        self.handle=self.raw.launch_peer(endpoint,tid,key,end)
+        self.handle=launch(endpoint,tid,key,end)
         require(self.handle is not None and type(self.handle) not in (bool,int,str,bytes))
         return self.handle
 
@@ -165,9 +180,10 @@ class OwnedTicket:
         self.check(end)
         require(self.phase in ('new','unbound'))
         self.phase='releasing'
-        require(self.raw.release(end) is True)
-        self.phase='closed'
-        return True
+        result=self.raw.release(end)
+        require(type(result) is bool)
+        self.phase='closed' if result else 'denied'
+        return result
 
     def revoke(self):
         require(self.pid==os.getpid() and self.phase not in ('closed','revoking'))

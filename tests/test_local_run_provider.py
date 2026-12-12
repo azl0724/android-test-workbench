@@ -132,6 +132,26 @@ class LocalProviderTests(unittest.TestCase):
                     client.exchange('release',{},end)
         self.assertEqual(station.events,['reserve','release','revoked'])
 
+    def test_wrapped_ticket_release_preserves_denial_and_unknown(self):
+        from workbench.station_runtime import OwnedTicket
+        for reply,status in ((True,'confirmed'),(False,'denied'),(None,'unconfirmed'),
+                             (TimeoutError(),'unconfirmed')):
+            with self.subTest(status=status,reply=reply),tempfile.TemporaryDirectory() as tmp, \
+                    DeviceLease('synthetic',tmp) as lease:
+                station=Station('healthy')
+                station.release=Mock(side_effect=[reply])
+                station.reserve=Mock(return_value=OwnedTicket(station,lease.verification_key))
+                with patch('workbench.local_run_provider._installed_station',return_value=station):
+                    plan=prepare_run_channel(self.profile)
+                end=time.monotonic()+3
+                with self.assertRaisesRegex(ValueError,'work_first') as caught:
+                    with serve_run(plan,lease,end) as client:
+                        with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),
+                                          'release',end):
+                            raise ValueError('work_first')
+                self.assertEqual(caught.exception.driver_provider_release['status'],status)
+                station.release.assert_called_once()
+
     def test_lease_and_order_errors_close_the_private_peer(self):
         for case in ('eof','other_lease','early_terminal','lost_grant','wrong_order'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
