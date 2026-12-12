@@ -6,11 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.security.GeneralSecurityException;
-import java.security.KeyFactory;
 import java.security.MessageDigest;
 import java.security.PublicKey;
-import java.security.spec.InvalidKeySpecException;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.concurrent.TimeUnit;
 import static workbench.runner.PeerWire.*;
 
@@ -51,14 +48,7 @@ final class ObserverActivation implements AutoCloseable {
             }
         }
         require(used > 0 && used < der.length);
-        X509EncodedKeySpec spec = new X509EncodedKeySpec(java.util.Arrays.copyOf(der, used));
-        PublicKey key;
-        try { key = KeyFactory.getInstance("EC").generatePublic(spec); }
-        catch (InvalidKeySpecException other) {
-            key = KeyFactory.getInstance("RSA").generatePublic(spec);
-        }
-        require(MessageDigest.isEqual(key.getEncoded(), spec.getEncoded()));
-        return key;
+        return RedemptionProof.decode(java.util.Arrays.copyOf(der, used));
     }
 
     private static String hex(byte[] bytes, int offset) {

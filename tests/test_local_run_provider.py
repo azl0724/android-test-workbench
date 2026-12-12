@@ -152,6 +152,78 @@ class LocalProviderTests(unittest.TestCase):
                 self.assertEqual(caught.exception.driver_provider_release['status'],status)
                 station.release.assert_called_once()
 
+    def test_settlement_checks_generation_without_holding_it_across_io(self):
+        from workbench.station_runtime import OwnedTicket
+        from concurrent.futures import ThreadPoolExecutor
+        for op in ('unbind','release'):
+            for case in ('healthy','changed','revoked','lost','late'):
+                with self.subTest(op=op,case=case),ThreadPoolExecutor(1) as pool:
+                    original=ServiceGeneration()
+                    raw=Mock(generation=original)
+                    ticket=OwnedTicket(raw,'key')
+                    if op=='unbind':ticket.phase='bound'
+                    def complete(end):
+                        if case=='changed':raw.generation=ServiceGeneration()
+                        if case=='revoked':pool.submit(original.revoke).result(timeout=1)
+                        if case=='lost':raise TimeoutError()
+                        if case=='late':clock.return_value=end
+                        return True
+                    getattr(raw,op).side_effect=complete
+                    with patch('time.monotonic',return_value=100) as clock:
+                        if case=='healthy':
+                            self.assertTrue(getattr(ticket,op)(102))
+                            self.assertEqual(ticket.phase,'closed' if op=='release' else 'unbound')
+                        else:
+                            with self.assertRaises((ValueError,TimeoutError)):
+                                getattr(ticket,op)(102)
+                            self.assertEqual(ticket.phase,'unconfirmed')
+                            self.assertEqual(ticket.cleanup_failure['phase'],'provider_'+op)
+                        with self.assertRaises(ValueError):
+                            getattr(ticket,op)(103)
+                    getattr(raw,op).assert_called_once()
+
+    def test_cleanup_stale_before_dispatch(self):
+        from workbench.station_runtime import OwnedTicket
+        for op in ('unbind','release'):
+            for case in ('changed','revoked'):
+                with self.subTest(op=op,case=case):
+                    original=ServiceGeneration()
+                    raw=Mock(generation=original)
+                    ticket=OwnedTicket(raw,'key')
+                    if op=='unbind':ticket.phase='bound'
+                    if case=='changed':raw.generation=ServiceGeneration()
+                    else:original.revoke()
+                    with self.assertRaises(ValueError):
+                        getattr(ticket,op)(time.monotonic()+1)
+                    self.assertEqual(ticket.phase,'unconfirmed')
+                    self.assertEqual(ticket.cleanup_failure['phase'],'provider_'+op)
+                    getattr(raw,op).assert_not_called()
+
+    def test_release_change_preserves_primary_and_cleanup(self):
+        from workbench.station_runtime import OwnedTicket
+        with tempfile.TemporaryDirectory() as tmp,DeviceLease('synthetic',tmp) as lease:
+            station=Station('healthy')
+            owner=OwnedTicket(station,lease.verification_key)
+            station.reserve=Mock(return_value=owner)
+            def changed(end):
+                station.generation=ServiceGeneration()
+                return True
+            station.release=Mock(side_effect=changed)
+            with patch('workbench.local_run_provider._installed_station',return_value=station):
+                plan=prepare_run_channel(self.profile)
+            end=time.monotonic()+3
+            with self.assertRaisesRegex(ValueError,'work_first') as caught:
+                with serve_run(plan,lease,end) as client:
+                    with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),
+                                      'release',end):
+                        raise ValueError('work_first')
+            self.assertEqual(caught.exception.driver_provider_release['status'],'unconfirmed')
+            self.assertEqual([e['phase'] for e in caught.exception.driver_cleanup_errors],
+                             ['provider_release','provider_revoke'])
+            station.release.assert_called_once()
+            self.assertEqual(station.events,[])
+            station.generation.check_live()
+
     def test_lease_and_order_errors_close_the_private_peer(self):
         for case in ('eof','other_lease','early_terminal','lost_grant','wrong_order'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \

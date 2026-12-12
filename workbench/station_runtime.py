@@ -209,6 +209,8 @@ class OwnedTicket:
             original.check_live()
         self.phase='new'
         self.selected=None
+        self.cleanup_failure=None
+        self._cleanup_once={'unbind':threading.Lock(),'release':threading.Lock()}
         self.launched=False
         self.handle=None
 
@@ -297,26 +299,45 @@ class OwnedTicket:
         require(self.handle is not None and result[0] is self.handle)
         return result
 
+    def _settle(self,op,end):
+        release=op=='release'
+        pending='releasing' if release else 'unbinding'
+        allowed=('new','unbound') if release else ('bound',)
+        generation=self.generation
+        # Even a missing hook or stale generation leaves a reportable,
+        # single-use cleanup attempt. Never wait on provider I/O under lock.
+        require(self.phase in allowed and self._cleanup_once[op].acquire(blocking=False))
+        try:
+            call=getattr(self.raw,op)
+            with generation.sending(end):
+                self.check(end)
+                require(self.phase in allowed)
+                generation.check_live()
+                self.phase=pending
+            result=call(end)
+            with generation.sending(end):
+                self.check(end)
+                require(self.phase==pending and type(result) is bool and (release or result))
+                generation.check_live()
+                self.phase=('closed' if result else 'denied') if release else 'unbound'
+                return result
+        except BaseException as exc:
+            self.cleanup_failure=dict(phase='provider_'+op,type=type(exc).__name__,
+                                      reason='driver_provider_'+op+'_unconfirmed')
+            if self.phase==pending or self.phase in allowed:
+                self.phase='unconfirmed'
+            raise
+
     def unbind(self,end):
-        self.check(end)
-        require(self.phase=='bound')
-        self.phase='unbinding'
-        require(self.raw.unbind(end) is True)
-        self.phase='unbound'
-        return True
+        return self._settle('unbind',end)
 
     def release(self,end):
-        self.check(end)
-        require(self.phase in ('new','unbound'))
-        self.phase='releasing'
-        result=self.raw.release(end)
-        require(type(result) is bool)
-        self.phase='closed' if result else 'denied'
-        return result
+        return self._settle('release',end)
 
     def revoke(self):
         require(self.pid==os.getpid() and self.phase not in ('closed','revoking'))
         self.phase='revoking'
+        require(self.raw.generation is self.generation)
         return self.raw.revoke() is True
 
 

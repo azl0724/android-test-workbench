@@ -1,5 +1,8 @@
 """Private offline observer input. Never execute the supplied launcher."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
+import shutil
 import stat
 import subprocess
 import time
@@ -20,6 +23,24 @@ def _envelope(data):
              and re.fullmatch(b'[0-9a-f]{128}', data[12:140]))
     return (data[140:140+k], data[12:76].decode('ascii'),
             data[76:140].decode('ascii'), data[140+k:])
+
+
+def _compatible(der, deadline):
+    _require(0 < len(der) <= 8192)
+    root = Path(__file__).resolve().parents[1]
+    with TemporaryDirectory() as classes:
+        def run(tool, *args, data=b''):
+            binary = shutil.which(tool)
+            _require(binary)
+            result = subprocess.run([binary, *args], cwd=classes, input=data,
+                                    env={'LC_ALL': 'C'}, capture_output=True,
+                                    timeout=dep._budget(deadline, cap=6))
+            _require(result.returncode == 0)
+        run('javac', '--release', '11', '-proc:none', '-d', classes,
+            root/'adapters/android/observer/RedemptionProof.java',
+            root/'scripts/CheckObserverIssuer.java')
+        run('java', '-cp', classes, 'workbench.runner.CheckObserverIssuer', data=der)
+    dep._budget(deadline)
 
 
 def approved_spki(root):
@@ -58,6 +79,7 @@ def approved_spki(root):
                          input=public,env={'LC_ALL':'C'},capture_output=True,check=True,
                          timeout=dep._budget(deadline)).stdout
     _require(0 < len(der) <= 8192 and dep._sha(der) != dep._key_identity(release, deadline))
+    _compatible(der, deadline)
     _require(all(_file(path) == stamp for path, stamp in inputs.items())
              and policy in dep._RELEASE_POLICY)
     dep._budget(deadline)

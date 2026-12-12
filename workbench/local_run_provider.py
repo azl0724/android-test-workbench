@@ -260,10 +260,16 @@ def serve_run(plan, lease, end):
             local.close()
             worker.join(max(0,min(1,end-time.monotonic())))
             pending=worker.is_alive()
+            from .station_runtime import OwnedTicket
+            error=primary
+            if isinstance(coordinator.ticket,OwnedTicket) and coordinator.ticket.cleanup_failure:
+                detail=coordinator.ticket.cleanup_failure
+                if error is None:error=ValueError(detail['reason'])
+                error.driver_cleanup_errors=getattr(error,'driver_cleanup_errors',[])+[detail]
             if pending or coordinator.cleanup_error:
                 reason='driver_local_coordinator_pending' if pending else 'driver_provider_revoke_unconfirmed'
-                error=primary if primary is not None else ValueError(reason)
+                if error is None:error=ValueError(reason)
                 error.driver_cleanup_errors=getattr(error,'driver_cleanup_errors',[])+[
                     dict(phase='provider_revoke',type='TimeoutError' if pending else coordinator.cleanup_error,
                          reason=reason)]
-                if primary is None:raise error
+            if primary is None and error is not None:raise error
