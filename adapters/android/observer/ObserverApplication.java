@@ -130,11 +130,17 @@ public final class ObserverApplication extends Application {
 
         Map<String,Object> secondInventory(String challenge, long budget)
                 throws IOException, GeneralSecurityException {
-            final long cutoff;
+            long cutoff;
+            synchronized (this) { cutoff = deadline(challenge, budget); }
+            return secondUntil(challenge, cutoff);
+        }
+
+        Map<String,Object> secondUntil(String challenge, long cutoff)
+                throws IOException, GeneralSecurityException {
             final ObserverService.Binding prior;
             synchronized (this) {
                 require(reads == 1 && binding != null);
-                cutoff = deadline(challenge, budget);
+                require(cutoff <= deadline(challenge, 15000000000L) && now() < cutoff);
                 prior = binding;
                 reading = true;
             }

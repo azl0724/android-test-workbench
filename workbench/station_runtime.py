@@ -35,6 +35,23 @@ def _activation_frame(body, signature, ack):
             +len(ack).to_bytes(2,'big')+ack)
 
 
+def _inventory_batch(record,phase,previous,challenge):
+    """WBO1 only on the authenticated record path. No grants on this wire."""
+    from .helper_admission import PACKAGES
+    require(type(record) is bytes and len(record)==69+72*len(PACKAGES)
+            and record[:5]==b'WBO1'+bytes([phase+1])
+            and record[5:37]==previous and record[37:69].hex()==challenge)
+    samples={}
+    for n,name in enumerate(PACKAGES):
+        offset=69+72*n
+        version=int.from_bytes(record[offset:offset+8],'big')
+        require(version<2**63)
+        samples[name]=dict(version_code=version,
+                           signer_sha256=record[offset+8:offset+40].hex(),
+                           installed_apk_sha256s=[record[offset+40:offset+72].hex()])
+    return dict(challenge=challenge,components=samples)
+
+
 class ManagedStation:
     def __init__(self, provider, sealed=False):
         self.sealed=sealed
@@ -358,6 +375,7 @@ class IssuedTicket(OwnedTicket):
         self._reading=False
         self._activation=activation
         self._needs_activation=activation is not None
+        self._inventory_link=None
         self.inventory=None
         self.watch=None
         self.started=None
@@ -476,9 +494,10 @@ class IssuedTicket(OwnedTicket):
         first=self.first
         active=True
         delivered=False
+        link=None
 
         def take(*, inventory_record=False):
-            nonlocal delivered
+            nonlocal delivered,link
             require(active and not delivered and threading.current_thread() is owner
                     and type(inventory_record) is bool)
             with self._evidence(end):
@@ -493,6 +512,7 @@ class IssuedTicket(OwnedTicket):
                     # The challenge is the one chosen by installed(), never
                     # a value supplied by the receiver. WBR1 stays unchanged.
                     frame=b'WBI1'+bytes.fromhex(challenge)+len(frame).to_bytes(2,'big')+frame
+                    link=hashlib.sha256(frame).digest()
                 require(time.monotonic()<end)
                 self._activation=None
                 delivered=True
@@ -501,7 +521,7 @@ class IssuedTicket(OwnedTicket):
         try:
             reply=read(*context,self.key,take,challenge,end)
             require(delivered)
-            return reply
+            return reply,link
         finally:
             active=False
             self._activation=None
@@ -522,12 +542,20 @@ class IssuedTicket(OwnedTicket):
             activate=phase==0 and self._needs_activation
             require((self._activation is not None)==activate)
         if activate:
-            reply=self._first_read(read,context,challenge,end)
+            reply,link=self._first_read(read,context,challenge,end)
         else:
+            link=self._inventory_link
             reply=read(*context,self.key,challenge,end)
         self.context(end)
         require(type(reply) is tuple and len(reply)==2)
         batch,grants=reply
+        next_link=None
+        if link is not None:
+            # A WBI1 pull commits both reads to record mode. No fallback to
+            # a Python mapping, no reuse of a reply from another activation.
+            wire=batch
+            batch=_inventory_batch(wire,phase,link,challenge)
+            next_link=hashlib.sha256(wire).digest()
         require(type(batch) is dict and set(batch)=={'components','challenge'}
                 and batch['challenge']==challenge and type(grants) is dict
                 and set(grants)==set(PACKAGES))
@@ -557,8 +585,10 @@ class IssuedTicket(OwnedTicket):
             self.generation.check_live()
             if phase==0:
                 self.inventory=frozen
+                self._inventory_link=next_link
             else:
                 self.watch=challenge
+                self._inventory_link=None
             self.reads=phase+1
             self._reading=False
         return rows

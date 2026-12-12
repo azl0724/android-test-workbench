@@ -218,7 +218,21 @@ with its independently reserved Attempt, original challenge and the earlier
 Android batch/lease cutoff. Use a dedicated CancellationSignal, never
 replace its listener, cancel on loss or revocation, and close the delivery
 at teardown. Call deliver on the worker only for a complete authenticated
-message. Keep the original Attempt for secondInventory and observed().
+message. Use the same delivery's second(challenge, localCutoff) for the
+next read and original Attempt for observed(). Keep both Observation.batch
+references local, never rebuild them from the wire.
+
+For WBI1 both installed_on replies are (bytes, independent grants), not
+(mapping, grants). Send Observation.record() over the same authenticated
+lease channel only. WBO1 is 285 bytes: ASCII magic, one byte ordinal (1/2),
+32 bytes SHA-256 of the exact WBI1 or preceding WBO1 respectively, 32 raw
+challenge bytes, then server, server.test, settings in that order. Each
+row is an unsigned big-endian 8-byte version below 2^63, 32 raw signer
+digest bytes and 32 raw base APK digest bytes. No paths or grant strings.
+The chain correlates replies, not identities. The transport must independently
+authenticate the enrolled instance, bind it to the actual selected endpoint,
+lease and generation, fence sends on cancellation and report channel loss.
+An Android record alone never establishes a grant, a terminal or a live peer.
 WBC1 supports only local custody operations; _Dormant has no installed_on.
 This changes the application record contract, not the set of enrolled
 transports. No public build opens a connection or receives external messages.

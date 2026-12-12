@@ -58,6 +58,7 @@ class ObserverApkTests(unittest.TestCase):
         self.assertTrue({'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
                          'workbench.runner.ObserverApplication$Attempt$Ingress',
                          'workbench.runner.ActivationDelivery',
+                         'workbench.runner.ActivationDelivery$Observation',
                          'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
                          'workbench.runner.ObserverInbox','workbench.runner.ObserverCorrelation',
                          'workbench.diagnostics.RunnerRecipient',

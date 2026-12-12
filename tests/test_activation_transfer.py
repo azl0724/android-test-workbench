@@ -7,6 +7,7 @@ import time
 import unittest
 
 from workbench.station_runtime import _activation_frame
+from workbench.helper_admission import PACKAGES
 import test_station_selection as selection
 import test_android_inventory as android
 from local_station_fixture import Station
@@ -29,28 +30,73 @@ class TransferTests(unittest.TestCase):
     def test_withdraw_while_waiting_to_accept(self):
         self.race(False)
 
-    def record(self):
+    def record(self, classes=None, fault=None):
         f, frame = self.bound()
         out = []
+        replies = []
         def receive(*args):
-            take, challenge, end = args[-3:]
-            record = take(inventory_record=True)
-            self.assertEqual(record, b'WBI1'+bytes.fromhex(challenge)
-                             +len(frame).to_bytes(2,'big')+frame)
-            out.append((record.hex(),challenge))
-            with self.assertRaises(ValueError):
-                take()
-            with self.assertRaises(ValueError):
-                take(inventory_record=True)
-            return Station('healthy').measured_batch(challenge,end)
+            challenge, end = args[-2:]
+            if not replies:
+                take = args[-3]
+                record = take(inventory_record=True)
+                self.assertEqual(record, b'WBI1'+bytes.fromhex(challenge)
+                                 +len(frame).to_bytes(2,'big')+frame)
+                out.append((record.hex(),challenge))
+                with self.assertRaises(ValueError):
+                    take()
+                with self.assertRaises(ValueError):
+                    take(inventory_record=True)
+            else:
+                self.assertEqual(len(args),6)
+                record = replies[0]
+            batch, grants = Station('healthy').measured_batch(challenge,end)
+            previous = hashlib.sha256(record).digest()
+            ordinal = len(replies)+1
+            wire = b'WBO1'+bytes([ordinal])+previous+bytes.fromhex(challenge)
+            values = []
+            for name in PACKAGES:
+                row = batch['components'][name]
+                values.extend([str(row['version_code']),row['signer_sha256'],row['installed_apk_sha256s'][0]])
+                wire += row['version_code'].to_bytes(8,'big') + bytes.fromhex(''.join(values[-2:]))
+            if classes:
+                actual = subprocess.check_output(['java','-cp',classes,'workbench.runner.Ingress',
+                    'project',str(ordinal),previous.hex(),challenge,*values],timeout=3)
+                self.assertEqual(actual,wire)
+                wire = actual
+            replies.append(wire)
+            if ordinal==2:
+                if fault=='mapping': return batch,grants
+                if fault=='short': return wire[:-1],grants
+                if fault=='extra': return wire+b'x',grants
+                if fault=='grant': return wire,{}
+                if fault=='stop': f.raw.generation.revoke()
+                if type(fault) is int:
+                    wire = wire[:fault]+bytes([wire[fault]^1])+wire[fault+1:]
+            return wire,grants
         f.raw.installed_on.side_effect = receive
         f.ticket.installed(f.end)
         self.assertEqual(f.ticket.reads,1)
+        if fault is None:
+            f.ticket.installed(f.end)
+            self.assertEqual(f.ticket.reads,2)
+            self.assertIsNone(f.ticket._inventory_link)
+        else:
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    f.ticket.installed(f.end)
+            self.assertEqual(f.ticket.reads,1)
+            self.assertIsNone(f.ticket.watch)
+        self.assertEqual(len(replies),2)
         self.assertEqual(len(out),1)
         return out[0]
 
     def test_inventory_record(self):
         self.record()
+
+    def test_record_chain_and_no_downgrade(self):
+        for bad in ('mapping','short','extra','grant','stop',0,4,5,37,69,77,109):
+            with self.subTest(bad=bad):
+                self.record(fault=bad)
 
     def test_inventory_record_after_stop(self):
         f, _ = self.bound()
@@ -246,6 +292,31 @@ public class Ingress {
         return out;
     }
     public static void main(String[] a) throws Exception {
+        if (a[0].equals("project")) {
+            java.util.Map<String,Object> batch = new java.util.HashMap<>();
+            java.util.Map<String,Object> rows = new java.util.HashMap<>();
+            int index = 4;
+            for (String name : new String[]{"io.appium.uiautomator2.server",
+                    "io.appium.uiautomator2.server.test","io.appium.settings"}) {
+                java.util.Map<String,Object> row = new java.util.HashMap<>();
+                row.put("version_code", Long.valueOf(a[index++]));
+                row.put("signer_sha256", a[index++]);
+                row.put("installed_apk_sha256s",java.util.Collections.singletonList(a[index++]));
+                rows.put(name,row);
+            }
+            batch.put("challenge",a[3]);
+            batch.put("components",rows);
+            ActivationDelivery.Observation obs =
+                new ActivationDelivery.Observation(batch,a[1].equals("2"),decode(a[2]));
+            ByteBuffer bytes = obs.record();
+            if (obs.batch!=batch || !bytes.isReadOnly() || bytes.remaining()!=285)
+                throw new AssertionError();
+            byte[] wire = new byte[285];
+            bytes.get(wire);
+            System.out.write(wire);
+            System.out.flush();
+            return;
+        }
         byte[] frame = decode(a[0]), expected = decode(a[1]);
         if (!java.util.Arrays.equals(ObserverActivation.extract(frame,expected),decode(a[2])))
             throw new AssertionError();
@@ -370,7 +441,7 @@ public class Ingress {
                     src/'OwnedPeerWatch.java', *sorted(src.glob('*/*.java')), case)
         data = b'body', b'proof', b'opaque'
         hashes = ''.join(hashlib.sha256(x).hexdigest() for x in data[:2])
-        record, challenge = self.record()
+        record, challenge = self.record(f.out)
         commitments = ''.join(hashlib.sha256(x).hexdigest() for x in (b'intent', b'reservation'))
         subprocess.run(['java','-cp',f.out,'workbench.runner.Ingress',
                         _activation_frame(*data).hex(), hashes, data[2].hex(),
