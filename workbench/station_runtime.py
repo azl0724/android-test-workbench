@@ -16,7 +16,8 @@ import time
 
 from .guest_baseline import ServiceGeneration
 from .owned_adb import _Endpoint
-from .station_deployment import _INTENT, _CancelDeferred, _check_dispatch, _encode, _enrollment, _verify
+from .station_deployment import (_INTENT, _CancelDeferred, _check_dispatch, _encode,
+                                 _enrollment, _local_cancel, _verify)
 
 
 def require(ok):
@@ -124,6 +125,7 @@ class ManagedStation:
         raise ValueError('station_runtime_binding')
 
     def revoke_reservation(self,resource,key,nonce,end):
+        receipt=_local_cancel(resource,key,nonce,end)
         # Use the issuance lock order. Only an untouched reservation may be
         # handed back to the coordinator for a later cleanup attempt.
         with ExitStack() as held:
@@ -159,6 +161,7 @@ class ManagedStation:
             require(self.phase=='draining' and self.ticket is ticket)
             if time.monotonic()>=end:raise _CancelDeferred()
             self.phase='revoking'  # From here a lost reply is never retried.
+            if receipt is not None:receipt.settled.set()
         finally:
             self.lock.release()
         confirmed=False

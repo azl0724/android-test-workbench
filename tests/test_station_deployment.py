@@ -242,6 +242,43 @@ class DeploymentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):replace(plan,nonce='other').revoke_reservation(*args,end)
                 self.assertEqual(host.revoked,[(*args,plan.nonce,limit)])
 
+    def test_join_only_inherits_unsent_local_cleanup(self):
+        from workbench.station_runtime import ManagedStation
+        for dispatched in (False,True):
+            with self.subTest(dispatched=dispatched),ExitStack() as stack:
+                root=self.home/str(dispatched)
+                root.mkdir()
+                host=enroll(stack,root,Station('healthy'))
+                station=ManagedStation(host)
+                lookup=host.imported.side_effect
+                host.imported.side_effect=lambda name: station if name==deploy._NAME else lookup(name)
+                plan=prepare(self.profile).station
+                lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
+                end=time.monotonic()+4
+                ticket=plan.reserve(lease,end)
+                entered,resume=threading.Event(),threading.Event()
+                original=host.revoke_reservation if dispatched else ticket.generation.revoke_until
+                def pause(*args):
+                    entered.set()
+                    if not resume.wait(2):raise AssertionError('stuck owner')
+                    return original(*args)
+                if dispatched:host.revoke_reservation=pause
+                else:ticket.generation.revoke_until=pause
+                args=lease.key,lease.verification_key
+                with ThreadPoolExecutor(2) as pool:
+                    first=pool.submit(plan.revoke_reservation,*args,time.monotonic()+.1)
+                    try:
+                        self.assertTrue(entered.wait(1))
+                        join=pool.submit(plan.revoke_reservation,*args,end)
+                        if dispatched:
+                            self.assertFalse(join.result(timeout=1))
+                        else:
+                            with self.assertRaises(TimeoutError):join.result(timeout=.2)
+                    finally:resume.set()
+                    self.assertFalse(first.result())
+                    self.assertIs(join.result(),not dispatched)
+                self.assertEqual(len(host.revoked),1)
+
     def test_launcher_custody_one_use_and_revocation(self):
         from workbench.station_runtime import ManagedStation, IssuedTicket
         for mode in ('healthy','stale-image','stale-enrollment','revoked-during-redeem'):

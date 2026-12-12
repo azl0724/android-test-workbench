@@ -280,8 +280,31 @@ class _CancelDeferred(TimeoutError):
 class _Cancellation:
     end: float
     done: threading.Event=field(default_factory=threading.Event)
+    settled: threading.Event=field(default_factory=threading.Event)
+    local: bool=False
     confirmed: bool=False
     deferred: bool=False
+
+    def join(self,end):
+        # A submitted or opaque call keeps its original response budget.
+        left=min(end,self.end)-time.monotonic()
+        if 0<left<=threading.TIMEOUT_MAX and self.done.wait(left):
+            return time.monotonic()<end
+        # Only the local station can identify a still-pending drain. Give
+        # that decision (not the provider call) the joiner's own budget.
+        if self.local:
+            left=end-time.monotonic()
+            if 0<left<=threading.TIMEOUT_MAX:self.settled.wait(left)
+        return self.done.is_set() and time.monotonic()<end
+
+
+def _local_cancel(resource,key,nonce,end):
+    current=getattr(_dispatch,'cancel',None)
+    if current is None:return None
+    identity,receipt=current
+    _require(identity==(resource,key,nonce) and receipt.end==end)
+    receipt.local=True
+    return receipt
 
 
 class _Reservation:
@@ -388,15 +411,22 @@ class _Deployment:
                     calling=state.calling
                     break
                 if receipt.done.is_set():return receipt.confirmed
-            left=min(end,receipt.end)-time.monotonic()
-            if not (0<left<=threading.TIMEOUT_MAX and receipt.done.wait(left)):
-                return False
+            if not receipt.join(end):return False
         try:
-            ok=not calling or self.host.revoke_reservation(resource,key,self.nonce,end) is True
+            # The embedded station runs synchronously on this thread. Never
+            # send the receipt to the external provider or accept one from it.
+            _require(not hasattr(_dispatch,'cancel'))
+            try:
+                _dispatch.cancel=((resource,key,self.nonce),receipt)
+                ok=not calling or self.host.revoke_reservation(resource,key,self.nonce,end) is True
+            finally:
+                del _dispatch.cancel
             receipt.confirmed=ok and time.monotonic()<end
             return receipt.confirmed
         except _CancelDeferred:
+            if not receipt.local or receipt.settled.is_set():raise
             receipt.deferred=True
             return False
         finally:
             receipt.done.set()
+            receipt.settled.set()

@@ -152,10 +152,12 @@ class NativeSlotTests(unittest.TestCase):
                               schema='android-ui-device/1',authorization_ref=host.station.grant,
                               _invocation={'command':command},_task_digest='b'*64))
             lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
-            pool=stack.enter_context(ThreadPoolExecutor(1))
+            pool=stack.enter_context(ThreadPoolExecutor(2))
             stops=[]
             snapshots=[]
             stopping=threading.Event()
+            joined=threading.Event()
+            holders=[]
             def stop(budget):
                 start=time.monotonic()
                 stopping.set()
@@ -178,6 +180,35 @@ class NativeSlotTests(unittest.TestCase):
                 phase=getattr(dep._dispatch,'current',('delivery',))[0]
                 if generation_ms is not None and release is plan.station.release and phase=='delivery':
                     generation=station.ticket.generation
+                    if window in ('join','expire'):
+                        held=threading.Event()
+                        def hold():
+                            with generation.sending(end):
+                                held.set()
+                                self.assertTrue(joined.wait(1))
+                                time.sleep(generation_ms/1000)
+                        holders.append(pool.submit(hold))
+                        self.assertTrue(held.wait(1))
+                        drain=generation.revoke_until
+                        def observe(limit):
+                            if not joined.is_set():
+                                receipt=plan.station.reservation.cancellation
+                                wait=receipt.done.wait
+                                def waiting(timeout):
+                                    joined.set()
+                                    return wait(timeout)
+                                receipt.done.wait=waiting
+                                ready.set()
+                            result=drain(limit)
+                            if not result:time.sleep(.005)  # scheduling gap before deferred publication
+                            return result
+                        ready=threading.Event()
+                        generation.revoke_until=observe
+                        stops.append(pool.submit(stop,.030))
+                        self.assertTrue(ready.wait(1))
+                        with self.assertRaises(ValueError):
+                            plan.station.revoke_reservation(lease.key,'other',end)
+                        return  # coordinator joins while the first drain is still pending
                     with generation.sending(end):
                         f=pool.submit(stop,.030)
                         self.assertTrue(stopping.wait(1))
@@ -220,7 +251,7 @@ class NativeSlotTests(unittest.TestCase):
                 if lost:raise TimeoutError('lost cancellation reply')
                 return ok
             host.revoke_reservation=Mock(side_effect=revoke)
-            end=time.monotonic()+3
+            end=time.monotonic()+(.65 if window=='expire' else 3)
             errors=[]
             delivered=False
             try:
@@ -229,10 +260,14 @@ class NativeSlotTests(unittest.TestCase):
                                       'release',end):
                         delivered=True
             except ValueError as exc:
-                self.assertEqual(str(exc),'driver_run_provider_closed')
+                if window!='expire':self.assertEqual(str(exc),'driver_run_provider_closed')
                 self.assertEqual(exc.driver_provider_release['status'],'unconfirmed')
                 errors=[item['reason'] for item in getattr(exc,'driver_cleanup_errors',[])]
             self.assertEqual(delivered,plan.station.issued.locked())
+            if window in ('join','expire'):
+                self.assertTrue(joined.is_set())
+                for holder in holders:holder.result(timeout=2)
+                snapshots=[f.result(timeout=1) for f in stops]
             if generation_ms is not None:
                 return (len(host.messages),len(host.activated),delivered,host.revoke_reservation.call_count,
                         station.phase,errors,snapshots)
@@ -264,6 +299,19 @@ class NativeSlotTests(unittest.TestCase):
                     self.assertEqual((ok,confirmed,deferred,calls),
                                      (ms==5 and not lost,ms==5 and not lost,ms>30,int(ms==5)))
                     if deferred:self.assertEqual(phase,'draining')
+
+    def test_concurrent_drain_handoff(self):
+        for command in ('run','retest'):
+            for ms,lost in ((5,False),(140,False),(230,False),(140,True),(750,False)):
+                with self.subTest(command=command,ms=ms,lost=lost):
+                    expired=ms==750
+                    result=self.stop_window(command,'expire' if expired else 'join',
+                                            generation_ms=ms,lost=lost)
+                    issued,redeemed,delivered,calls,phase,errors,stops=result
+                    self.assertEqual((issued,redeemed,delivered,calls),(1,1,False,int(not expired)))
+                    self.assertEqual(phase,'draining' if expired else 'unconfirmed' if lost else 'revoked')
+                    self.assertEqual(bool(errors),lost or expired)
+                    self.assertEqual(stops[0][0],ms==5)
 
     def test_private_slot(self):
         with tempfile.TemporaryDirectory() as d:
