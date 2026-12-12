@@ -106,6 +106,40 @@ def _launcher():
     return image,pin,policy,_key_identity(public),_builtin(_NAME)
 
 
+def _enrollment():
+    image,approved,policy,release_key,host=_launcher()
+    resource,grant,public=host.enrollment()
+    _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
+             and type(grant) is str and 0<len(grant)<=160
+             and type(public) is bytes and len(public)<=8192
+             and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
+    pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
+    scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
+    _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public))
+    return resource,grant,public,image,pin,policy,host
+
+
+def deployment_preflight():
+    """Release and enrollment only. No task data, lease, signing or activation."""
+    try:
+        _builtin(_RELEASE_NAME).approval()
+    except FileNotFoundError:
+        envelope='missing'
+    except Exception:
+        envelope='invalid'
+    else:
+        envelope='present_unverified'
+    station=_NAME in sys.builtin_module_names
+    policy=bool(_RELEASE_POLICY)
+    status='blocked'
+    if envelope=='present_unverified' and station and policy:
+        try:_enrollment()
+        except Exception:pass
+        else:status='enrollment_verified'
+    return dict(release_envelope=envelope if status=='blocked' else 'verified',
+                release_policy=policy,station_builtin=station,status=status)
+
+
 def load(profile):
     if not _RELEASE_POLICY:return None
     try:
@@ -113,15 +147,7 @@ def load(profile):
         # the launcher must independently authorize, never the mutable CLI.
         raw=_encode(profile)
         profile=json.loads(raw)
-        image,approved,policy,release_key,host=_launcher()
-        resource,grant,public=host.enrollment()
-        _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
-                 and type(grant) is str and 0<len(grant)<=160
-                 and type(public) is bytes and len(public)<=8192
-                 and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
-        pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
-        scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
-        _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public))
+        resource,grant,public,image,pin,policy,host=_enrollment()
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'

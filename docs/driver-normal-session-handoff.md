@@ -1,5 +1,25 @@
 # Normal run/retest: protected session handoff
 
+The Mac host now links the read-only release-material reader
+`_workbench_release_v1.approval()` into the executable. Build with
+`python3.12 -I -S scripts/build_station_host.py DEST` (fresh local directory).
+`DEST/workbench-host --check-deployment` checks the installation without
+reserving a lease, requesting presence, selecting a transport or starting Appium.
+Exit 0 means release and enrollment verified, **not** a live session grant.
+The public build still has empty release policy and no station provider.
+
+The release custodian supplies detached *public* material beside the final
+executable, in the fixed regular file `station-release.v1`. Binary layout:
+ASCII `WBREL001`, two unsigned big-endian 16-bit lengths (PEM and signature),
+64 lowercase ASCII hex bytes each for scope and pin, exact verifier PEM bytes,
+then the detached signature bytes. No trailing bytes or indirect links.
+The reader has no caller-selected path, signing API or private key. Presence
+alone never changes policy. The existing independent release signature,
+compiled policy, mapped executable and separate resource verifier still have
+to match. The resource custodian separately supplies the reviewed static
+`_workbench_station_v1` enrollment/authorize/activate/revoke implementation
+and a controlled first transport. Neither can be derived from this envelope.
+
 Route A is the stock driver and remains blocked on its global policy conflict.
 Route B with both scope files uses `ScopedLegacyDevice` and `owned_session`; a bare
 serial or an ambient Appium URL is not a fallback.
@@ -123,16 +143,17 @@ raw bytes; arrays use `station_deployment._encode` (compact ASCII JSON).
   The release custodian approves exactly
   `[*_RELEASE, H(release PEM), scope, image digest, enrollment pin]` with a
   detached SHA-256 signature. The release domain replaces the first
-  protected-session tag with `workbench.station-release/1`. The private
+  protected-session tag with `workbench.station-release/1`. The
   statically linked `_workbench_release_v1.approval()` takes no arguments
-  and reads only this pre-existing approval from authenticated custody:
+  and reads only this pre-existing envelope; its contents remain untrusted until verified:
   a tuple of release public PEM bytes, scope, enrollment pin and signature
   bytes. It must never sign runtime measurements on request.
 * Verify policy and signature against the measured image and recheck
   that image before initializing the station. Recompute both digests from
   its independent enrollment and require distinct public keys (DER, not
   just different PEM formatting). Release approval grants no activation.
-  The public builder supplies neither private built-in. The verifier test
+  The public builder supplies the release reader, not the policy, signed
+  envelope or independent station implementation. The verifier test
   signs the digest of a scratch build with synthetic keys outside that
   executable; this does not exercise private issuance or enroll the host.
 

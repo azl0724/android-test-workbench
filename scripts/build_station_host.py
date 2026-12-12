@@ -71,7 +71,8 @@ def build(out):
             '#define WB_ENTRY '+json.dumps(entry), '']), encoding='ascii')
         subprocess.run(['/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc',
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
-                        str(MAC/'station_main.c'), str(MAC/'mac_attended.m'), str(prefix/'Python'),
+                        str(MAC/'station_main.c'), str(MAC/'station_release.c'),
+                        str(MAC/'mac_attended.m'), str(prefix/'Python'),
                         '-framework','Foundation','-framework','LocalAuthentication',
                         '-framework','SystemConfiguration','-framework','ApplicationServices',
                         '-framework','Security','-o',str(image)], check=True, timeout=90)

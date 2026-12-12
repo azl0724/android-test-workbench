@@ -58,6 +58,24 @@ class StationHostTests(unittest.TestCase):
                 self.assertNotIn(b'Traceback',p.stderr)
                 return p
             invoke('--check-build',expected=0)
+            def preflight(envelope):
+                r=invoke('--check-deployment')
+                self.assertEqual(json.loads(r.stdout),dict(release_envelope=envelope,
+                    release_policy=False,station_builtin=False,status='blocked'))
+            # Actual compiled reader in the isolated process, not a plugin.
+            proof=host/'station-release.v1'
+            preflight('missing')
+            public,scope,pin,signature=fixture.proof
+            body=(b'WBREL001'+len(public).to_bytes(2,'big')+len(signature).to_bytes(2,'big')+
+                  scope.encode()+pin.encode()+public+signature)
+            proof.write_bytes(body)
+            preflight('present_unverified')  # fixture signature is not an installed policy
+            proof.write_bytes(body[:-1])
+            preflight('invalid')
+            proof.unlink()
+            proof.symlink_to(image)
+            preflight('invalid')
+            proof.unlink()
             for cmd in ('run','retest'):
                 self.assertIn('私有',invoke(cmd,'--help',expected=0).stdout.decode('utf-8'))
             for cmd in ('-c','-m','inspect-quarantine','init-guest-read'):

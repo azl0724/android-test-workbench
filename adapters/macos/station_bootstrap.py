@@ -52,6 +52,9 @@ from workbench.cli import main, parser
 
 if sys.argv[1:] == ['--check-build']:
     import subprocess
+    from workbench.station_deployment import _builtin, _RELEASE_NAME
+    if not callable(_builtin(_RELEASE_NAME).approval):
+        stop('station_release_reader_identity')
     check = subprocess.run([WORKER, '-I', '-S', '-B', '-c',
         'import sys;sys.exit(int(any(x in sys.builtin_module_names for x in '
         '("_workbench_station_v1","_workbench_release_v1","workbench._mac_attended"))))'],
@@ -65,6 +68,12 @@ if sys.argv[1:] == ['--check-build']:
     if probe.returncode or b'--route-a-candidate' not in probe.stdout:
         stop('station_builder_identity')
     print('isolated host; attended built-in; separate worker; no activation')
+elif sys.argv[1:]==['--check-deployment']:
+    import json
+    from workbench.station_deployment import deployment_preflight
+    result=deployment_preflight()
+    print(json.dumps(result,sort_keys=True))
+    sys.exit(0 if result['status']=='enrollment_verified' else 2)
 elif sys.argv[1:2] in (['run'], ['retest']):
     args = parser().parse_args()
     if (not args.device_profile or not args.task_config or args.serial is not None

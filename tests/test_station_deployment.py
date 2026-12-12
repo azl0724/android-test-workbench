@@ -150,6 +150,14 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'enrollment_unverified'):prepare(self.profile)
             self.assertFalse(host.messages)
 
+    def test_preflight_validates_release_and_separate_station_without_activation(self):
+        host=enroll(self.enterContext(ExitStack()),self.home,self.station)
+        with patch.object(sys,'builtin_module_names',sys.builtin_module_names+(deploy._NAME,)):
+            self.assertEqual(deploy.deployment_preflight()['status'],'enrollment_verified')
+            host.proof=(*host.proof[:3],host.proof[-1][:-1])
+            self.assertEqual(deploy.deployment_preflight()['status'],'blocked')
+        self.assertFalse(host.messages or host.activated)
+
     def test_one_live_lease_and_no_transfer(self):
         host=enroll(self.enterContext(ExitStack()),self.home,self.station)
         plan=prepare(self.profile)
