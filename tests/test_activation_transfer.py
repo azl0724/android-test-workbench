@@ -181,7 +181,15 @@ class TransferTests(unittest.TestCase):
         case.write_text('''package workbench.runner;
 import android.content.Context;
 import android.content.res.AssetManager;
+import java.nio.ByteBuffer;
+import android.os.SystemClock;
 public class Ingress {
+    static final String challenge = new String(new char[64]).replace((char)0,'a');
+    interface Op { void run() throws Exception; }
+    static void denied(Op op) throws Exception {
+        try { op.run(); throw new AssertionError(); }
+        catch (IllegalStateException | java.nio.channels.ClosedChannelException ok) {}
+    }
     static byte[] decode(String data) {
         byte[] out = new byte[data.length()/2];
         for (int i=0; i<out.length; i++)
@@ -217,13 +225,49 @@ public class Ingress {
         ObserverApplication.Attempt reservation = process.reserve(expected,10000000L);
         try { process.reserve(expected,10000000L); throw new AssertionError(); }
         catch (IllegalStateException ok) {}
-        try { reservation.inventory(frame,"unused",1000000L); throw new AssertionError(); }
+        denied(() -> reservation.secondInventory(challenge,1000000L));
+        ObserverApplication.Attempt.Ingress sink = reservation.receive(challenge,1000000L);
+        denied(() -> reservation.receive(challenge,1000000L));
+        ByteBuffer prefix = ByteBuffer.allocateDirect(5);
+        prefix.put(frame,0,5);
+        prefix.flip();
+        if (sink.write(prefix) != 5) throw new AssertionError();
+        prefix.put(0,(byte)0);
+        sink.write(ByteBuffer.wrap(frame,5,frame.length-5).asReadOnlyBuffer());
+        try { sink.finish(); throw new AssertionError(); }
         catch (java.io.FileNotFoundException ok) {}
         try { reservation.observed(); throw new AssertionError(); }
         catch (IllegalStateException ok) {}
-        try { reservation.inventory(frame,"unused",1000000L); throw new AssertionError(); }
-        catch (IllegalStateException ok) {}
+        denied(() -> sink.finish());
+        denied(() -> sink.write(ByteBuffer.wrap(frame)));
         reservation.close();
+        for (String mode : new String[]{"abort","withdraw","overflow","wrong","trailing",
+                                       "short","lateWrite","lateFinish"}) {
+            ObserverApplication app2 = new ObserverApplication();
+            app2.onCreate();
+            ObserverApplication.Attempt t = app2.reserve(expected,SystemClock.now+10000000L);
+            long start = SystemClock.now;
+            ObserverApplication.Attempt.Ingress channel = t.receive(challenge,10000L);
+            byte[] message = frame.clone();
+            if (mode.equals("wrong")) message[36] ^= 1;
+            channel.write(ByteBuffer.wrap(message,0,message.length-(mode.equals("short")?1:0)));
+            switch (mode) {
+                case "abort": channel.close(); break;
+                case "withdraw": t.close(); break;
+                case "overflow": denied(() -> channel.write(ByteBuffer.allocate(1095))); break;
+                case "lateWrite":
+                    SystemClock.now = start+10001L;
+                    denied(() -> channel.write(ByteBuffer.allocate(1))); break;
+                case "lateFinish": SystemClock.now = start+10001L; break;
+                case "trailing": channel.write(ByteBuffer.allocate(1)); break;
+            }
+            denied(() -> channel.finish());
+            if (channel.isOpen()) throw new AssertionError();
+            denied(() -> t.receive(challenge,10000L));
+            denied(() -> t.secondInventory(challenge,10000L));
+            denied(() -> t.observed());
+            t.close();
+        }
         if (AssetManager.opens != 2) throw new AssertionError();
         // Owner withdrawal between registration and bind: no Context call.
         try {

@@ -207,8 +207,15 @@ the same 64 commitment bytes independently, exactly once, with a local
 elapsed-realtime deadline. Never initialize it from the frame. The manifest
 creates ObserverApplication; startup alone performs no enrollment or I/O.
 The authenticated local owner reserves once before ingress, closes the
-returned Attempt on loss or revoke and calls inventory on a worker with
-the frame on the first read and null on the second. This consumes the attempt
+returned Attempt on loss or revoke and opens its single receive(challenge,
+remainingNanos) channel before pulling the host frame. Only the authenticated
+in-process transport writes WBR1 fragments to that channel. On authenticated
+end of message call finish() on a worker for the first inventory; close
+without finish aborts, even for a complete prefix. The receive budget includes
+transfer, verification, binding and sampling. The second worker request calls
+secondInventory with its own challenge and remaining budget, never a frame.
+The channel is not an authenticator, a network listener or a source of grants.
+This consumes the attempt
 before verification, checks the signature against the enrolled public
 SPKI in the approved observer APK (assets/workbench/issuer.spki) and
 registers the binding for cancellation before the first bind. Use the

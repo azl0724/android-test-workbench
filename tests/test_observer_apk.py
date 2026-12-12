@@ -56,6 +56,7 @@ class ObserverApkTests(unittest.TestCase):
                                         timeout=30,text=True).splitlines()
         classes = {line.split()[-1] for line in lines if line.startswith('C ')}
         self.assertTrue({'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
+                         'workbench.runner.ObserverApplication$Attempt$Ingress',
                          'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
                          'workbench.runner.ObserverInbox','workbench.runner.ObserverCorrelation',
                          'workbench.diagnostics.RunnerRecipient',
