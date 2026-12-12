@@ -3,7 +3,7 @@
 The opener is linked into that host. No station factory is selected from
 Python configuration. This module issues neither signatures nor tickets.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
@@ -65,19 +65,20 @@ class ManagedStation:
         require(claim[7:10]==[pin,resource,grant]
                 and self.enrollment()==(resource,grant,public))
         issue=self.provider.authorize
-        # Never hold the lease while waiting for the state lock. Once the
-        # commit wins, release/finish cannot pass the actual provider call.
-        with self.issue_commit:
+        # Acquire state before lease, but retain only the lease and issue
+        # barrier across the provider call. A failed final check leaves the
+        # native slot untouched: revocation still belongs to checking.
+        with self.issue_commit, ExitStack() as commit:
             with self.lock:
                 require(self.phase=='checking' and time.monotonic()<deadline)
-                self.phase='issuing'
+                commit.enter_context(lease._claim_lock(deadline,time.monotonic))
+                _check_dispatch('issue',body,deadline,claim,enrolled)
                 self.run_ns=claim[16]
                 self.lease_identity=claim[17]
                 self.body=body
                 self.deadline=deadline
-            with lease._claim_lock(deadline,time.monotonic):
-                _check_dispatch('issue',body,deadline,claim,enrolled)
-                signature=issue(body,deadline)
+                self.phase='issuing'
+            signature=issue(body,deadline)
         def remaining():
             left=deadline-time.monotonic()
             require(left>0 and os.getpid()==self.pid)
