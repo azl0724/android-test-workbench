@@ -98,6 +98,7 @@ public final class ObserverService extends Service {
         private int batches;
         private Map<String,Object> firstBatch, secondBatch;
         private boolean issued;
+        private Bundle launch;
 
         private Binding(Context app, long end) {
             this.app = app;
@@ -196,13 +197,52 @@ public final class ObserverService extends Service {
                     firstBatch = secondBatch = null;
                     Bundle arguments = inbox.issue();
                     require(!closed && now() < end);
-                    return arguments;
+                    launch = arguments;
+                    return launch;
                 }
             } catch (RuntimeException failure) {
                 throw failed(failure);
             } catch (Error failure) {
                 throw failed(failure);
             }
+        }
+
+        // Only the in-process owner keeps the original Bundle. The runner
+        // gets a parcel, never this local handle. No wait on Binder under the
+        // binding monitor. The inbox enforces order and token + session identity.
+        private <T> T observe(Bundle original, java.util.function.Function<ObserverInbox,T> event) {
+            try {
+                ObserverInbox source;
+                synchronized (this) {
+                    require(!closed && launch != null && original == launch && now() < end);
+                    source = inbox;
+                }
+                T result = event.apply(source);
+                synchronized (this) {
+                    require(!closed && source == inbox && now() < end);
+                    return result;
+                }
+            } catch (RuntimeException failure) {
+                throw failed(failure);
+            } catch (Error failure) {
+                throw failed(failure);
+            }
+        }
+
+        // The owner must independently authenticate the inner HTTP replies.
+        // Neither this handle nor a matching id is a release credential.
+        Map<String,Object> createdReply(Bundle original, String session) {
+            return observe(original, source -> source.createdReply(session));
+        }
+
+        void deletedReply(Bundle original, String session) {
+            observe(original, source -> { source.deletedReply(session); return null; });
+        }
+
+        boolean finishCorrelation(Bundle original, String session) {
+            boolean matched = observe(original, source -> source.finish(session));
+            close();
+            return matched && "unbound".equals(releaseStatus());
         }
 
         String releaseStatus() { return receipt.releaseStatus(); }
@@ -240,6 +280,7 @@ public final class ObserverService extends Service {
                 source = inbox;
                 inbox = null;
                 firstBatch = secondBatch = null;
+                launch = null;
                 release = registered;
             }
             timer.shutdown();

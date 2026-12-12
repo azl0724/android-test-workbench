@@ -139,6 +139,15 @@ Bundle authorize dispatch. A repeat or mismatch retires the inbox. The JVM
 test passes this Bundle to RunnerSource.enter using synthetic Android APIs;
 that is not an OS launch, a trusted bootstrap or a physical observation.
 
+The owner retains the original in-memory Bundle, never the runner's parcel
+copy. Only after authenticating the corresponding inner HTTP replies may
+it call Binding.createdReply and Binding.deletedReply on that handle.
+Binding.finishCorrelation consumes the same inbox's terminal observation
+and closes the binding. A match is a correlation only, not a release or
+proof of either helper's exit. Revocation or a missing, late or mismatched
+event invalidates this path. There is still no external Android activation
+entry and no approved issuer delivering these replies on this device.
+
 The inbox produces one in-memory Bundle for that launch only. It contains
 a Binder and a local elapsed-realtime deadline, not a grant. Never serialize
 it or substitute shell arguments. No exported component, lookup service,

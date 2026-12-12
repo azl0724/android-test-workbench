@@ -163,6 +163,46 @@ public final class ObserverBindingCase extends Context {
                         ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
+        case "owned-cycle": case "owned-other": case "owned-session": case "owned-revoke":
+        case "owned-no-death": case "owned-no-reply": {
+            Binder.mode = mode;
+            try (ObserverService.Binding owner = ObserverService.bindInventory(app,end)) {
+                Bundle original=owner.takeRunnerArguments(owner.read(a,10000),owner.read(b,10000));
+                android.app.Instrumentation instrument=new android.app.Instrumentation();
+                Object server=new Object(), session=new Object();
+                Binder.uid=42;
+                try (RunnerSource runner=RunnerSource.enter(instrument,server,original)) {
+                    RunnerSource.creating(instrument,server);
+                    runner.allocated(session,"one","one");
+                    runner.created(session,"one","one");
+                    Binder.uid=43;
+                    if (mode.equals("owned-other")) {
+                        denied(() -> owner.createdReply(new Bundle(),"one"));
+                        break;
+                    }
+                    if (!b.equals(owner.createdReply(original,"one").get("challenge")))
+                        throw new AssertionError("wrong watch");
+                    Binder.uid=42;
+                    RunnerSource.deleting(instrument,server,session,"one").deleteScheduled(true);
+                    Binder.uid=43;
+                    if (mode.equals("owned-revoke")) owner.close();
+                    if (mode.equals("owned-session") || mode.equals("owned-revoke")) {
+                        denied(() -> owner.deletedReply(original,mode.equals("owned-session")?"two":"one"));
+                        break;
+                    }
+                    if (!mode.equals("owned-no-reply")) owner.deletedReply(original,"one");
+                }
+                if (!mode.equals("owned-no-death")) {
+                    Binder.dead=true;
+                    Binder.listener.binderDied();
+                }
+                if (!mode.equals("owned-cycle")) denied(() -> owner.finishCorrelation(original,"one"));
+                else if (!owner.finishCorrelation(original,"one"))
+                    throw new AssertionError("wrong correlation");
+                denied(() -> owner.finishCorrelation(original,"one"));
+            }
+            break;
+        }
         case "bootstrap": case "bootstrap-copy": case "bootstrap-stale":
         case "bootstrap-revoke": case "bootstrap-repeat": {
             Binder.mode = mode;

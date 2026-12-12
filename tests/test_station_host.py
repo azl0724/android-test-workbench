@@ -37,6 +37,9 @@ class StationHostTests(unittest.TestCase):
             self.assertIn(b'separate worker; no activation',built.stdout)
             self.assertIn(b'product opener constructed; no custody invocation',built.stdout)
             image=host/'workbench-host'
+            symbols=subprocess.check_output(['/usr/bin/nm',str(image)],text=True)
+            for name in ('Enrollment','Authorize','Redeem','Revoke'):
+                self.assertIn(' T _WBCustody'+name+'\n',symbols)
             # Approve only the bytes in this isolated verifier test. The
             # executable itself remains unenrolled and never receives a key.
             from test_station_deployment import enroll, Station

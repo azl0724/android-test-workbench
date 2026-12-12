@@ -126,6 +126,7 @@ class InventoryTests(unittest.TestCase):
                      'fail-bind','fail-read','fail-timer','fail-security',
                      'intent-expiry','intent-late','fail-bound-expiry',
                      'bootstrap','bootstrap-copy','bootstrap-stale','bootstrap-revoke','bootstrap-repeat',
+                     'owned-cycle','owned-other','owned-session','owned-revoke','owned-no-death','owned-no-reply',
                      'pending-null','pending-death','pending-disconnect',
                      'pending-null-fail','pending-death-fail','pending-disconnect-fail'):
             with self.subTest(case=case):

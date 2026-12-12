@@ -21,11 +21,24 @@ to match. The product builds and strongly links `WBOpenManagedStation(void)`
 in every distribution. In the separate --check-build process it constructs
 the product runtime without invoking custody. This is not enrollment.
 The public builder exposes no plugin, FD, URL or runtime provider switch.
-An independently reviewed private link with `WB_MANAGED_CUSTODIAN` requires
-four C entry points: WBCustodyEnrollment, WBCustodyAuthorize, WBCustodyRedeem
-and WBCustodyRevoke. They use the CPython method ABI in station_opener.c
-and the enrollment/authorize/activate/revoke_reservation contracts below.
-These are required link inputs, not evidence of an existing issuer.
+The public executable now defines WBCustodyEnrollment, WBCustodyAuthorize,
+WBCustodyRedeem and WBCustodyRevoke. These functions own one private native
+reservation slot for the original process and interpreter. Symbol presence
+does **not** set custodian_linked. An independently reviewed private link
+with `WB_MANAGED_CUSTODIAN` requires the immutable WBEnrolledAuthority
+record in station_custody.h. No such deployment record is in this tree.
+
+The resource owner must supply the pre-approved resource digest, exact grant
+and public verifier, plus the independent issuer's reserve/cancel operations.
+Reserve must check the precise scope, original launcher and lease, retain
+the reservation by exact intent and return a signature and dormant resource
+ticket. No phone, transport, listener or launch at reservation time. The
+ticket stays private until the two signature checks and live lease recheck.
+Redeem transfers that exact object once. Cancel fences a pending or returned
+reservation by the same bytes, even if reserve lost its reply. No retry
+or release inferred from a timeout, slot destruction or local cancellation.
+Active tickets still require independent live ownership and exit evidence.
+The public builder has no runtime authority switch or signing credentials.
 
 The embedded launcher confines issue and redemption to the synchronous
 reserve call on the thread holding the original DeviceLease. The dispatch
