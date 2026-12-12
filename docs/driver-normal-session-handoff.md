@@ -312,6 +312,38 @@ observer. It would require separate review, new artifact pins and
 deployment authorization. There is no such producer or IPC registration
 in this change. Never treat token death as both helper terminals.
 
+**Offline observer build (test-only, not a runner).** From the repository
+root with JDK 17, Android SDK 34 and build-tools 34.0.0:
+
+```sh
+python3 -I -S scripts/build_observer_aar.py --sdk "$WB_INVENTORY_SDK" observer-test.aar
+```
+
+The output must be new. This library has a test-only manifest, API 29
+minimum for the caller check, no permissions, components or instrumentation.
+The build checks the static manifest link and D8 conversion of the packed
+classes. Neither check grants package visibility or establishes a device
+session. Do not merge it into the pinned runtime.
+
+The bundled 10.7.6 upstream source under
+`references/appium-android/packages/uiautomator2-server/app` selects
+AndroidJUnitRunner in `build.gradle.kts`. Its androidTestServer
+`AppiumUiAutomator2Server.startServer` calls the singleton's start and
+waits for a shutdown latch. `ServerInstrumentation.stop` counts down
+in finally; this is neither remote process death nor a session-specific
+DELETE acknowledgement. SDK 34 Context.startInstrumentation returns a
+boolean, not an instance handle. The unmodified entry does not supply
+an authenticated owner transaction to ObservationAttempt.arm.
+
+The smallest missing integration is **inside a separately approved test
+runner build**, at the actual server entry and session dispatch. Bind its
+own lifetime token to the admitted one-use attempt via an authenticated
+owner channel before serving, correlate actual inner creation and deletion
+with the same session, and independently observe exit and both helper
+terminals. A separate app, activity monitor or host subprocess cannot
+supply that identity. A changed test artifact needs independent pin and
+authorization review. No such channel or replacement is enabled here.
+
 Run `test_android_inventory` below with SDK cmdline-tools/latest/bin/apkanalyzer
 for the manifest and defined-class checks. The sequencing test uses no
 Android process; its result cannot authorize or observe a device.

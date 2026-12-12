@@ -1,14 +1,17 @@
 """No phone: compile against Android 34 and compare static host artifacts only."""
 import base64
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import zipfile
 
 from workbench.run_helper_builds import _BUILDS
 
@@ -98,6 +101,43 @@ class InventoryTests(unittest.TestCase):
         run('javac','--release','8','-cp',self.out,'-d',self.out,
             SRC/'companion/InventoryPair.java',ROOT/'tests/InventoryPairCase.java')
         run('java','-cp',self.out,'workbench.diagnostics.InventoryPairCase')
+
+    @unittest.skipUnless(os.getenv('WB_INVENTORY_SDK'), 'Android SDK 34')
+    def test_offline_observer_library(self):
+        sdk = Path(os.environ['WB_INVENTORY_SDK'])
+        cmd = (sys.executable,'-I','-S',ROOT/'scripts/build_observer_aar.py','--sdk',sdk)
+        first, second = self.out/'one.aar', self.out/'two.aar'
+        run(*cmd,first)
+        run(*cmd,second)
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(*cmd,first)
+        self.assertEqual(first.read_bytes(),second.read_bytes())
+        ns = '{http://schemas.android.com/apk/res/android}'
+        with zipfile.ZipFile(first) as aar:
+            self.assertEqual(aar.namelist(),['AndroidManifest.xml','R.txt','classes.jar'])
+            manifest = ET.fromstring(aar.read('AndroidManifest.xml'))
+            self.assertEqual([e.tag for e in manifest],['uses-sdk','application'])
+            self.assertEqual(manifest[0].attrib,{ns+'minSdkVersion':'29'})
+            self.assertEqual(manifest[1].attrib,{ns+'testOnly':'true'})
+            self.assertEqual(list(manifest[1]),[])
+            classes = aar.read('classes.jar')
+        with zipfile.ZipFile(io.BytesIO(classes)) as jar:
+            self.assertEqual(jar.namelist(),['workbench/diagnostics/'+name+'.class'
+                for name in ('FixedHelperInventory','HelperSample','InventoryPair',
+                             'ObservationAttempt','OwnedPeerWatch')])
+        # Compile against only the packed public API and official SDK.
+        path = self.out/'observer.jar'
+        path.write_bytes(classes)
+        consumer = self.out/'Consumer.java'
+        consumer.write_text('''
+            import workbench.diagnostics.ObservationAttempt;
+            interface Consumer {
+                static void arm(ObservationAttempt attempt, android.os.IBinder instance) {
+                    attempt.arm(instance);
+                }
+            }''',encoding='utf-8')
+        run('javac','--release','8','-cp',os.pathsep.join(
+            map(str,(path,sdk/'platforms/android-34/android.jar'))),'-d',self.out,consumer)
 
     @unittest.skipUnless(os.getenv('WB_HOST_DRIVER_RUNTIME') and os.getenv('WB_INVENTORY_SDK'),
                          'pinned artifacts and Android command-line tools')
