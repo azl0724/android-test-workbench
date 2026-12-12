@@ -8,6 +8,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import secrets
 import socket
 import threading
 import time
@@ -206,6 +208,12 @@ class IssuedTicket(OwnedTicket):
         self.peer_generation=self.session=None
         self.exited=False
         self.armed=False
+        self.reads=0
+        self.inventory=None
+        self.watch=None
+        self.started=None
+        self.terminal=False
+        self.observed=set()
 
     def ready(self,end):
         require(not self.armed)
@@ -270,18 +278,54 @@ class IssuedTicket(OwnedTicket):
         return self.first is not None and super().current(endpoint,tid,end)
 
     def installed(self,end):
-        # Read once per side of the separate byte measurement. Keep the
-        # independently reported values, never fill a missing field from pins.
+        # The authenticated peer invokes FixedHelperInventory.readBound.
+        # No grant is copied from the profile, no signer from the build pins.
         from .helper_admission import PACKAGES
-        rows=super().installed(end)
-        require(type(rows) is dict and set(rows)==set(PACKAGES))
-        for row in rows.values():
-            require(type(row) is dict and type(row.get('version_code')) is int
-                    and type(row.get('signer_sha256')) is str
-                    and type(row.get('installed_apk_sha256s')) is list
-                    and len(row['installed_apk_sha256s'])==1)
+        context=self.context(end)
+        require(not self.launched and self.reads in (0,1))
+        phase=self.reads
+        self.reads=-1  # An incomplete batch must never advance or retry.
+        challenge=secrets.token_hex(32)
+        read=self.raw.installed_on
         self.check(end)
+        reply=read(*context,self.key,challenge,end)
+        self.context(end)
+        require(type(reply) is tuple and len(reply)==2)
+        batch,grants=reply
+        require(type(batch) is dict and set(batch)=={'components','challenge'}
+                and batch['challenge']==challenge and type(grants) is dict
+                and set(grants)==set(PACKAGES))
+        samples=batch['components']
+        require(type(samples) is dict and set(samples)==set(PACKAGES))
+        rows={}
+        for package in PACKAGES:
+            sample=samples[package]
+            require(type(sample) is dict and set(sample)=={
+                'version_code','signer_sha256','installed_apk_sha256s'})
+            version=sample['version_code']
+            signer=sample['signer_sha256']
+            files=sample['installed_apk_sha256s']
+            grant=grants[package]
+            require(type(version) is int and 0<=version<2**63
+                    and type(files) is list and len(files)==1
+                    and all(type(d) is str and re.fullmatch('[0-9a-f]{64}',d)
+                            for d in (signer,files[0]))
+                    and type(grant) is str and grant.strip())
+            rows[package]=dict(version_code=version,signer_sha256=signer,
+                               installed_apk_sha256s=[files[0]],authorization_ref=grant)
+        frozen=json.dumps(rows,sort_keys=True)
+        if phase==0:
+            self.inventory=frozen
+        else:
+            require(frozen==self.inventory)
+            self.watch=challenge
+        self.check(end)
+        self.reads=phase+1
         return rows
+
+    def launch_peer(self,endpoint,tid,key,end):
+        require(self.reads==2 and self.watch is not None)
+        return super().launch_peer(endpoint,tid,key,end)
 
     def peer_instance(self,endpoint,tid,key,end):
         handle,g,digest=super().peer_instance(endpoint,tid,key,end)
@@ -291,9 +335,10 @@ class IssuedTicket(OwnedTicket):
         return handle,g,digest
 
     def observe_android(self,op,end):
-        require(self.handle is not None and self.peer_generation is not None
+        require(op not in self.observed and self.handle is not None and self.peer_generation is not None
                 and ((op=='started' and self.session is None and not self.exited)
                      or (op=='terminal' and self.exited)))
+        self.observed.add(op)
         row=super().observe_android(op,end)
         endpoint,_,tid=self.context(end)
         require(type(row) is dict and row.get('instance') is self.handle
@@ -301,11 +346,33 @@ class IssuedTicket(OwnedTicket):
                 and type(row.get('transport')) is int and row['transport']==tid
                 and row.get('generation')==self.peer_generation
                 and type(row.get('session')) is str and row['session'].strip())
+        from .helper_terminal import START_LENGTH, _valid_start, _owned_stops
+        life=row.get('lifetime')
+        keys=['opened','started']+(['deleted','dead'] if op=='terminal' else [])
+        require(not self.terminal and type(life) is dict and set(life)=={'challenge',*keys}
+                and type(life['challenge']) is str and life['challenge']==self.watch)
+        times=tuple(life[k] for k in keys)
+        require(all(type(v) is int and 0<v<2**63 for v in times)
+                and all(a<b for a,b in zip(times,times[1:])))
+        events=row.get('events')
+        require(type(events) is list and len(events)==START_LENGTH+(0 if op=='started' else 6)
+                and all(type(e) is list and all(type(x) is str for x in e) for e in events))
+        events=[e.copy() for e in events]
+        prefix=events[:START_LENGTH]
+        require(_valid_start(dict(generation=self.peer_generation,events=prefix),self.key))
+        self.check(end)
         if op=='started':
             self.session=row['session']
+            self.started=(times,tuple(map(tuple,prefix)))
         else:
-            require(row['session']==self.session)
-        return row
+            require(row['session']==self.session and self.started==(times[:2],tuple(map(tuple,prefix)))
+                    and events[START_LENGTH:START_LENGTH+2]==[
+                        ['peer_delete',self.peer_generation],['exit',self.peer_generation]]
+                    and _owned_stops(events[START_LENGTH+2:],self.peer_generation))
+            self.terminal=True
+        # Keep the private lifetime challenge and monotonic samples local.
+        return dict(instance=self.handle,endpoint=endpoint,lease=self.key,transport=tid,
+                    generation=self.peer_generation,session=self.session,events=events)
 
     def observe_peer_exit(self,end):
         require(self.session is not None and not self.exited)

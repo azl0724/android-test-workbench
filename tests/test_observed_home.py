@@ -159,7 +159,9 @@ class ObservedHomeTests(unittest.TestCase):
                          os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
     def test_managed_station_ticket(self):
         for command in ('run','retest'):
-            with self.subTest(command=command),ExitStack() as stack:self.exercise(stack,command,'managed-station')
+            for mode in ('managed-station','managed-replay','managed-death'):
+                with self.subTest(command=command,mode=mode),ExitStack() as stack:
+                    self.exercise(stack,command,mode)
 
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
@@ -251,16 +253,18 @@ class ObservedHomeTests(unittest.TestCase):
         if mode=='nav-log-part':guest.mode='nav-partial-back'
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
-        if mode=='managed-station':
+        if mode.startswith('managed-'):
             from workbench.station_runtime import ManagedStation
             from workbench import station_deployment as dep
             managed=ManagedStation(host)
             existing=host.imported.side_effect
             host.imported.side_effect=lambda name: managed if name==dep._NAME else existing(name)
-            def inventory(endpoint,sock,tid,key,end):
+            def inventory(endpoint,sock,tid,key,challenge,end):
                 self.assertIs(endpoint,station.endpoint)
                 self.assertEqual((sock.family,tid,key),(socket.AF_UNIX,7,station.key))
-                return station.installed(end)
+                if mode=='managed-replay' and hasattr(station,'watch'):
+                    challenge=station.watch
+                return station.measured_batch(challenge,end)
             station.installed_on=inventory
 
         @contextmanager
@@ -291,8 +295,13 @@ class ObservedHomeTests(unittest.TestCase):
             if op=='started':events=events[:6]
             else:events[6:8]=[['peer_delete','G']]
             if mode=='missing-terminal' and op=='terminal':events.pop()
-            return dict(instance=station.handle,endpoint=station.endpoint,lease=station.key,
+            result=dict(instance=station.handle,endpoint=station.endpoint,lease=station.key,
                         transport=7,session='uia2-7',generation='G',events=events)
+            if mode.startswith('managed-'):
+                result['lifetime']=dict(challenge=station.watch,opened=1,started=2)
+                if op=='terminal':result['lifetime'].update(deleted=3,dead=4)
+                if op=='terminal' and mode=='managed-death':del result['lifetime']['dead']
+            return result
         station.observe_android=observe_android
         station.observe=lambda *_:self.fail('unexpected legacy observation')
         stack.enter_context(patch('workbench.run_resource.host_owner',owned))
@@ -308,6 +317,16 @@ class ObservedHomeTests(unittest.TestCase):
         private=folder.with_name(folder.name+'-driver-private')
         self.assertEqual(host.activated,[command],data['errors'])
         self.assertEqual(station.events.count('installed'),2,data['errors'])
+        if mode in ('managed-replay','managed-death'):
+            self.assertEqual(code,2)
+            self.assertTrue(data['cleanup_status']['quarantined'])
+            self.assertEqual(station.events.count('launch'),int(mode=='managed-death'))
+            self.assertEqual(guest.requests,[] if mode=='managed-replay' else [POST,DELETE])
+            if mode=='managed-death':
+                self.assertTrue(data['cleanup_status']['delete_confirmed'])
+                self.assertFalse(data['cleanup_status']['helper_terminal_verified'])
+            self.assertNotIn(station.watch,json.dumps(data))
+            return
         self.assertEqual(station.events[-2:],['unbind','release'],data['errors'])
         if mode in ('wrong-peer','busy-before'):
             self.assertEqual(code,2)

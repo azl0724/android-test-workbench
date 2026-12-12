@@ -5,7 +5,9 @@ import socket
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
+from local_station_fixture import Station
+from helper_terminal_fixture import owned_end
 
 from workbench.device_lease import DeviceLease
 from workbench.guest_baseline import ServiceGeneration, wire_guard
@@ -78,30 +80,63 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(t.bind(self.ep,self.sock,7,self.end))
             self.raw.installed_on.return_value={}
             with self.assertRaises(ValueError):t.installed(self.end)
-            self.raw.installed_on.assert_called_once_with(self.ep,self.sock,7,self.key,self.end)
+            self.raw.installed_on.assert_called_once_with(self.ep,self.sock,7,self.key,ANY,self.end)
         self.assertFalse(t.current(self.ep,7,self.end))
         with self.assertRaises(ValueError),self.select():self.fail()
+
+    def test_replay_cannot_arm_peer(self):
+        with self.select():
+            t=self.ticket
+            t.bind(self.ep,self.sock,7,self.end)
+            station=Station('healthy')
+            self.raw.installed_on.side_effect=lambda *args: station.measured_batch(*args[-2:])
+            t.installed(self.end)
+            replay=station.watch
+            self.raw.installed_on.side_effect=lambda *args:station.measured_batch(replay,self.end)
+            with self.assertRaises(ValueError):t.installed(self.end)
+            with self.assertRaises(ValueError):t.installed(self.end)
+            with self.assertRaises(ValueError):t.launch_peer(self.ep,7,self.key,self.end)
+            self.raw.launch_peer.assert_not_called()
 
     def lifecycle(self,other):
         t=self.ticket
         with self.select():
             self.assertTrue(t.bind(self.ep,self.sock,7,self.end))
             args=(self.ep,7,self.key,self.end)
+            station=Station('healthy')
+            self.raw.installed_on.side_effect=lambda *args: station.measured_batch(*args[-2:])
+            t.installed(self.end)
+            first=station.watch
+            t.installed(self.end)
+            self.assertNotEqual(first,station.watch)
             h=t.launch_peer(*args)
-            self.raw.peer_instance.return_value=(h,'generation','digest')
+            self.raw.peer_instance.return_value=(h,'G','digest')
             t.peer_instance(*args)
+            events=owned_end(None,None,None)['events']
+            for e in events[:4]:e[2]=self.key
+            events[6:8]=[['peer_delete','G']]
             row=dict(instance=h,endpoint=self.ep,lease=self.key,transport=7,
-                     generation='generation',session='inner')
+                     generation='G',session='inner',events=events[:6],
+                     lifetime=dict(challenge=station.watch,opened=1,started=2))
             self.raw.observe_android.return_value=row
-            self.assertIs(t.observe_android('started',self.end),row)
+            self.assertNotIn('lifetime',t.observe_android('started',self.end))
             with self.assertRaises(ValueError):t.observe_android('terminal',self.end)
-            self.raw.observe_peer_exit.return_value=(h,'generation','inner')
+            self.raw.observe_peer_exit.return_value=(h,'G','inner')
             t.observe_peer_exit(self.end)
+            row['events']=events
+            row['lifetime'].update(deleted=3,dead=4)
             if other:
-                self.raw.observe_android.return_value=dict(row,session='other')
+                if other=='other':row['session']='other'
+                if other=='early':row['lifetime']['dead']=2
+                if other=='missing':events.pop()
+                if other=='stale':row['lifetime']['challenge']=first
                 with self.assertRaises(ValueError):t.observe_android('terminal',self.end)
+                with self.assertRaises(ValueError):t.observe_android('terminal',self.end)
+                self.assertEqual(self.raw.observe_android.call_count,2)
+                self.assertFalse(t.terminal)
             else:
-                self.assertIs(t.observe_android('terminal',self.end),row)
+                self.assertEqual(t.observe_android('terminal',self.end)['events'],events)
+                self.assertTrue(t.terminal)
                 self.raw.unbind.return_value=self.raw.release.return_value=True
                 self.assertTrue(t.unbind(self.end))
         if not other:
@@ -111,7 +146,16 @@ class SelectionTests(unittest.TestCase):
         self.raw.observe_peer_exit.assert_called_once()
 
     def test_terminal_requires_same_live_instance(self):
-        self.lifecycle(True)
+        self.lifecycle('other')
+
+    def test_death_before_deletion(self):
+        self.lifecycle('early')
+
+    def test_missing_helper_terminal(self):
+        self.lifecycle('missing')
+
+    def test_stale_observer(self):
+        self.lifecycle('stale')
 
     def test_same_instance_close(self):
         self.lifecycle(False)

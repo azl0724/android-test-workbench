@@ -26,8 +26,12 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
     core=[['cleanup_dispatch',session,nonce],['peer_delete',generation,nonce],['exit',generation]]
     if events[:len(core)]!=core:
         return False
+    return _owned_stops(events[len(core):],generation)
+
+
+def _owned_stops(events,generation):
     phases={pkg:'stop_owned' for pkg in HELPERS}
-    for event in events[len(core):]:
+    for event in events:
         if not isinstance(event,list) or len(event)!=3:
             return False
         phase,pkg,observed=event

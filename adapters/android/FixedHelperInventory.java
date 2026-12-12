@@ -28,6 +28,21 @@ public final class FixedHelperInventory {
     private static final String[] NAMES = {"io.appium.uiautomator2.server",
             "io.appium.uiautomator2.server.test", "io.appium.settings"};
 
+    /** Only for an authenticated, transport-bound invocation. The challenge
+     * correlates a read, never authenticates the caller or supplies grants. */
+    public static Map<String,Object> readBound(Context context, String challenge,
+                                               long budgetNanos) {
+        require(challenge != null && challenge.matches("[0-9a-f]{64}")
+                && budgetNanos > 0 && budgetNanos <= 15000000000L);
+        long start = SystemClock.elapsedRealtimeNanos();
+        long end = Math.addExact(start, budgetNanos);
+        Map<String,Object> result = new LinkedHashMap<>();
+        result.put("challenge", challenge);
+        result.put("components", read(context, end));
+        current(end);
+        return Collections.unmodifiableMap(result);
+    }
+
     private static void current(long end) {
         require(Build.VERSION.SDK_INT >= 28 && SystemClock.elapsedRealtimeNanos() < end
                 && !Thread.currentThread().isInterrupted()

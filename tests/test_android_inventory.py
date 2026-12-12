@@ -49,7 +49,8 @@ class InventoryTests(unittest.TestCase):
         sdk = Path(os.environ['WB_INVENTORY_SDK'])
         tools = sdk/'build-tools/34.0.0'
         run('javac','--release','8','-cp',sdk/'platforms/android-34/android.jar',
-            '-d',self.out,SRC/'FixedHelperInventory.java',SRC/'HelperSample.java')
+            '-d',self.out,SRC/'FixedHelperInventory.java',SRC/'HelperSample.java',
+            SRC/'OwnedPeerWatch.java')
         base = Path(os.environ['WB_HOST_DRIVER_RUNTIME'])/'node_modules/appium-uiautomator2-driver/node_modules'
         for pin, rel in zip(_BUILDS, (
                 'appium-uiautomator2-server/apks/appium-uiautomator2-server-v10.7.6.apk',

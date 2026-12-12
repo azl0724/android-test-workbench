@@ -47,6 +47,12 @@ class Station:
             rows[_BUILDS[0].package]['signer_sha256']='0'*64
         return rows
 
+    def measured_batch(self,challenge,end):
+        rows=self.installed(end)
+        grants={name:row.pop('authorization_ref') for name,row in rows.items()}
+        self.watch=challenge
+        return dict(challenge=challenge,components=rows),grants
+
     def observe(self,op,end):
         self.events.append(op)
         session=getattr(self,'observed_session','/session/fixture')

@@ -46,7 +46,7 @@ connection may be substituted. These remain product integration gaps.
 The runtime binds one challenge, signature, process and activation. Under
 the existing coordinator/lease, its ticket accepts only a sealed endpoint,
 the selected Unix socket and positive transport ID. Authority inventory
-calls use `installed_on(endpoint, selection, transport_id, lease_key, deadline)`
+calls use `installed_on(endpoint, selection, transport_id, lease_key, challenge, deadline)`
 on the genuine ticket, rechecking before and after; there is no ambient
 inventory fallback. The separate pinned byte measurement remains mandatory.
 Peer startup is single use even on lost reply. Instance/exit observations
@@ -256,7 +256,34 @@ line arguments nor an echoed challenge confer this authority. Both reads
 must agree with the pinned builds and the locked shell measurement. This
 comparison covers identity, not process ownership or permission to stop.
 
-#### Android inventory library (not deployed)
+#### Android inventory and peer lifetime libraries (not deployed)
+
+The issued ticket calls the authenticated reader twice, each time with a
+fresh 256-bit hex challenge. The reader calls FixedHelperInventory.readBound
+with the remaining duration in nanoseconds (at most 15 seconds), not a Mac
+clock value. Return the measured batch and the independently verified
+per-package grant map as a pair. An echoed challenge alone is not trust.
+Any incomplete read exhausts the attempt. Two equal batches are necessary,
+not sufficient: the independent build check and pinned verification still run.
+
+OwnedPeerWatch is for an already authenticated Android launch boundary
+that holds an independently verified process-lifetime remote Binder of the
+exact owned instrumentation. Arm in that process's synchronous callback
+using the second batch challenge. UID and liveness checks are vetoes only.
+The observer calls started/deleted on the same token at the actual inner
+POST/DELETE acknowledgements. It records linkToDeath separately and checks
+the token is dead at terminal. Close the watch in finally, even on abort.
+This releases only the death subscription. It never stops a package.
+Return the start/terminal maps as lifetime within observe_android. The Mac
+joins them to the same handle, generation, transport, session, immutable
+event prefix, independent exit and both stop/idle pairs. Neither Binder
+death nor DELETE alone releases a lease. Mac and Android clocks are not
+compared, and local lifetime samples do not enter public reports.
+
+No trusted callback or process-lifetime Binder has been demonstrated for
+the stock runner here. Do not use an arbitrary Binder, a PID or a wrapper
+process as that token. No IPC endpoint is introduced. A compiled library
+is not an installed reader, a first transport, or a production receipt.
 
 `adapters/android/FixedHelperInventory.read(applicationContext, deadlineNanos)`
 is a library entry for an already trusted Android reader. It has no manifest,

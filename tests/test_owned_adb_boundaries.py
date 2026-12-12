@@ -203,7 +203,7 @@ class OwnershipBoundaryTests(unittest.TestCase):
                 managed=ManagedStation(host)
                 original_import=host.imported.side_effect
                 host.imported.side_effect=lambda name: managed if name==dep._NAME else original_import(name)
-                station.installed_on=lambda ep,sock,tid,key,end: station.installed(end)
+                station.installed_on=lambda ep,sock,tid,key,c,end: station.measured_batch(c,end)
                 for name in ('launch_peer','observe_android','observe_peer_exit'):
                     setattr(station,name,Mock(side_effect=AssertionError('measurement only')))
             if mode=='bad_activation':host.sign=lambda _:b'bad'
