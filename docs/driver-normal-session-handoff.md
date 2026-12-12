@@ -17,14 +17,31 @@ then the detached signature bytes. No trailing bytes or indirect links.
 The reader has no caller-selected path, signing API or private key. Presence
 alone never changes policy. The existing independent release signature,
 compiled policy, mapped executable and separate resource verifier still have
-to match. The project supplies the process-bound station runtime. The original
-resource custodian separately supplies its reviewed, statically linked
-`WBOpenManagedStation(void)` handoff and a controlled first transport.
-Neither can be derived from this envelope. The public build intentionally
-exposes no compiler option, plugin search, FD or URL to inject that handoff.
-A private reviewed distribution defines `WB_MANAGED_CUSTODIAN` and links
-that strong symbol. Its new reference must be the existing independent
-provider, not a general signer. There is no public enrollment.
+to match. The product builds and strongly links `WBOpenManagedStation(void)`
+in every distribution. In the separate --check-build process it constructs
+the product runtime without invoking custody. This is not enrollment.
+The public builder exposes no plugin, FD, URL or runtime provider switch.
+An independently reviewed private link with `WB_MANAGED_CUSTODIAN` requires
+four C entry points: WBCustodyEnrollment, WBCustodyAuthorize, WBCustodyRedeem
+and WBCustodyRevoke. They use the CPython method ABI in station_opener.c
+and the enrollment/authorize/activate/revoke_reservation contracts below.
+These are required link inputs, not evidence of an existing issuer.
+
+After redemption, IssuedTicket carries the signed resource digest, lease
+generation and run deadline. Its one selection attempt must go through
+the sealed owner's wire guard (lease, service, then ticket generation).
+The returned socket must be the very socket on which the guard ran.
+No retry after uncertain delivery. The inventory is read from the redeemed
+ticket, not inferred from the separately pinned helper artifacts. A peer
+exit and terminal must match the observed start handle, generation and
+inner session; the router still checks the independent event stream.
+
+This first **selection** is not a wireless transport import.
+`host:tport:serial` requires an existing transport in that exact server.
+The inherited listening socket only accepts host clients. This build has
+no Android transport ingress, live PackageManager signer observer or
+independent device-side exit feed. No shared daemon, discovery or outbound
+connection may be substituted. These remain product integration gaps.
 
 The runtime binds one challenge, signature, process and activation. Under
 the existing coordinator/lease, its ticket accepts only a sealed endpoint,

@@ -197,6 +197,15 @@ class OwnershipBoundaryTests(unittest.TestCase):
         if runtime is not None or mode in ('bad_activation','replaced_active'):
             from test_station_deployment import enroll
             host=enroll(stack,home,station)
+            if mode=='sealed':
+                from workbench.station_runtime import ManagedStation
+                from workbench import station_deployment as dep
+                managed=ManagedStation(host)
+                original_import=host.imported.side_effect
+                host.imported.side_effect=lambda name: managed if name==dep._NAME else original_import(name)
+                station.installed_on=lambda ep,sock,tid,key,end: station.installed(end)
+                for name in ('launch_peer','observe_android','observe_peer_exit'):
+                    setattr(station,name,Mock(side_effect=AssertionError('measurement only')))
             if mode=='bad_activation':host.sign=lambda _:b'bad'
             if mode=='replaced_active':
                 sign=host.sign

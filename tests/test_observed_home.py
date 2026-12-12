@@ -264,9 +264,13 @@ class ObservedHomeTests(unittest.TestCase):
             station.installed_on=inventory
 
         @contextmanager
-        def selection(serial,live,end):
+        def selection(serial,live,end,*,permit=None):
             a,b=socket.socketpair()
             with a,b:
+                if permit:
+                    with permit(a,end):
+                        a.sendall(b'select')
+                    self.assertEqual(b.recv(6),b'select')
                 yield a,dict(reply='OKAY',transport_id=7),lambda limit=None:None,os.getpid()
 
         @contextmanager

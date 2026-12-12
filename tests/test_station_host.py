@@ -35,6 +35,7 @@ class StationHostTests(unittest.TestCase):
                                   str(host)],capture_output=True,timeout=105)
             self.assertEqual(built.returncode,0,built.stderr[-300:])
             self.assertIn(b'separate worker; no activation',built.stdout)
+            self.assertIn(b'product opener constructed; no custody invocation',built.stdout)
             image=host/'workbench-host'
             # Approve only the bytes in this isolated verifier test. The
             # executable itself remains unenrolled and never receives a key.

@@ -129,7 +129,8 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                     yield sock, current
 
             @contextmanager
-            def selected(serial, live, limit):
+            def selected(serial, live, limit, *, permit=None):
+                check(not sealed or callable(permit),'owned_adb_ticket_required')
                 check(type(serial) is str and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
                       and hashlib.sha256(serial.encode()).hexdigest() == lease.key,
                       'owned_adb_target')
@@ -140,7 +141,8 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                         current()
                         check(select.select([sock], [], [sock], 0) == ([], [], []),
                               'owned_adb_unexpected_reply')
-                    guard=wire_guard(lease,key,live,generation=generation,final=final)
+                    permission=(lambda until: permit(sock,until)) if permit is not None else None
+                    guard=wire_guard(lease,key,live,generation=generation,final=final,permission=permission)
                     _service(sock,'host:tport:serial:'+serial,limit,guard)
                     tid,=struct.unpack('=Q',_recv(sock,8,limit))
                     check(tid>0,'resource_transport_unconfirmed')

@@ -59,6 +59,9 @@ if sys.argv[1:] == ['--check-build']:
     if not all(callable(getattr(station,n,None)) for n in
                ('enrollment','authorize','activate','revoke_reservation','custodian_linked')):
         stop('station_builtin_identity')
+    if station.check_opener() is not True:
+        stop('station_opener_identity')
+    print('product opener constructed; no custody invocation')
     check = subprocess.run([WORKER, '-I', '-S', '-B', '-c',
         'import sys;sys.exit(int(any(x in sys.builtin_module_names for x in '
         '("_workbench_station_v1","_workbench_release_v1","workbench._mac_attended"))))'],

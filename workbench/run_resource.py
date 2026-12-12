@@ -120,8 +120,16 @@ def _peer_protocol(channel):
 @contextmanager
 def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,authorization=None):
     with ExitStack() as stack:
-        selection = (endpoint.selection(serial,live,end) if endpoint is not None else
-                     retained_selection(serial,live,lambda _:None,end))
+        from .station_runtime import IssuedTicket
+        owner=getattr(sources,'coordinator',None)
+        ticket=getattr(owner,'ticket',None)
+        if type(ticket) is IssuedTicket:
+            if owner.authority is not ticket.generation or owner.state!='ready':
+                raise ValueError('driver_station_binding')
+            selection=ticket.selection(endpoint,lease,serial,live,end)
+        else:
+            selection = (endpoint.selection(serial,live,end) if endpoint is not None else
+                         retained_selection(serial,live,lambda _:None,end))
         sock,reply,guard,_=stack.enter_context(selection)
         tid=reply.get('transport_id')
         if reply.get('reply')!='OKAY' or type(tid)!=int or not 0<tid<2**64:

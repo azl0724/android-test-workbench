@@ -3,6 +3,8 @@
 The opener is linked into that host. No station factory is selected from
 Python configuration. This module issues neither signatures nor tickets.
 """
+from contextlib import contextmanager
+import hashlib
 import json
 import math
 import os
@@ -44,6 +46,8 @@ class ManagedStation:
             require(self.phase=='new')
             self.phase='issuing'
             self.claim=(claim[8],claim[13],claim[14])
+            self.run_ns=claim[16]
+            self.lease_identity=claim[17]
             self.body=body
             self.deadline=deadline
         signature=self.provider.authorize(body,deadline)
@@ -62,7 +66,7 @@ class ManagedStation:
         # The independent custodian atomically redeems; the outer deployment
         # has already verified the signature and current exclusive lease.
         raw=self.provider.activate(body,signature,deadline)
-        ticket=OwnedTicket(raw,self.claim[1])
+        ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity)
         with self.lock:
             require(self.phase=='redeeming' and time.monotonic()<deadline)
             self.phase='active'
@@ -189,3 +193,124 @@ class OwnedTicket:
         require(self.pid==os.getpid() and self.phase not in ('closed','revoking'))
         self.phase='revoking'
         return self.raw.revoke() is True
+
+
+class IssuedTicket(OwnedTicket):
+    """Product side of a redeemed intent. No discovery or network connect."""
+    def __init__(self,raw,key,resource,run_ns,identity):
+        super().__init__(raw,key)
+        self.resource,self.run_ns=resource,run_ns
+        self.identity=identity
+        self.once=threading.Lock()
+        self.first=None
+        self.peer_generation=self.session=None
+        self.exited=False
+        self.armed=False
+
+    def ready(self,end):
+        require(not self.armed)
+        for name in ('installed_on','bind','current','launch_peer','unbind','release','revoke'):
+            require(callable(getattr(self.raw,name,None)))
+        self.armed=super().ready(end)
+        return self.armed
+
+    def check(self,end):
+        super().check(end)
+        require(int(end*1e9)<=self.run_ns)
+
+    @contextmanager
+    def selection(self,endpoint,lease,serial,live,end):
+        self.check(end)
+        require(self.armed and type(endpoint) is _Endpoint and endpoint.sealed is True
+                and endpoint.address[0]=='sealed-unix'
+                and endpoint.generation is not self.generation
+                and hashlib.sha256(serial.encode()).hexdigest()==self.resource
+                and self.phase=='new' and self.once.acquire(blocking=False))
+        def validate(limit):
+            require(type(self.identity) is list and len(self.identity)==9
+                    and all(type(v) is int for v in self.identity[1:])
+                    and self.identity==['workbench.held-lease/1',*lease.bind_station()]
+                    and lease.acquired
+                    and not lease.finished and lease.key==self.resource
+                    and lease.verification_key==self.key and self.phase=='new')
+            self.check(limit)
+
+        dispatched=None
+        @contextmanager
+        def permit(sock,limit):
+            # wire_guard already holds the lease and foreground ADB generation.
+            nonlocal dispatched
+            with self.generation.sending(limit):
+                validate(limit)
+                require(dispatched is None and type(sock) is socket.socket
+                        and sock.family==socket.AF_UNIX and sock.fileno()>=0)
+                dispatched=sock
+                yield
+
+        with endpoint.selection(serial,live,end,permit=permit) as result:
+            sock,reply,guard,_=result
+            tid=reply.get('transport_id')
+            with lease._claim_lock(end,time.monotonic), endpoint.generation.sending(end), self.generation.sending(end):
+                guard(end)
+                validate(end)
+                require(sock is dispatched and reply.get('reply')=='OKAY'
+                        and type(tid) is int and 0<tid<2**64)
+                self.first=(endpoint,sock,tid)
+            try:
+                yield result
+            finally:
+                self.first=None
+
+    def bind(self,endpoint,sock,tid,end):
+        require(self.first is not None and self.first[0] is endpoint
+                and self.first[1] is sock and self.first[2]==tid)
+        return super().bind(endpoint,sock,tid,end)
+
+    def current(self,endpoint,tid,end):
+        return self.first is not None and super().current(endpoint,tid,end)
+
+    def installed(self,end):
+        # Read once per side of the separate byte measurement. Keep the
+        # independently reported values, never fill a missing field from pins.
+        from .helper_admission import PACKAGES
+        rows=super().installed(end)
+        require(type(rows) is dict and set(rows)==set(PACKAGES))
+        for row in rows.values():
+            require(type(row) is dict and type(row.get('version_code')) is int
+                    and type(row.get('signer_sha256')) is str
+                    and type(row.get('installed_apk_sha256s')) is list
+                    and len(row['installed_apk_sha256s'])==1)
+        self.check(end)
+        return rows
+
+    def peer_instance(self,endpoint,tid,key,end):
+        handle,g,digest=super().peer_instance(endpoint,tid,key,end)
+        self.check(end)
+        require(type(g) is str and g.strip() and self.peer_generation in (None,g))
+        self.peer_generation=g
+        return handle,g,digest
+
+    def observe_android(self,op,end):
+        require(self.handle is not None and self.peer_generation is not None
+                and ((op=='started' and self.session is None and not self.exited)
+                     or (op=='terminal' and self.exited)))
+        row=super().observe_android(op,end)
+        endpoint,_,tid=self.context(end)
+        require(type(row) is dict and row.get('instance') is self.handle
+                and row.get('endpoint') is endpoint and row.get('lease')==self.key
+                and type(row.get('transport')) is int and row['transport']==tid
+                and row.get('generation')==self.peer_generation
+                and type(row.get('session')) is str and row['session'].strip())
+        if op=='started':
+            self.session=row['session']
+        else:
+            require(row['session']==self.session)
+        return row
+
+    def observe_peer_exit(self,end):
+        require(self.session is not None and not self.exited)
+        handle,g,sid=super().observe_peer_exit(end)
+        self.context(end)
+        require(g==self.peer_generation and sid==self.session)
+        self.exited=True
+        return handle,g,sid
