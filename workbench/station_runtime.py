@@ -25,8 +25,19 @@ def require(ok):
         raise ValueError('station_runtime_binding')
 
 
+def _activation_frame(body, signature, ack):
+    # Only fixed length commitments leave the Mac with the detached proof.
+    # No resource, lease descriptor, local deadline or Python handle.
+    require(type(body) is bytes and 0<len(body)<=16384
+            and type(signature) is bytes and 0<len(signature)<=1024
+            and type(ack) is bytes and 0<len(ack)<=1024)
+    return (b'WBR1'+hashlib.sha256(body).digest()+hashlib.sha256(signature).digest()
+            +len(ack).to_bytes(2,'big')+ack)
+
+
 class ManagedStation:
-    def __init__(self, provider):
+    def __init__(self, provider, sealed=False):
+        self.sealed=sealed
         self.provider=provider
         self.pid=os.getpid()
         self.lock=threading.Lock()
@@ -112,8 +123,15 @@ class ManagedStation:
             require(self.phase=='redeeming' and time.monotonic()<deadline)
             with _check_dispatch('redeem',body,deadline,json.loads(body),self.enrolled):
                 self.phase='dispatched'
-        raw=activate(body,signature,deadline)
-        ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity)
+        result=activate(body,signature,deadline)
+        if self.sealed:
+            require(type(result) is tuple and len(result)==2)
+            raw,ack=result
+            frame=_activation_frame(body,signature,ack)
+        else:
+            raw,frame=result,None
+        ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity,
+                            activation=frame)
         with self.lock:
             if self.phase=='dispatched' and time.monotonic()<deadline:
                 self.ticket=ticket
@@ -296,7 +314,7 @@ class OwnedTicket:
 
 class IssuedTicket(OwnedTicket):
     """Product side of a redeemed intent. No discovery or network connect."""
-    def __init__(self,raw,key,resource,run_ns,identity):
+    def __init__(self,raw,key,resource,run_ns,identity,*,activation=None):
         super().__init__(raw,key)
         self.resource,self.run_ns=resource,run_ns
         self.identity=identity
@@ -308,6 +326,8 @@ class IssuedTicket(OwnedTicket):
         self.armed=False
         self.reads=0
         self._reading=False
+        self._activation=activation
+        self._needs_activation=activation is not None
         self.inventory=None
         self.watch=None
         self.started=None
@@ -423,8 +443,17 @@ class IssuedTicket(OwnedTicket):
             self._reading=True  # An incomplete batch is spent, not evidence.
         challenge=secrets.token_hex(32)
         read=self.raw.installed_on
-        self.check(end)
-        reply=read(*context,self.key,challenge,end)
+        self.context(end)
+        with self._evidence(end):
+            frame,self._activation=self._activation,None
+            require((frame is not None)==(phase==0 and self._needs_activation))
+        # Only the first read on the selected ticket carries activation.
+        # A legacy transport rejecting the extra argument is never retried.
+        if frame is not None:
+            require(phase==0)
+            reply=read(*context,self.key,frame,challenge,end)
+        else:
+            reply=read(*context,self.key,challenge,end)
         self.context(end)
         require(type(reply) is tuple and len(reply)==2)
         batch,grants=reply

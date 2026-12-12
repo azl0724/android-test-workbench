@@ -12,7 +12,7 @@ PyObject *WBOpenManagedStation(void) {
     if (!port) return NULL;
     PyObject *module = PyImport_ImportModule("workbench.station_runtime");
     PyObject *cls = module ? PyObject_GetAttrString(module, "ManagedStation") : NULL;
-    PyObject *station = cls ? PyObject_CallOneArg(cls, port) : NULL;
+    PyObject *station = cls ? PyObject_CallFunctionObjArgs(cls, port, Py_True, NULL) : NULL;
     Py_XDECREF(cls);
     Py_XDECREF(module);
     Py_DECREF(port);

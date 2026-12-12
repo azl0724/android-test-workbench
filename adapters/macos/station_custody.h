@@ -19,7 +19,9 @@ extern const WBResourceAuthority WBEnrolledAuthority;
  * as a redeemer. Inputs are borrowed, exact objects from the reservation.
  * The same independent issuer must atomically consume the intent once,
  * subject to its cancellation fence and deadline. Return a new reference
- * to that same ticket only on success. No Android or transport operations. */
+ * to that same ticket only on success. In the sealed WB_SERVER_DECISIONS
+ * build return (same ticket, exact verified redeem acknowledgement).
+ * No Android or transport operations. */
 PyObject *WBConfirmRedemption(PyObject *intent, PyObject *signature,
                               PyObject *ticket, double end);
 #endif

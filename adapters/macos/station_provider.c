@@ -58,11 +58,20 @@ static PyObject *request(WBOperation op, PyObject *body, PyObject *sig,
         WBEnrolledAuthority.public_pem, op==WB_REDEEM?"redeem":"cancel",
         body, sig ? sig : Py_None, reply, end);
     Py_DECREF(module);
-    Py_DECREF(reply);
-    if (!ok) return unconfirmed();
+    if (!ok) goto fail;
     int confirmed=ok==Py_True;
     Py_DECREF(ok);
-    if (!confirmed || !current(end)) return unconfirmed();
+    if (!confirmed || !current(end)) goto fail;
+#ifdef WB_SERVER_DECISIONS
+    /* Preserve the exact independently verified response. Never re-request
+     * it, synthesize one from the ticket, or expose the raw intent. */
+    if (op==WB_REDEEM) {
+        PyObject *result=PyTuple_Pack(2,ticket,reply);
+        Py_DECREF(reply);
+        return result;
+    }
+#endif
+    Py_DECREF(reply);
     return Py_NewRef(op==WB_REDEEM ? ticket : Py_True);
 fail:
     Py_DECREF(reply);

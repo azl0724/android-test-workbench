@@ -137,7 +137,16 @@ PyObject *WBCustodyRedeem(PyObject *self, PyObject *args) {
     Py_DECREF(decision);
 #endif
     PyObject *confirmed=WBConfirmRedemption(body,signature,ticket,end);
-    int ok=confirmed && confirmed==ticket && !PyBool_Check(confirmed)
+#ifdef WB_SERVER_DECISIONS
+    int same=confirmed && PyTuple_CheckExact(confirmed) && PyTuple_GET_SIZE(confirmed)==2
+        && PyTuple_GET_ITEM(confirmed,0)==ticket
+        && PyBytes_CheckExact(PyTuple_GET_ITEM(confirmed,1))
+        && PyBytes_GET_SIZE(PyTuple_GET_ITEM(confirmed,1))>0
+        && PyBytes_GET_SIZE(PyTuple_GET_ITEM(confirmed,1))<=1024;
+#else
+    int same=confirmed && confirmed==ticket;
+#endif
+    int ok=same && !PyBool_Check(ticket)
         && timely(s,end) && s->phase==REDEEMING && slot(self)==s;
 #ifdef WB_SERVER_DECISIONS
     if (ok) {

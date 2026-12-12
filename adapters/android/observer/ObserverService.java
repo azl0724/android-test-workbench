@@ -56,11 +56,17 @@ public final class ObserverService extends Service {
     // Internal worker entry for an already redeemed local owner, never an Intent API.
     // The caller must close on revocation and independently validate both batches.
     static Binding bindInventory(Context owner, long end) {
+        return bindInventory(owner, end, binding -> {});
+    }
+
+    static Binding bindInventory(Context owner, long end,
+                                 java.util.function.Consumer<Binding> register) {
         Context app = owner.getApplicationContext();
         require(OBSERVER.equals(app.getPackageName()) && Looper.myLooper() != Looper.getMainLooper()
                 && end > now() && end - now() <= TimeUnit.SECONDS.toNanos(30));
         Binding binding = new Binding(app, end);
         try {
+            register.accept(binding);
             binding.connect();
             return binding;
         } catch (InterruptedException interrupted) {
@@ -109,10 +115,12 @@ public final class ObserverService extends Service {
         }
 
         private void connect() throws InterruptedException {
-            require(now() < end);
+            require(!closed && now() < end);
             Intent intent = new Intent().setComponent(component);
             boolean bound;
-            require(now() < end);
+            synchronized (this) {
+                require(!closed && now() < end);
+            }
             try {
                 bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE);
             } finally {
@@ -266,7 +274,7 @@ public final class ObserverService extends Service {
             }
         }
 
-        private <T extends Throwable> T failed(T primary) {
+        <T extends Throwable> T failed(T primary) {
             retire();
             // A callback may own teardown even when connect never returned a Binding.
             // Read status first so a racing completion is visible via either path.
