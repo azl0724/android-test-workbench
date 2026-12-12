@@ -15,6 +15,13 @@ typedef struct {
 } WBResourceAuthority;
 #ifdef WB_MANAGED_CUSTODIAN
 extern const WBResourceAuthority WBEnrolledAuthority;
+/* Separate strong symbol: an older reserve/cancel-only object must not link
+ * as a redeemer. Inputs are borrowed, exact objects from the reservation.
+ * The same independent issuer must atomically consume the intent once,
+ * subject to its cancellation fence and deadline. Return a new reference
+ * to that same ticket only on success. No Android or transport operations. */
+PyObject *WBConfirmRedemption(PyObject *intent, PyObject *signature,
+                              PyObject *ticket, double end);
 #endif
 
 int WBHasCustody(void);

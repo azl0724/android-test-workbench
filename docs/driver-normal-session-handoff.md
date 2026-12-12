@@ -51,6 +51,27 @@ does **not** set custodian_linked. An independently reviewed private link
 with `WB_MANAGED_CUSTODIAN` requires the immutable WBEnrolledAuthority
 record in station_custody.h. No such deployment record is in this tree.
 
+**Proposed private link change (requires independent review).** The same
+enrolled authority must also define the strong symbol
+`WBConfirmRedemption(intent, signature, ticket, end)`. A reserve/cancel-only
+object is insufficient. The native slot calls this once, after the host's
+two signature checks, using only the exact objects it retained. The issuer
+must atomically match and consume its still-live reservation, using the
+same cancellation fence as reserve and cancel, within the original deadline.
+This is a local bounded operation under the lease, never a device invocation.
+Return a new reference to the exact ticket, not a flag or replacement.
+A lost, late, cancelled or mismatched reply spends the attempt without
+publishing the ticket. Cancellation remains by original intent, even if
+the issuer already consumed it. Object identity is not a signature.
+
+This commit does not provision that symbol or a device-side channel.
+The returned ticket must still bind the selected socket and generation.
+Only a separately authenticated owner in the Observer process can consume
+the two installed_on challenges, verify their grants, and deliver the
+single Bundle to the fixed runner while propagating expiry and revocation.
+The Mac deadline is not an Android elapsed-realtime timestamp. Neither
+the ticket nor a caller-supplied deadline is an Android launch credential.
+
 The resource owner must supply the pre-approved resource digest, exact grant
 and public verifier, plus the independent issuer's reserve/cancel operations.
 Reserve must check the precise scope, original launcher and lease, retain

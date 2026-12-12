@@ -20,7 +20,7 @@ int WBHasCustody(void) {
 typedef struct {
     pid_t owner;
     PyInterpreterState *interp;
-    enum { FRESH, REQUESTING, HELD, SPENT, CANCELLED } phase;
+    enum { FRESH, REQUESTING, HELD, REDEEMING, SPENT, CANCELLED } phase;
     double end;
     PyObject *intent, *identity, *reservation, *clock;
 } Slot;
@@ -110,12 +110,26 @@ PyObject *WBCustodyRedeem(PyObject *self, PyObject *args) {
     if (!s || !PyArg_ParseTuple(args,"OOd",&body,&signature,&end)
         || !timely(s,end) || s->phase!=HELD || end>s->end || body!=s->intent
         || signature!=PyTuple_GET_ITEM(s->reservation,0)) return lost();
-    /* Same in-memory objects, after both signature checks, not reloaded
-     * strings. Spend before publishing, including on lost return. */
-    s->phase=SPENT;
-    PyObject *ticket=Py_NewRef(PyTuple_GET_ITEM(s->reservation,1));
-    Py_CLEAR(s->reservation);
-    return ticket;
+#ifdef WB_MANAGED_CUSTODIAN
+    /* Irreversible even if the issuer loses its reply. Keep the pair alive
+     * across a concurrent cancel, which may clear the slot during the call. */
+    s->phase=REDEEMING;
+    PyObject *pair=s->reservation;
+    s->reservation=NULL;
+    PyObject *ticket=PyTuple_GET_ITEM(pair,1);
+    PyObject *confirmed=WBConfirmRedemption(body,signature,ticket,end);
+    int ok=confirmed && confirmed==ticket && !PyBool_Check(confirmed)
+        && timely(s,end) && s->phase==REDEEMING && slot(self)==s;
+    if (s->phase==REDEEMING) s->phase=SPENT;
+    Py_DECREF(pair);
+    if (!ok) {
+        Py_XDECREF(confirmed);
+        return lost();
+    }
+    return confirmed;
+#else
+    return lost();
+#endif
 }
 
 PyObject *WBCustodyRevoke(PyObject *self, PyObject *args) {

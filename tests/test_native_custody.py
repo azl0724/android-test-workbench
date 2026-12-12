@@ -20,6 +20,8 @@ MAC = ROOT/'adapters/macos'
 # launcher's public-key verification or provide the Android ticket methods.
 SOURCE = r'''
 #include "station_custody.h"
+#include <string.h>
+#include <unistd.h>
 static PyObject *requests;
 static PyObject *reserve(PyObject *body, double deadline) {
     if (requests) { PyErr_SetString(PyExc_RuntimeError, "duplicate"); return NULL; }
@@ -35,6 +37,24 @@ const WBResourceAuthority WBEnrolledAuthority = {
     "0000000000000000000000000000000000000000000000000000000000000000",
     "test-slot", "no-key", reserve, cancel
 };
+static int redemptions;
+int count_redemptions(void) { return redemptions; }
+PyObject *WBConfirmRedemption(PyObject *body, PyObject *proof, PyObject *ticket, double end) {
+    redemptions++;
+    if (body!=requests || ticket!=Py_Ellipsis || !PyBytes_CheckExact(proof)) Py_RETURN_NONE;
+    if (strstr(PyBytes_AS_STRING(body),"wrong-object")) return PyDict_New();
+    if (strstr(PyBytes_AS_STRING(body),"deny")) Py_RETURN_FALSE;
+    if (strstr(PyBytes_AS_STRING(body),"lost")) {
+        PyErr_SetString(PyExc_TimeoutError,"missing reply");
+        return NULL;
+    }
+    if (strstr(PyBytes_AS_STRING(body),"wait")) {
+        Py_BEGIN_ALLOW_THREADS
+        usleep(100000);
+        Py_END_ALLOW_THREADS
+    }
+    return Py_NewRef(ticket);
+}
 '''
 
 
@@ -48,7 +68,9 @@ class NativeSlotTests(unittest.TestCase):
         subprocess.run(['/usr/bin/xcrun','clang','-bundle','-undefined','dynamic_lookup',
                         '-DWB_MANAGED_CUSTODIAN','-I'+str(MAC),'-I'+sysconfig.get_path('include'),
                         str(MAC/'station_custody.c'),str(src),'-o',str(library)],check=True,timeout=30)
-        port=ctypes.PyDLL(str(library)).WBNewCustodyPort
+        lib=ctypes.PyDLL(str(library))
+        port=lib.WBNewCustodyPort
+        port.redemptions=lib.count_redemptions
         port.restype=ctypes.py_object
         port.argtypes=[]
         return port
@@ -312,6 +334,37 @@ class NativeSlotTests(unittest.TestCase):
                     self.assertEqual(phase,'draining' if expired else 'unconfirmed' if lost else 'revoked')
                     self.assertEqual(bool(errors),lost or expired)
                     self.assertEqual(stops[0][0],ms==5)
+
+    def test_issuer_redemption_fence(self):
+        with tempfile.TemporaryDirectory() as d, ThreadPoolExecutor(1) as pool:
+            port=self.port_factory(Path(d))
+            for mode in ('wrong-object','deny','lost','wait-expire','wait-cancel','healthy'):
+                with self.subTest(mode=mode):
+                    p=port()
+                    claim=[0]*18
+                    claim[8],claim[13],claim[14]='0'*64,'lease',mode
+                    body=json.dumps(claim).encode()
+                    end=time.monotonic()+2
+                    proof=p.authorize(body,end)
+                    before=port.redemptions()
+                    limit=time.monotonic()+.04 if mode=='wait-expire' else end
+                    result=pool.submit(p.activate,body,proof,limit)
+                    def cancel():
+                        return p.revoke_reservation(claim[8],claim[13],mode,end)
+                    if mode=='wait-cancel':
+                        while port.redemptions()==before and time.monotonic()<end:
+                            time.sleep(.001)
+                        self.assertFalse(result.done())
+                        self.assertIs(cancel(),True)
+                    if mode=='healthy':
+                        self.assertIs(result.result(timeout=2),Ellipsis)
+                    else:
+                        with self.assertRaises(TimeoutError if mode=='lost' else ValueError):
+                            result.result(timeout=2)
+                    with self.assertRaises(ValueError):p.activate(body,proof,end)
+                    self.assertEqual(port.redemptions(),before+1)
+                    if mode!='wait-cancel':self.assertIs(cancel(),True)
+                    with self.assertRaises(ValueError):cancel()
 
     def test_private_slot(self):
         with tempfile.TemporaryDirectory() as d:
