@@ -82,7 +82,31 @@ or null respectively. H is raw-byte SHA-256 lowercase hex. The independent
 implementation must enforce its deadline, release the GIL for any waiting
 and make cancellation effective even across lost replies.
 
-The exchange is not a device-side channel.
+The product host additionally builds the local custody decision server
+(`WB_SERVER_DECISIONS`). One private native slot owns one transaction. It
+durably claims the lease after the external reserve reply, checks the
+reservation signature and the live deployment at reservation, consumption
+and delivery, and fences the retained generation before external cancel.
+The consumption transition precedes the independent redeem call; missing
+acknowledgement never reopens that transition. Only the native slot can
+advance to delivery after the verified same-object reply. The decision
+server is not a signer or a replacement for the external exchange.
+
+The exchange is not a device-side channel. Its return type includes a local
+Python object; neither that object nor the lease tuple belongs in a Bundle.
+The detached observer builds a package-private verifier (`RedemptionProof`)
+for the existing redeem acknowledgement bytes (RSA or EC). The authenticated
+owner must independently know the enrolled public key and expected pair of
+digests. Neither a key from the message nor a valid historical signature
+establishes a live lease. The native client consumes the acknowledgement;
+the existing contract does not deliver an independent copy to Android.
+Before activation, the independent issuer must deliver that copy to the
+authenticated in-process owner, with a single-use reservation, live
+revocation and a trusted local deadline. A host monotonic timestamp cannot
+be compared with Android elapsed realtime. No exported component, launch
+API, trust root or approval is added here. Verification alone never binds
+the service or issues a runner Bundle.
+
 The returned ticket must still bind the selected socket and generation.
 Only a separately authenticated owner in the Observer process can consume
 the two installed_on challenges, verify their grants, and deliver the

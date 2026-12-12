@@ -15,7 +15,7 @@ MAC = ROOT/'adapters/macos'
 MODULES = """
 __init__.py __main__.py _darwin_image_worker.py android.py appium_build_reader.mjs
 appium_build_reader.py attended_identity.py build_attended.py cli.py compare.py
-component_commit.py component_journal.py device_lease.py driver_entry.py
+component_commit.py component_journal.py custody_server.py device_lease.py driver_entry.py
 driver_errors.py driver_runtime.py driver_runtime_pin.json driver_session.py
 driver_toolchain_pin.json explore.py guest_baseline.py helper_admission.py
 helper_terminal.py identity_observation.py lease_recovery.py lifecycle_evidence.py
@@ -115,7 +115,7 @@ def build(out):
         subprocess.run(['/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc',
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
                         str(MAC/'station_main.c'), str(MAC/'station_release.c'), str(MAC/'station_runtime.c'),
-                        '-DWB_MANAGED_CUSTODIAN', str(MAC/'station_opener.c'),
+                        '-DWB_MANAGED_CUSTODIAN', '-DWB_SERVER_DECISIONS', str(MAC/'station_opener.c'),
                         str(MAC/'station_custody.c'), str(MAC/'station_provider.c'),
                         str(MAC/'mac_attended.m'), str(prefix/'Python'),
                         '-framework','Foundation','-framework','LocalAuthentication',

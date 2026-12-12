@@ -22,7 +22,7 @@ typedef struct {
     PyInterpreterState *interp;
     enum { FRESH, REQUESTING, HELD, REDEEMING, SPENT, CANCELLED } phase;
     double end;
-    PyObject *intent, *identity, *reservation, *clock;
+    PyObject *intent, *identity, *reservation, *clock, *server;
 } Slot;
 
 static PyObject *lost(void) {
@@ -98,6 +98,16 @@ PyObject *WBCustodyAuthorize(PyObject *self, PyObject *args) {
         Py_DECREF(pair);
         return lost();
     }
+#ifdef WB_SERVER_DECISIONS
+    PyObject *decision=PyObject_CallMethod(s->server,"reserve","OOOd",body,
+        PyTuple_GET_ITEM(pair,0),PyTuple_GET_ITEM(pair,1),end);
+    if (decision!=Py_None || !timely(s,end) || s->phase!=REQUESTING) {
+        Py_XDECREF(decision);
+        Py_DECREF(pair);
+        return lost();
+    }
+    Py_DECREF(decision);
+#endif
     s->reservation=pair;
     s->phase=HELD;
     return Py_NewRef(PyTuple_GET_ITEM(pair,0));
@@ -117,9 +127,25 @@ PyObject *WBCustodyRedeem(PyObject *self, PyObject *args) {
     PyObject *pair=s->reservation;
     s->reservation=NULL;
     PyObject *ticket=PyTuple_GET_ITEM(pair,1);
+#ifdef WB_SERVER_DECISIONS
+    PyObject *decision=PyObject_CallMethod(s->server,"redeem","OOOd",body,signature,ticket,end);
+    if (decision!=Py_None || !timely(s,end) || s->phase!=REDEEMING) {
+        Py_XDECREF(decision);
+        Py_DECREF(pair);
+        return lost();
+    }
+    Py_DECREF(decision);
+#endif
     PyObject *confirmed=WBConfirmRedemption(body,signature,ticket,end);
     int ok=confirmed && confirmed==ticket && !PyBool_Check(confirmed)
         && timely(s,end) && s->phase==REDEEMING && slot(self)==s;
+#ifdef WB_SERVER_DECISIONS
+    if (ok) {
+        PyObject *delivery=PyObject_CallMethod(s->server,"deliver","OOOd",body,signature,ticket,end);
+        ok=delivery==Py_None && timely(s,end) && s->phase==REDEEMING;
+        Py_XDECREF(delivery);
+    }
+#endif
     if (s->phase==REDEEMING) s->phase=SPENT;
     Py_DECREF(pair);
     if (!ok) {
@@ -142,8 +168,37 @@ PyObject *WBCustodyRevoke(PyObject *self, PyObject *args) {
         || PyUnicode_Compare(key,PyTuple_GET_ITEM(s->identity,1))
         || PyUnicode_Compare(nonce,PyTuple_GET_ITEM(s->identity,2))) return lost();
     s->phase=CANCELLED;
+#ifdef WB_SERVER_DECISIONS
+    /* Stop locally before requesting external cancellation. Do not wait
+     * for drain ahead of a possibly ambiguous issuer reservation. */
+    PyObject *fence=PyObject_CallMethod(s->server,"fence","O",s->intent);
+    if (fence && fence!=Py_None) {
+        Py_CLEAR(fence);
+        lost();
+    }
+    PyObject *failure=fence ? NULL : PyErr_GetRaisedException();
+    Py_XDECREF(fence);
+    if (!timely(s,end)) {
+        if (failure) PyErr_SetRaisedException(failure);
+        return lost();
+    }
+#else
     if (!timely(s,end)) return lost();
+#endif
     PyObject *ack=authority()->cancel(s->intent,end);
+#ifdef WB_SERVER_DECISIONS
+    if (failure) {
+        if (!ack && PyErr_Occurred()) PyException_SetContext(failure,PyErr_GetRaisedException());
+        Py_XDECREF(ack);
+        PyErr_SetRaisedException(failure);
+        return NULL;
+    }
+    if (ack==Py_True) {
+        PyObject *decision=PyObject_CallMethod(s->server,"cancel","Od",s->intent,end);
+        if (decision!=Py_None) { Py_XDECREF(decision); Py_DECREF(ack); return lost(); }
+        Py_DECREF(decision);
+    }
+#endif
     if (!ack) return lost();
     int ok=ack==Py_True;
     Py_DECREF(ack);
@@ -167,6 +222,7 @@ static int clear(PyObject *m) {
         Py_CLEAR(s->identity);
         Py_CLEAR(s->reservation);
         Py_CLEAR(s->clock);
+        Py_CLEAR(s->server);
     }
     return 0;
 }
@@ -189,5 +245,13 @@ PyObject *WBNewCustodyPort(void) {
         Py_DECREF(time);
     }
     if (!s->clock) { Py_DECREF(m); return NULL; }
+#ifdef WB_SERVER_DECISIONS
+    PyObject *module=PyImport_ImportModule("workbench.custody_server");
+    if (module) {
+        s->server=PyObject_CallMethod(module,"CustodyServer",NULL);
+        Py_DECREF(module);
+    }
+    if (!s->server) { Py_DECREF(m); return NULL; }
+#endif
     return m;
 }
