@@ -97,7 +97,8 @@ def _target_nodes(device, package):
     foreground = getattr(device, "foreground", None)
     if foreground is not None and foreground() != package:
         raise Blocked("前台应用与测试目标不符")
-    nodes = [n for n in ET.fromstring(device.source()).iter()
+    xml = device.observe_home() if getattr(device,'observed_home',False) is True else device.source()
+    nodes = [n for n in ET.fromstring(xml).iter()
              if n.get("package") and n.get("displayed") != "false"]
     if any(n.get("package") not in {package, "com.android.systemui"} for n in nodes):
         raise Blocked("外部应用、输入法或系统窗口覆盖页面")
@@ -110,6 +111,16 @@ def _target_nodes(device, package):
 def _target_description(selector):
     key, value = next(iter(selector.items()))
     return f"{ATTR[key]}={value!r}"
+
+
+def _assertion_receipt(device, op, selector):
+    hook=getattr(device,'assertion_receipt',None)
+    if not callable(hook):
+        return None  # Compatibility: no provenance is invented for legacy devices.
+    receipt=hook(op,selector)
+    if not isinstance(receipt,dict):
+        raise Blocked('assertion_observation_receipt_missing')
+    return receipt
 
 
 def _wait(device, package, op, selector, timeout):
@@ -125,11 +136,11 @@ def _wait(device, package, op, selector, timeout):
             matched = any(n.get(attr) == value for n in nodes)
             if op == "expect_absent":
                 if not matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时目标仍然可见"
             else:
                 if matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时未发现指定的可见节点"
             outcome = Blocked if op == "require" else Mismatch
         except Blocked as error:
@@ -160,22 +171,46 @@ def _attempt(device, package, rule, number, evidence):
         if "env" in input_spec and not os.environ.get(input_spec["env"]):
             return dict(record, status="blocked", actual="测试输入的环境变量未设置")
     try:
-        record["steps"].append("保留数据并重启应用")
-        device.restart()
+        if getattr(device,'observed_home',False) is True:
+            record["steps"].append("核对当前首页（未重启）")
+            # _target_nodes validates the home anchor in the assertion
+            # snapshot (also on polls), not in a separate pre-read.
+        else:
+            record["steps"].append("保留数据并重启应用")
+            device.restart()
         for pos, step in enumerate(rule["steps"], start=1):
             op, value = next(iter(step.items()))
             record.update(step=pos, operation=op)
             record["steps"].append(_describe_step(step))
             if op in ASSERTIONS | {"require"}:
-                _wait(device, package, op, value, rule.get("timeout", 5))
+                receipt=_wait(device, package, op, value, rule.get("timeout", 5))
+                if isinstance(receipt,dict):
+                    record.setdefault('assertions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "input":
                 has_input = True
                 data = os.environ[value["env"]] if "env" in value else value["value"]
                 device.input(value["selector"], data)
             elif op == "tap":
-                device.tap(value)
+                receipt=device.tap(value)
+                if isinstance(receipt,dict):
+                    record.setdefault('actions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "scroll":
                 device.scroll(value)
+                reader = getattr(device, 'scroll_receipt', None)
+                if callable(reader):
+                    receipt = reader(value)
+                    if not isinstance(receipt, dict):
+                        raise Blocked('scroll_action_receipt_missing')
+                    record.setdefault('actions', []).append(dict(step=pos,receipt=receipt))
+            elif op == "back":
+                action = getattr(device, 'rule_back', None)
+                if callable(action):
+                    receipt = action()
+                    if not isinstance(receipt, dict):
+                        raise Blocked('back_action_receipt_missing')
+                    record.setdefault('navigation_actions', []).append(dict(step=pos,receipt=receipt))
+                else:
+                    device.back()
             else:
                 getattr(device, op)()
     except Mismatch as error:
@@ -196,7 +231,7 @@ def _attempt(device, package, rule, number, evidence):
 
 
 def run_rules(device, package, rules, *, repeats=1, evidence=None):
-    """Restart without clearing app data for each attempt and aggregate actual observations."""
+    """Restart by default; an explicit observed-home task checks the current page instead."""
     validate_rules(rules)
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")

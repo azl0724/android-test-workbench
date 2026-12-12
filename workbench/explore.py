@@ -132,7 +132,7 @@ def _navigation_structure(node, kids, parents):
                            for ident in identifiers)
 
 
-def _screen(xml, package):
+def _screen(xml, package, *, preferred_entry=None):
     root = ET.fromstring(xml)
     visible = []
     parents = {}
@@ -186,8 +186,13 @@ def _screen(xml, package):
                                               if (v := n.get(attr, "").strip())))
         rid = node.get("resource-id", "")
         label = (descendant_labels or [rid or node.get("class") or "无标识入口"])[0]
-        selector = next(({key: node.get(attr)} for key, attr in _FIELDS
-                         if counts[key][node.get(attr)] == 1), None)
+        selectors = [{key: node.get(attr)} for key, attr in _FIELDS
+                     if counts[key][node.get(attr)] == 1]
+        selector = selectors[0] if selectors else None
+        # Only rank unique aliases on this very node, before dispatch.
+        # Keep every label and id for the independent risk checks below.
+        if preferred_entry is not None and len(selectors) > 1:
+            selector = next((s for s in selectors if preferred_entry({"tap": s})), selector)
         if not selector:
             selector = next(({key: n.get(attr)} for n in kids[1:] for key, attr in _FIELDS[1:]
                              if counts[key][n.get(attr)] == 1), None)
@@ -200,9 +205,10 @@ def _screen(xml, package):
             [_words(s) for s in descendant_labels]
         )):
             reason = "登录、权限或可能改变业务数据的入口"
-        elif any(n.get("checkable") == "true" or
+        elif ((root.get("source")=="flat-package-element-projection" and node.get("checkable")!="false")
+              or any(n.get("checkable") == "true" or
                  any(k in n.get("class", "") for k in ("Switch", "EditText", "CheckBox", "ToggleButton"))
-                 for n in kids):
+                 for n in kids)):
             reason = "需要明确输入或改变选项的业务用例"
         elif any(n is not node and n.get("clickable") == "true" for n in kids):
             reason = "容器内有独立控件，分别检查子入口"
@@ -256,7 +262,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
     def perform(step):
         nonlocal navigation
         navigation += 1
-        _perform(device, step)
+        return _perform(device, step)
 
     def report_fault(screen, xml, path):
         event = _issue_record(screen, package, path)
@@ -311,15 +317,21 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                                  statuses=dict(Counter(c["status"] for c in coverage))))
 
     approved_paths = {json.dumps([], sort_keys=True)}
+    observed=getattr(device,'observed_home',False) is True
     try:
-        navigation += 1
-        first, xml = _observe(device, package, device.restart)
+        if observed:
+            xml=device.observe_home()
+            first=_screen(xml,package,preferred_entry=device.observed_entry)
+        else:
+            navigation += 1
+            first, xml = _observe(device, package, device.restart)
         if first.barrier:
             if first.fault:
                 report_fault(first, xml, [])
             record("", first.title, [], "failed" if first.fault else "blocked", first.barrier)
             return result()
     except Exception as exc:
+        if observed:raise
         record("", "启动目标应用", [], "blocked", str(exc))
         return result()
     root_key = current = first.key
@@ -338,6 +350,9 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             if entry.reason:
                 add("blocked", entry.reason)
                 continue
+            if observed and not device.observed_entry(entry.step):
+                add("blocked", "入口不在本轮导航范围")
+                continue
             if len(path) >= max_depth or actions >= max_actions:
                 add("skipped", "达到探索深度上限" if len(path) >= max_depth else "达到操作次数上限")
                 continue
@@ -348,19 +363,24 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("blocked", "无法恢复入口页面：" + str(exc))
                 continue
             current = ""
+            receipt = {}
+            def dispatch():
+                action=perform(entry.step)
+                if observed and isinstance(action,dict):
+                    receipt['action_receipt']=action
             try:
-                dest, xml = _observe(device, package, lambda: perform(entry.step))
+                dest, xml = _observe(device, package, dispatch)
             except Exception as exc:
-                add("blocked", "操作或读取界面失败：" + str(exc))
+                add("blocked", "操作或读取界面失败：" + str(exc), **receipt)
                 continue
             if dest.barrier:
                 if dest.fault:
                     report_fault(dest, xml, next_path)
-                add("failed" if dest.fault else "blocked", dest.barrier)
+                add("failed" if dest.fault else "blocked", dest.barrier, **receipt)
                 continue
             current = dest.key
             if dest.key == page.key:
-                add("same_page", "操作后可访问界面没有变化", target=dest.key)
+                add("same_page", "操作后可访问界面没有变化", target=dest.key, **receipt)
             elif dest.key in known:
                 add("explored", "到达已发现页面", target=dest.key)
             elif len(pages) >= max_pages:
@@ -370,13 +390,20 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                         json.dumps(entry.step, sort_keys=True) in page.replayable):
                     approved_paths.add(json.dumps(next_path, sort_keys=True))
                 add_page(dest, next_path, trail + [(entry.step, dest.key)])
-                add("explored", "到达新页面", target=dest.key)
+                add("explored", "到达新页面", target=dest.key, **receipt)
+                if observed:
+                    navigation += 1
+                    try:
+                        coverage[-1]['return_observation']=device.observed_return()
+                    except Exception as error:
+                        from .driver_errors import public_action_reason
+                        coverage[-1]['return_observation']={'home_observed':None,'error':public_action_reason(error)}
     return result()
 
 
 def _perform(device, step):
     if "tap" in step:
-        device.tap(step["tap"])
+        return device.tap(step["tap"])
     else:
         device.scroll(step["scroll"])
 

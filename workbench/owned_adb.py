@@ -1,0 +1,209 @@
+"""Mac foreground ADB owner. No outbound connections or discovery.
+
+This is NOT a grant for an external listener, an Appium endpoint, or a way to
+turn a guest preflight into a session. Only the inherited listener is allowed.
+"""
+import hashlib
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import platform
+import pwd
+import re
+import select
+import socket
+import stat
+import struct
+import subprocess
+import sys
+from contextlib import contextmanager, ExitStack
+
+from .guest_baseline import ServiceGeneration, _remaining, _recv, _service, wire_guard
+from .mac_guest_preflight import _peer, _platform_pin, _verify_platform, check
+from .sealed_listener import SealedListener
+
+_ADB = '8f2fa7dbc3f4e09f5610874b419cfaafa8d8bb91cde80a75df2f2325335c8899'
+# Additional child-only restrictions, including no key creation or update.
+_POLICY = '(version 1)(allow default)(deny network-outbound)(deny network-bind)(deny file-write*)'
+
+
+@dataclass(frozen=True, slots=True)
+class _Endpoint:
+    version: object
+    selection: object
+    measurement: object
+    generation: ServiceGeneration
+    address: tuple
+    sealed: bool = False
+
+    def __call__(self):
+        return self.version()
+
+
+@contextmanager
+def host_owner(lease, platform_tools, deadline, *, sealed=False):
+    """Offer bounded host operations on the pinned child's listener only."""
+    check(sys.platform == 'darwin' and platform.machine() == 'arm64', 'owned_adb_platform')
+    key = lease.verification_key
+    running = False
+    def active():
+        check(key and lease.acquired and not lease.finished and lease.verification_key == key,
+              'guest_lease_changed')
+        _remaining(deadline)
+    active()
+    root = Path(platform_tools).resolve(strict=True)
+    binary = root / 'adb'
+    _verify_platform(root, _platform_pin())
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    identity = (home / '.android' / 'adbkey').lstat()
+    check(stat.S_ISREG(identity.st_mode) and identity.st_uid == os.getuid()
+          and not identity.st_mode & 0o077 and identity.st_nlink == 1, 'owned_adb_identity')
+    with binary.open('rb') as exe, ExitStack() as stack:
+        image = os.fstat(exe.fileno())
+        check(hashlib.file_digest(exe, 'sha256').hexdigest() == _ADB, 'owned_adb_image')
+        pool = SealedListener() if sealed else None
+        if pool:
+            try:
+                listener = stack.enter_context(pool.prepared(deadline))
+            except (ImportError, OSError):
+                raise ValueError('owned_adb_pool_unavailable') from None
+            address = pool.address
+        else:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(4)
+            address = listener.getsockname()
+        local = listener.getsockname()
+        fd = listener.fileno()
+        # listen() above is authoritative; SO_ACCEPTCONN is not portable on Darwin.
+        check(pool is not None or address[1] != 5037, 'owned_adb_listener')
+        active()
+        generation = ServiceGeneration()
+        command = ['/usr/bin/sandbox-exec', '-p', _POLICY, str(binary),
+                   '-L', f'acceptfd:{fd}', 'server', 'nodaemon']
+        child = None
+        try:
+            lock=lease._verification_lock
+            check(lock.acquire(timeout=_remaining(deadline)), 'guest_read_deadline')
+            try:
+                if pool:
+                    pool.check_queue()
+                active()
+                child = subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL,
+                                         env=dict(HOME=str(home), ADB_USB='0', ADB_EMU='0',
+                                                  ADB_MDNS='0', ADB_REJECT_KILL_SERVER='1'))
+            finally:
+                lock.release()
+            running = True
+            def owner_pid(sock, until):
+                if pool:
+                    return pool.peer(sock, child, image, until)
+                return _peer(sock, image, until)
+
+            @contextmanager
+            def connected(limit, *, cleanup=False):
+                limit = min(limit, deadline)
+                active()
+                check(running and child.poll() is None and listener.getsockname() == local, 'owned_adb_exited')
+                with (pool.take(cleanup=cleanup) if pool else socket.create_connection(address, timeout=_remaining(limit))) as sock:
+                    def current(call_end=limit):
+                        until=min(limit,call_end)
+                        _remaining(until)
+                        active()
+                        check(running and child.poll() is None and sock.getpeername() == local
+                              and owner_pid(sock, until) == child.pid
+                              and child.poll() is None, 'owned_adb_peer')
+                        _remaining(until)
+                    # connect can complete against the queue before adb accepts.
+                    while True:
+                        try:
+                            current()
+                            break
+                        except ValueError as exc:
+                            if str(exc) != 'guest_peer_unverified':
+                                raise
+                            check(child.poll() is None, 'owned_adb_exited')
+                            select.select([], [], [], min(.02, _remaining(limit)))
+                    yield sock, current
+
+            @contextmanager
+            def selected(serial, live, limit, *, permit=None):
+                check(not sealed or callable(permit),'owned_adb_ticket_required')
+                check(type(serial) is str and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
+                      and hashlib.sha256(serial.encode()).hexdigest() == lease.key,
+                      'owned_adb_target')
+                limit=min(limit,deadline)
+                live()
+                with connected(limit) as (sock,current):
+                    def final():
+                        current()
+                        check(select.select([sock], [], [sock], 0) == ([], [], []),
+                              'owned_adb_unexpected_reply')
+                    permission=(lambda until: permit(sock,until)) if permit is not None else None
+                    guard=wire_guard(lease,key,live,generation=generation,final=final,permission=permission)
+                    _service(sock,'host:tport:serial:'+serial,limit,guard)
+                    tid,=struct.unpack('=Q',_recv(sock,8,limit))
+                    check(tid>0,'resource_transport_unconfirmed')
+                    current()
+                    live()
+                    with generation.sending(limit):
+                        _remaining(limit)
+                    yield sock,dict(reply='OKAY',transport_id=tid),current,child.pid
+
+            @contextmanager
+            def measurement(selection, limit, *, cleanup=False):
+                # Both ends must belong to our exact foreground process.
+                def verify():
+                    active()
+                    check(running and child.poll() is None and selection.getpeername()==local
+                          and owner_pid(selection,limit)==child.pid, 'owned_adb_peer')
+                verify()
+                with connected(limit, cleanup=cleanup) as (sock,current):
+                    def both():
+                        verify()
+                        current()
+                    yield sock, both
+
+            def version():
+                with connected(deadline) as (sock,current):
+                    def final():
+                        current()
+                        check(select.select([sock], [], [sock], 0) == ([], [], []),
+                              'owned_adb_unexpected_reply')
+                    guard = wire_guard(lease, key, generation=generation, final=final)
+                    _service(sock, 'host:version', deadline, guard)
+                    check(_recv(sock, 8, deadline) == b'00040029', 'owned_adb_protocol')
+                    active()
+                    with generation.sending(deadline):
+                        check(child.poll() is None, 'owned_adb_exited')
+                        return '0029'
+            version()
+            yield _Endpoint(version,selected,measurement,generation,address,sealed)
+        finally:
+            running = False
+            try:
+                generation.revoke()
+            finally:
+                if child is not None:
+                    _reap(child)
+
+
+def _reap(child):
+    """Retain the exact handle across an interrupted graceful wait."""
+    try:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=2)
+    except BaseException as first:
+        try:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=2)
+        except BaseException as retry:
+            first.add_note('owned_adb_reap_pending: ' + type(retry).__name__)
+            first.pending_adb_child = child
+        if isinstance(first, subprocess.TimeoutExpired):
+            raise ValueError('owned_adb_stop_timeout') from first
+        raise

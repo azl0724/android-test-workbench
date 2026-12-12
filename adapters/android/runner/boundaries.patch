@@ -1,0 +1,328 @@
+--- a/app/src/androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java
++++ b/app/src/androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java
+@@ -14,6 +14,10 @@
+  * limitations under the License.
+  */
+ package io.appium.uiautomator2.server.test;
++
++// Workbench review-only modification: record this exact instrumentation call.
++import workbench.runner.RunnerSource;
++import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
+
+ import androidx.test.ext.junit.runners.AndroidJUnit4;
+
+@@ -35,11 +39,14 @@
+     @Test
+     public void startServer() throws InterruptedException {
+         Logger.info( ">>>Entry point start<<<");
+-        ServerInstrumentation.getInstance().start();
+-        CountDownLatch shutdownLatch = ServerInstrumentation.getInstance().getShutdownLatch();
+-        if (shutdownLatch != null) {
+-            shutdownLatch.await();
++        ServerInstrumentation server = ServerInstrumentation.getInstance();
++        try (RunnerSource scope = RunnerSource.enter(getInstrumentation(), server, androidx.test.platform.app.InstrumentationRegistry.getArguments())) {
++            server.start();
++            CountDownLatch shutdownLatch = server.getShutdownLatch();
++            if (shutdownLatch != null) {
++                shutdownLatch.await();
++            }
+         }
+         Logger.info(">>>Entry point finish<<<");
+     }
+-}
+\ No newline at end of file
++}
+--- a/app/src/main/java/io/appium/uiautomator2/handler/NewSession.java
++++ b/app/src/main/java/io/appium/uiautomator2/handler/NewSession.java
+@@ -15,6 +15,15 @@
+  */
+
+ package io.appium.uiautomator2.handler;
++
++// Workbench review-only modification: bind the created object, not just its ID.
++import workbench.runner.RunnerSource;
++import android.os.Handler;
++import android.os.Looper;
++import io.appium.uiautomator2.model.Session;
++import io.appium.uiautomator2.utils.actions_scheduler.ScheduledActionsManager;
++import io.appium.uiautomator2.server.ServerInstrumentation;
++import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
+
+ import java.util.Map;
+
+@@ -50,16 +59,61 @@
+                         "'%s' are mandatory for session creation", CAPABILITIES_KEY));
+             }
+             Map<String, Object> parsedCaps = W3CCapsUtils.parseCapabilities(w3cCaps.capabilities);
++            ServerInstrumentation server = ServerInstrumentation.getInstance();
++            RunnerSource scope = RunnerSource.creating(getInstrumentation(), server);
++            ActivityOrientationListener orientation = ActivityOrientationListener.getInstance();
++            NotificationListener notification = NotificationListener.getInstance();
++            if (orientation.isListening() || notification.isListening())
++                throw new IllegalStateException("listener_already_active");
++            scope.beforeReset(getInstrumentation(), ServerInstrumentation.getInstance());
+             Settings.resetForNewSession();
+-            String sessionID = AppiumUIA2Driver.getInstance().initializeSession(parsedCaps);
+-            // Listeners wrap each other via setOnAccessibilityEventListener; start in this order
+-            // so NotificationListener is outermost and ActivityOrientationListener is restored last.
+-            ActivityOrientationListener.getInstance().start();
+-            NotificationListener.getInstance().start();
+-            Logger.info(String.format("Created the new session with id %s and capabilities %s",
+-                    sessionID, AppiumUIA2Driver.getInstance().getSessionOrThrow().getCapabilities()));
+-            w3cCaps.sessionId = sessionID;
+-            return new AppiumResponse(sessionID, w3cCaps);
++            AppiumUIA2Driver driver = AppiumUIA2Driver.getInstance();
++            scope.beforeReset(getInstrumentation(), ServerInstrumentation.getInstance());
++            String sessionID = driver.initializeSession(parsedCaps);
++            Session session = driver.getSessionOrThrow();
++            scope.allocated(session, session.getSessionId(), sessionID);
++            java.util.function.BooleanSupplier starting = () -> scope.starting(
++                    getInstrumentation(), ServerInstrumentation.getInstance(),
++                    AppiumUIA2Driver.getInstance().getSession(), sessionID);
++            try {
++                // Start in wrapping order, retire in reverse order.
++                orientation.startOwned(scope, starting);
++                notification.startOwned(scope, starting);
++                Logger.info(String.format("Created the new session with id %s and capabilities %s",
++                        sessionID, session.getCapabilities()));
++                w3cCaps.sessionId = sessionID;
++                AppiumResponse response = new AppiumResponse(sessionID, w3cCaps);
++                scope.created(session, session.getSessionId(), sessionID);
++                return response;
++            } catch (RuntimeException primary) {
++                try {
++                    scope.retire(getInstrumentation(), ServerInstrumentation.getInstance(),
++                            AppiumUIA2Driver.getInstance().getSession(), sessionID);
++                    java.util.function.BooleanSupplier owned = () -> scope.retiring(
++                            getInstrumentation(), ServerInstrumentation.getInstance(),
++                            AppiumUIA2Driver.getInstance().getSession(), sessionID);
++                    java.util.function.Consumer<Runnable> retireStep = step -> {
++                        try {
++                            if (owned.getAsBoolean()) step.run();
++                        } catch (RuntimeException secondary) {
++                            if (secondary != primary) primary.addSuppressed(secondary);
++                        }
++                    };
++                    retireStep.accept(() -> {
++                        ScheduledActionsManager actions = ScheduledActionsManager.getInstance();
++                        if (owned.getAsBoolean()) actions.clear();
++                    });
++                    retireStep.accept(() -> notification.stopOwned(scope, owned));
++                    retireStep.accept(() -> orientation.stopOwned(scope, owned));
++                    Handler handler = new Handler(Looper.getMainLooper());
++                    Runnable shutdown = () -> server.stopIf(owned);
++                    if (!owned.getAsBoolean() || !handler.postDelayed(shutdown, 15))
++                        throw new IllegalStateException("runner_retirement_unconfirmed");
++                } catch (RuntimeException cleanup) {
++                    if (cleanup != primary) primary.addSuppressed(cleanup);
++                }
++                throw primary;
++            }
+         } catch (Exception e) {
+             throw new SessionNotCreatedException(e);
+         }
+--- a/app/src/main/java/io/appium/uiautomator2/model/settings/Settings.java
++++ b/app/src/main/java/io/appium/uiautomator2/model/settings/Settings.java
+@@ -74,6 +74,9 @@
+
+     public static void resetForNewSession() {
+         for (Settings enumItem: values()) {
++            // The detached NewSession starts this default explicitly under its
++            // allocation, after orientation. Never register it during reset.
++            if (enumItem == ENABLE_NOTIFICATION_LISTENER) continue;
+             if (enumItem.getSetting().isTiedToSession()) {
+                 enumItem.getSetting().reset();
+             }
+--- a/app/src/main/java/io/appium/uiautomator2/model/NotificationListener.java
++++ b/app/src/main/java/io/appium/uiautomator2/model/NotificationListener.java
+@@ -38,6 +38,7 @@
+     private long recentToastTimestamp = currentTimeMillis();
+     // Guards the one-time registration bootstrap and the isListening transition.
+     private final Object listenerStateGuard = new Object();
++    private Object activation;
+     // Set once on the first start() and never touched again; re-registering on every
+     // start()/stop() risks a capture cycle with ActivityOrientationListener (#797).
+     private volatile OnAccessibilityEventListener originalListener = null;
+@@ -53,7 +54,7 @@
+         uiAutomation = UiAutomation.getInstance();
+     }
+
+-    public static NotificationListener getInstance() {
++    public static synchronized NotificationListener getInstance() {
+         if (INSTANCE == null) {
+             INSTANCE = new NotificationListener();
+         }
+@@ -64,12 +65,19 @@
+      * Listens for Notification Messages
+      */
+     public void start() {
++        startOwned(null, () -> true);
++    }
++
++    public void startOwned(Object owner, java.util.function.BooleanSupplier current) {
+         synchronized (listenerStateGuard) {
+             if (isListening()) {
++                if (owner != null) throw new IllegalStateException("listener_already_active");
+                 Logger.debug("Toast notification listener is already started.");
+                 return;
+             }
+             Logger.debug("Starting toast notification listener.");
++            if (!current.getAsBoolean()) throw new IllegalStateException("listener_start_unconfirmed");
++            activation = owner;
+             isListening = true;
+             markAccessibilityCacheStale();
+             if (!registered) {
+@@ -77,6 +85,7 @@
+                 // Defense-in-depth against self-capture; unreachable since this only runs once.
+                 originalListener = currentListener == this ? null : currentListener;
+                 Logger.debug("Original listener: " + originalListener);
++                if (!current.getAsBoolean()) throw new IllegalStateException("listener_start_unconfirmed");
+                 uiAutomation.setOnAccessibilityEventListener(this);
+                 registered = true;
+             }
+@@ -84,13 +93,20 @@
+     }
+
+     public void stop() {
++        stopOwned(null, () -> true);
++    }
++
++    public void stopOwned(Object owner, java.util.function.BooleanSupplier current) {
+         synchronized (listenerStateGuard) {
++            if (owner != null && activation != owner) return;
+             if (!isListening()) {
+                 Logger.debug("Toast notification listener is already stopped.");
+                 return;
+             }
+             Logger.debug("Stopping toast notification listener.");
++            if (!current.getAsBoolean()) return;
+             isListening = false;
++            activation = null;
+         }
+     }
+
+--- a/app/src/main/java/io/appium/uiautomator2/utils/ActivityOrientationListener.java
++++ b/app/src/main/java/io/appium/uiautomator2/utils/ActivityOrientationListener.java
+@@ -63,6 +63,7 @@
+     private final UiAutomation uiAutomation;
+     // Guards the one-time registration bootstrap and the isListening transition.
+     private final Object listenerStateGuard = new Object();
++    private Object activation;
+     private final Object currentComponentGuard = new Object();
+     // Set once on the first start() and never touched again; re-registering on every
+     // start()/stop() risks a capture cycle with NotificationListener (#797).
+@@ -84,12 +85,19 @@
+     }
+
+     public void start() {
++        startOwned(null, () -> true);
++    }
++
++    public void startOwned(Object owner, java.util.function.BooleanSupplier current) {
+         synchronized (listenerStateGuard) {
+             if (isListening) {
++                if (owner != null) throw new IllegalStateException("listener_already_active");
+                 Logger.debug("Activity orientation listener is already started.");
+                 return;
+             }
+             Logger.debug("Starting activity orientation listener.");
++            if (!current.getAsBoolean()) throw new IllegalStateException("listener_start_unconfirmed");
++            activation = owner;
+             isListening = true;
+             seedInitialComponentFromSessionCaps();
+             if (!registered) {
+@@ -97,6 +105,7 @@
+                 // Defense-in-depth against self-capture; unreachable since this only runs once.
+                 originalListener = currentListener == this ? null : currentListener;
+                 Logger.debug("Original listener: " + originalListener);
++                if (!current.getAsBoolean()) throw new IllegalStateException("listener_start_unconfirmed");
+                 uiAutomation.setOnAccessibilityEventListener(this);
+                 registered = true;
+             }
+@@ -104,16 +113,23 @@
+     }
+
+     public void stop() {
++        stopOwned(null, () -> true);
++    }
++
++    public void stopOwned(Object owner, java.util.function.BooleanSupplier current) {
+         synchronized (listenerStateGuard) {
++            if (owner != null && activation != owner) return;
+             if (!isListening) {
+                 Logger.debug("Activity orientation listener is already stopped.");
+                 return;
+             }
+             Logger.debug("Stopping activity orientation listener.");
++            if (!current.getAsBoolean()) return;
+             isListening = false;
++            activation = null;
+         }
+         synchronized (currentComponentGuard) {
+-            currentComponent = null;
++            if (!isListening && current.getAsBoolean()) currentComponent = null;
+         }
+     }
+
+--- a/app/src/main/java/io/appium/uiautomator2/server/ServerInstrumentation.java
++++ b/app/src/main/java/io/appium/uiautomator2/server/ServerInstrumentation.java
+@@ -118,13 +118,18 @@
+     }
+
+     public void stop() {
++        stopIf(() -> true);
++    }
++
++    public void stopIf(java.util.function.BooleanSupplier current) {
+         synchronized (WAKE_LOCK_TAG) {
+             if (shutdownLatch == null) {
+                 return;
+             }
+
++            Logger.info("Stopping ServerInstrumentation");
++            if (!current.getAsBoolean()) return;
+             try {
+-                Logger.info("Stopping ServerInstrumentation");
+                 stopMjpegServer();
+                 releaseWakeLock();
+                 stopHttpServer();
+--- a/app/src/main/java/io/appium/uiautomator2/handler/DeleteSession.java
++++ b/app/src/main/java/io/appium/uiautomator2/handler/DeleteSession.java
+@@ -15,6 +15,10 @@
+  */
+
+ package io.appium.uiautomator2.handler;
++
++// Workbench review-only modification: scheduled stop is NOT a terminal receipt.
++import workbench.runner.RunnerSource;
++import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
+
+ import android.os.Handler;
+ import android.os.Looper;
+@@ -45,13 +49,15 @@
+         if (currentSession == null || !Objects.equals(sessionId, currentSession.getSessionId())) {
+             throw new NoSuchDriverException(String.format("The session %s cannot be found", sessionId));
+         }
++        RunnerSource scope = RunnerSource.deleting(getInstrumentation(), ServerInstrumentation.getInstance(),
++                currentSession, sessionId);
+         ScheduledActionsManager.getInstance().clear();
+         // Stop in reverse start order to unwrap nested accessibility listeners correctly.
+         NotificationListener.getInstance().stop();
+         ActivityOrientationListener.getInstance().stop();
+         // We'd like to shutdown the (HTTP) server after the delete
+         // session response is delivered to the client
+-        new Handler(Looper.getMainLooper()).postDelayed(
++        boolean scheduled = new Handler(Looper.getMainLooper()).postDelayed(
+                 new Runnable() {
+                     @Override
+                     public void run() {
+@@ -59,6 +65,8 @@
+                     }
+                 }, 15
+         );
+-        return new AppiumResponse(sessionId);
++        AppiumResponse response = new AppiumResponse(sessionId);
++        scope.deleteScheduled(scheduled);
++        return response;
+     }
+ }
