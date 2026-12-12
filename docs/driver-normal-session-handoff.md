@@ -198,7 +198,13 @@ the invoking thread. No activation bytes precede this commit. Withdrawal
 and acceptance share both generation barriers, but waiting for a receiver
 or its reply holds neither. A missing take, late reply or legacy argument
 error never causes retry. The callback itself must not leave the host.
-The frame is ASCII WBR1, SHA-256(intent), SHA-256(reservation signature)
+For authenticated record transport the receiver instead invokes
+`take(inventory_record=True)` at that same one-time commit. The result is
+ASCII WBI1, the original 32 raw challenge bytes, a big-endian uint16 WBR1
+length, and the exact WBR1 frame. Never retry in raw mode. The entire
+record, including the outer challenge, requires authenticated transport;
+the issuer acknowledgement covers the inner commitments, not the challenge.
+The raw frame is ASCII WBR1, SHA-256(intent), SHA-256(reservation signature)
 (both raw 32 bytes), a two-byte big-endian length and exactly that many
 redeem signature bytes (1..1024). It is private, never logged or stored.
 
@@ -206,7 +212,18 @@ The authenticated in-process Android owner must already have reserved
 the same 64 commitment bytes independently, exactly once, with a local
 elapsed-realtime deadline. Never initialize it from the frame. The manifest
 creates ObserverApplication; startup alone performs no enrollment or I/O.
-The authenticated local owner reserves once before ingress, closes the
+Before requesting WBI1 the authenticated local owner creates one
+`ActivationDelivery(reserved, challenge, localCutoff, leaseWithdrawal)`
+with its independently reserved Attempt, original challenge and the earlier
+Android batch/lease cutoff. Use a dedicated CancellationSignal, never
+replace its listener, cancel on loss or revocation, and close the delivery
+at teardown. Call deliver on the worker only for a complete authenticated
+message. Keep the original Attempt for secondInventory and observed().
+WBC1 supports only local custody operations; _Dormant has no installed_on.
+This changes the application record contract, not the set of enrolled
+transports. No public build opens a connection or receives external messages.
+
+For the underlying WBR1 stream the local owner reserves once before ingress, closes the
 returned Attempt on loss or revoke and opens its single receive(challenge,
 remainingNanos) channel before pulling the host frame. Only the authenticated
 in-process transport writes WBR1 fragments to that channel. On authenticated

@@ -29,6 +29,41 @@ class TransferTests(unittest.TestCase):
     def test_withdraw_while_waiting_to_accept(self):
         self.race(False)
 
+    def record(self):
+        f, frame = self.bound()
+        out = []
+        def receive(*args):
+            take, challenge, end = args[-3:]
+            record = take(inventory_record=True)
+            self.assertEqual(record, b'WBI1'+bytes.fromhex(challenge)
+                             +len(frame).to_bytes(2,'big')+frame)
+            out.append((record.hex(),challenge))
+            with self.assertRaises(ValueError):
+                take()
+            with self.assertRaises(ValueError):
+                take(inventory_record=True)
+            return Station('healthy').measured_batch(challenge,end)
+        f.raw.installed_on.side_effect = receive
+        f.ticket.installed(f.end)
+        self.assertEqual(f.ticket.reads,1)
+        self.assertEqual(len(out),1)
+        return out[0]
+
+    def test_inventory_record(self):
+        self.record()
+
+    def test_inventory_record_after_stop(self):
+        f, _ = self.bound()
+        def receive(*args):
+            f.raw.generation.revoke()
+            args[-3](inventory_record=True)
+            self.fail('unexpected record')
+        f.raw.installed_on.side_effect = receive
+        with self.assertRaises(ValueError):
+            f.ticket.installed(f.end)
+        self.assertIsNone(f.ticket._activation)
+        self.assertEqual(f.ticket.reads,0)
+
     def test_withdraw_after_accept_before_reply(self):
         self.race(True)
 
@@ -163,6 +198,20 @@ class TransferTests(unittest.TestCase):
             self.skipTest('JDK needed')
         f.setUp()
         api = dict(SERVICE_API)
+        api['os.CancellationSignal'] = '''public final class CancellationSignal {
+            public interface OnCancelListener { void onCancel(); }
+            private OnCancelListener listener;
+            private boolean cancelled;
+            public boolean isCanceled() { return cancelled; }
+            public void setOnCancelListener(OnCancelListener value) {
+                listener=value;
+                if(cancelled) listener.onCancel();
+            }
+            public void cancel() {
+                cancelled=true;
+                if(listener!=null) listener.onCancel();
+            }
+        }'''
         api['app.Application'] = 'public class Application extends android.content.Context { public void onCreate() {} }'
         api['content.Context'] = api['content.Context'].replace('public class Context {',
             '''public class Context {
@@ -269,6 +318,45 @@ public class Ingress {
             t.close();
         }
         if (AssetManager.opens != 2) throw new AssertionError();
+        for (String mode : new String[]{"before","during","late","mismatch","size",
+                                        "magic","short","closed","complete"}) {
+            ObserverApplication worker = new ObserverApplication();
+            worker.onCreate();
+            byte[] record = decode(a[3]);
+            byte[] independent = decode(a[5]);
+            ObserverApplication.Attempt t = worker.reserve(independent,SystemClock.now+10000000L);
+            android.os.CancellationSignal signal = new android.os.CancellationSignal();
+            long cutoff = SystemClock.now+10000L;
+            if (mode.equals("before")) {
+                signal.cancel();
+                denied(() -> new ActivationDelivery(t,a[4],cutoff,signal));
+                denied(() -> t.receive(challenge,1000L));
+                continue;
+            }
+            ActivationDelivery delivery = new ActivationDelivery(t,a[4],cutoff,signal);
+            ByteBuffer msg = ByteBuffer.allocateDirect(record.length+1);
+            msg.position(1);
+            msg.put(record);
+            msg.position(1);
+            switch(mode) {
+                case "during": signal.cancel(); break;
+                case "late": SystemClock.now=cutoff; break;
+                case "mismatch": msg.put(5,(byte)(msg.get(5)^1)); break;
+                case "size": msg.put(38,(byte)(msg.get(38)^1)); break;
+                case "magic": msg.put(1,(byte)0); break;
+                case "short": msg.limit(msg.limit()-1); break;
+                case "closed": delivery.close(); break;
+            }
+            if (mode.equals("complete")) {
+                try { delivery.deliver(msg.asReadOnlyBuffer()); throw new AssertionError(); }
+                catch (java.io.FileNotFoundException unenrolled) {}
+            } else denied(() -> delivery.deliver(msg));
+            denied(() -> delivery.deliver(msg));
+            denied(() -> t.observed());
+            signal.cancel();
+            delivery.close();
+        }
+        if (AssetManager.opens != 3) throw new AssertionError();
         // Owner withdrawal between registration and bind: no Context call.
         try {
             ObserverService.bindInventory(app,10000000L,binding -> binding.close());
@@ -282,5 +370,8 @@ public class Ingress {
                     src/'OwnedPeerWatch.java', *sorted(src.glob('*/*.java')), case)
         data = b'body', b'proof', b'opaque'
         hashes = ''.join(hashlib.sha256(x).hexdigest() for x in data[:2])
+        record, challenge = self.record()
+        commitments = ''.join(hashlib.sha256(x).hexdigest() for x in (b'intent', b'reservation'))
         subprocess.run(['java','-cp',f.out,'workbench.runner.Ingress',
-                        _activation_frame(*data).hex(), hashes, data[2].hex()],check=True,timeout=15)
+                        _activation_frame(*data).hex(), hashes, data[2].hex(),
+                        record, challenge, commitments],check=True,timeout=15)

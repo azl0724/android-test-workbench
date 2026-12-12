@@ -86,7 +86,7 @@ def compile_observer(out, sdk, *, service=False, measure=digest):
                     SOURCE/'HandoffState.java',
                     *([base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java',
                        base/'observer/RedemptionProof.java',base/'observer/ObserverActivation.java',
-                       base/'observer/ObserverApplication.java']
+                       base/'observer/ObserverApplication.java',base/'observer/ActivationDelivery.java']
                       if service else [])],check=True,timeout=60)
     observed = out/'observed'
     observed.mkdir()

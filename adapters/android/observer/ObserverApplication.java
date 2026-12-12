@@ -59,8 +59,15 @@ public final class ObserverApplication extends Application {
         // Reserve the receive side BEFORE the authenticated transport pulls
         // the host frame. No new deadline or challenge at end of message.
         synchronized Ingress receive(String challenge, long budget) {
+            return receiveUntil(challenge, deadline(challenge, budget));
+        }
+
+        synchronized Ingress receiveUntil(String challenge, long cutoff) {
+            long start = now();
+            require(!closed && !reading && challenge != null && challenge.matches("[0-9a-f]{64}")
+                    && start < cutoff && cutoff <= end && cutoff - start <= 15000000000L);
             require(reads == 0 && ingress == null);
-            ingress = new Ingress(challenge, deadline(challenge, budget));
+            ingress = new Ingress(challenge, cutoff);
             return ingress;
         }
 

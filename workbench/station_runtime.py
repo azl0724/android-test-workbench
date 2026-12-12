@@ -477,9 +477,10 @@ class IssuedTicket(OwnedTicket):
         active=True
         delivered=False
 
-        def take():
+        def take(*, inventory_record=False):
             nonlocal delivered
-            require(active and not delivered and threading.current_thread() is owner)
+            require(active and not delivered and threading.current_thread() is owner
+                    and type(inventory_record) is bool)
             with self._evidence(end):
                 require(self.first is first and self._reading and not self.reads
                         and not self.launched and self._activation is not None
@@ -487,8 +488,13 @@ class IssuedTicket(OwnedTicket):
                         and first[2]==context[2] and self.raw.generation is self.generation)
                 first[0].generation.check_live()
                 self.generation.check_live()
+                frame=self._activation
+                if inventory_record:
+                    # The challenge is the one chosen by installed(), never
+                    # a value supplied by the receiver. WBR1 stays unchanged.
+                    frame=b'WBI1'+bytes.fromhex(challenge)+len(frame).to_bytes(2,'big')+frame
                 require(time.monotonic()<end)
-                frame,self._activation=self._activation,None
+                self._activation=None
                 delivered=True
                 return frame
 
