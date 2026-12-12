@@ -32,7 +32,7 @@ class InventoryTests(unittest.TestCase):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         run('javac','-d',self.out,SRC/'HelperSample.java',ROOT/'tests/HelperSampleCase.java')
 
-    def watch_sources(self, ipc=False):
+    def watch_sources(self, ipc=False, extra=None):
         # Deterministic JVM boundaries only; no Binder or device claims.
         stubs = {
             'content.Context': '''public class Context {
@@ -74,6 +74,8 @@ class InventoryTests(unittest.TestCase):
         if ipc:
             from detached_ipc_fixture import API
             stubs.update(API)
+        if extra:
+            stubs.update(extra)
         sources = []
         for name, body in stubs.items():
             package, cls = name.rsplit('.',1)
@@ -108,6 +110,18 @@ class InventoryTests(unittest.TestCase):
         for case in ('healthy','one-changed','alive','challenge','foreign-live','foreign-dead'):
             with self.subTest(case=case):
                 run('java','-cp',self.out,'workbench.runner.ArmedTokenCase',case)
+
+    def test_observer_binding(self):
+        from observer_service_fixture import SERVICE_API
+        run('javac','--release','8','-cp',self.out,'-d',self.out,
+            *self.watch_sources(ipc=True,extra=SERVICE_API),
+            self.reader_source(),ROOT/'tests/InventoryPairCase.java',SRC/'OwnedPeerWatch.java',
+            *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
+            SRC/'observer/ObserverService.java',ROOT/'tests/ObserverBindingCase.java')
+        for case in ('healthy','expired','main','package','foreign','denied','no-callback',
+                     'destroy','withdraw','duplicate','timeout','late','busy','extras','null'):
+            with self.subTest(case=case):
+                run('java','-cp',self.out,'workbench.runner.ObserverBindingCase',case)
 
     def test_detached_protocol(self):
         from scripts import build_runner_source as build

@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="workbench.diagnostics.observer"
+    android:versionCode="1" android:versionName="1-review">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <queries>
+        <package android:name="io.appium.uiautomator2.server" />
+        <package android:name="io.appium.uiautomator2.server.test" />
+        <package android:name="io.appium.settings" />
+    </queries>
+    <application android:testOnly="true" android:debuggable="false"
+        android:allowBackup="false" android:usesCleartextTraffic="false">
+        <service android:name="workbench.runner.ObserverService"
+            android:exported="false" android:stopWithTask="true" />
+    </application>
+</manifest>

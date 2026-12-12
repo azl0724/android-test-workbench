@@ -72,7 +72,7 @@ def compile_producer(out, sdk):
     return digest(out/'classes.dex')
 
 
-def compile_observer(out, sdk):
+def compile_observer(out, sdk, *, service=False):
     # Compile the observer veto separately. Never bundle the observer with the runner.
     android = sdk/'platforms/android-34/android.jar'
     base = SOURCE.parent
@@ -83,7 +83,8 @@ def compile_observer(out, sdk):
                     base/'companion/InventoryPair.java',base/'companion/ObservationAttempt.java',
                     SOURCE/'ObserverCorrelation.java', SOURCE/'ObserverInbox.java',
                     SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
-                    SOURCE/'HandoffState.java'],check=True,timeout=60)
+                    SOURCE/'HandoffState.java',
+                    *([base/'observer/ObserverService.java'] if service else [])],check=True,timeout=60)
     observed = out/'observed'
     observed.mkdir()
     subprocess.run([sdk/'build-tools/34.0.0/d8','--lib',android,'--min-api','29',

@@ -25,7 +25,43 @@ overlay is not a deployment or approval path.
 
 The unsigned review build uses Gradle 8.13 and Android application plugin
 8.13.1 with an isolated offline cache, disabled signing and no device tasks.
-Only the runner end is in the APK pair. The observer DEX is not an app.
+Only the runner end is in the APK pair. To package the independent observer
+in a fresh private output directory using SDK 34 and build-tools 34.0.0:
+
+```sh
+python3 -m scripts.build_observer_apk --sdk "$WB_INVENTORY_SDK" "$NEW_OUTPUT"
+```
+
+The APK adds one non-exported bound ObserverService to the observer DEX.
+No launcher, intent filter, permission, shared UID, network bootstrap or
+instrumentation is declared. Only the three fixed helper packages are
+named for visibility. Visibility does not prove APK access. No signed
+artifact or production pin is supplied by this build.
+
+The internal entry is ObserverService.bindInventory(app, end) on a worker
+in workbench.diagnostics.observer after independent redemption. It uses
+an explicit Context.bindService with BIND_AUTO_CREATE. Only the exact
+process-local Binder class can be claimed, once per service instance.
+It implements no remote transactions. There is no command to start this
+from shell or another APK. Binding is not approval. No external Intent
+can supply a ticket, challenge, device, callback or launch parameters.
+
+The reviewed local owner must use try-with-resources, call close on
+revocation, and call Binding.read once per installed_on request with its
+distinct challenge and bounded budget. The inbox checks two consistent
+three-package batches. The owner must verify each result independently;
+neither read issues a launch Bundle or grants permission. The local
+elapsed-realtime deadline is capped at 30 seconds, also checked at result
+delivery. Timeout, disconnect, destruction or a failed read invalidate the
+binding and request unbind. OS scheduling, blocked platform calls and
+process death are not bounded by this timer; retain the external watchdog.
+
+The repository has no authenticated Android process bootstrap carrying
+the redeemed station ticket into this package. The Mac installed_on
+interface supplies challenges, not that channel. Neither automatic startup
+nor inventory reads happen on APK installation or simple component binding.
+Deployment still needs an approved in-process activation owner, scoped
+revocation and deadline delivery, exact build pins and reviewed signatures.
 
 ## Evidence boundary
 
