@@ -71,6 +71,9 @@ def enroll(stack,home,station,image='a'*64):
     body=deploy._encode([*deploy._RELEASE,*policy,image,pin])
     signature=host.ssl('dgst','-sha256','-sign',str(release),data=body)
     host.proof=(verifier,scope,pin,signature)
+    host.paths=home/'fixture-host',home/'fixture-approval'
+    for path in host.paths:path.write_bytes(b'isolated')
+    stack.enter_context(patch.object(deploy,'_release_paths',return_value=host.paths))
     host.image=stack.enter_context(patch.object(deploy,'_image',return_value=image))
     modules={deploy._NAME:host,deploy._RELEASE_NAME:SimpleNamespace(approval=lambda: host.proof)}
     host.imported=stack.enter_context(patch.object(deploy,'_builtin',side_effect=modules.__getitem__))

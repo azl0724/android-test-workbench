@@ -48,13 +48,15 @@ def _check_dispatch(operation, body, limit, claim, enrollment=None):
              and current[3]==limit and type(current[1]) is DeviceLease)
     lease,plan=current[1],current[4]
     if enrollment is not None:
-        _require(enrollment==(plan.resource,plan.grant,plan.public,*plan.pin,plan.policy))
+        _require(enrollment==(plan.resource,plan.grant,plan.public,*plan.pin,plan.policy,plan.release))
     with lease._claim_lock(limit,time.monotonic):
         _require(lease.acquired and not lease.finished and lease.key==claim[8]
                  and lease.verification_key==claim[13]
                  and claim[17]==['workbench.held-lease/1',*lease.bind_station()]
                  and time.monotonic()<limit)
         with plan.reservation.lock:
+            if enrollment is not None:
+                plan.release.commit(limit)
             _require(not plan.reservation.cancelled and plan.reservation.key==claim[13]
                      and plan.policy in _RELEASE_POLICY and time.monotonic()<limit)
     return lease
@@ -133,10 +135,41 @@ def _verify(public, body, signature, remaining):
         _require(result.returncode==0)
 
 
+def _release_paths():
+    image=Path(sys.executable).resolve(strict=True)
+    return image,image.with_name('station-release.v1')
+
+
+def _files():
+    # A byte-identical replacement is a new deployment too. These are
+    # continuity checks, never a substitute for either signature or mapping.
+    result=[]
+    try:
+        for path in _release_paths():
+            s=path.lstat()
+            result.append((s.st_dev,s.st_ino,s.st_ctime_ns,s.st_mtime_ns,s.st_size))
+    except OSError:
+        raise ValueError('driver_station_binding') from None
+    return tuple(result)
+
+
+@dataclass(frozen=True,slots=True,repr=False)
+class _ReleaseGeneration:
+    files: tuple
+    proof: tuple
+
+    def commit(self,end):
+        # No openssl/conversion or provider lookup after the final fence.
+        _budget(end)
+        _require(_builtin(_RELEASE_NAME).approval()==self.proof and _files()==self.files)
+        _budget(end)
+
+
 def _launcher(end=None):
     # Read a pre-existing release approval. This is not a signing challenge:
     # no measured image, invocation, lease or device data goes to this reader.
     _budget(end)
+    files=_files()
     image=_image(end)
     _budget(end)
     proof=_builtin(_RELEASE_NAME).approval()
@@ -151,11 +184,14 @@ def _launcher(end=None):
     _verify(public,_encode([*_RELEASE,*policy,image,pin]),signature,lambda: _budget(end))
     # The station is not initialized until the measured final image is approved.
     _require(_image(end)==image and policy in _RELEASE_POLICY)
-    return image,pin,policy,_key_identity(public,end),_builtin(_NAME)
+    key=_key_identity(public,end)
+    generation=_ReleaseGeneration(files,proof)
+    generation.commit(end)
+    return image,pin,policy,key,generation,_builtin(_NAME)
 
 
 def _enrollment(end=None):
-    image,approved,policy,release_key,host=_launcher(end)
+    image,approved,policy,release_key,generation,host=_launcher(end)
     _budget(end)
     resource,grant,public=host.enrollment()
     _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
@@ -165,8 +201,11 @@ def _enrollment(end=None):
     pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
     scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
     _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public,end))
-    _budget(end)
-    return resource,grant,public,image,pin,policy,host
+    # Conversion may block. Reconfirm the mapping and the exact signed
+    # generation, not just the previously derived scope digest.
+    _require(_image(end)==image and policy in _RELEASE_POLICY)
+    generation.commit(end)
+    return resource,grant,public,image,pin,policy,generation,host
 
 
 def deployment_preflight():
@@ -198,7 +237,7 @@ def load(profile):
         # the launcher must independently authorize, never the mutable CLI.
         raw=_encode(profile)
         profile=json.loads(raw)
-        resource,grant,public,image,pin,policy,host=_enrollment()
+        resource,grant,public,image,pin,policy,generation,host=_enrollment()
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
@@ -210,7 +249,7 @@ def load(profile):
             from .ui_profile import policy_capabilities
             caps_digest=_sha(_encode(policy_capabilities(profile['serial'],profile['package'],
                                                          profile['activity'],profile['system_port'])))
-        return _Deployment(host,resource,grant,public,(image,pin),policy,command,_sha(raw),os.getpid(),
+        return _Deployment(host,resource,grant,public,(image,pin),policy,generation,command,_sha(raw),os.getpid(),
                            navigation=_navigation(profile),observed_caps=caps_digest)
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
@@ -245,6 +284,7 @@ class _Deployment:
     public: bytes
     pin: tuple
     policy: tuple
+    release: _ReleaseGeneration
     command: str
     intent: str
     pid: int
@@ -298,9 +338,14 @@ class _Deployment:
             # Only the same launcher can exchange this exact signed intent
             # for its own ticket. Never accept a caller-supplied ticket.
             ticket=_custody_call('redeem',self.host.activate,lease,body,limit,self,signature)
+            # Until delivery the coordinator still owns reservation revocation,
+            # including a redeemed ticket whose release was withdrawn in flight.
+            _require(_image(limit)==self.pin[0])
             lease.check_station()
             remaining()
             with state.lock:
+                self.release.commit(limit)
+                remaining()
                 _require(not state.cancelled and ticket is not None)
                 _require(self.issued.acquire(blocking=False))
                 return ticket

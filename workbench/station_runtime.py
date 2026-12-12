@@ -60,8 +60,8 @@ class ManagedStation:
         # Re-measure the mapped launcher and the independent enrollment at
         # issuance, not just at profile preparation. Never sign a stale scope.
         lease=_check_dispatch('issue',body,deadline,claim)
-        enrolled=_enrollment(deadline)[:6]
-        resource,grant,public,_,pin,_=enrolled
+        enrolled=_enrollment(deadline)[:7]
+        resource,grant,public,_,pin,_,_=enrolled
         require(claim[7:10]==[pin,resource,grant]
                 and self.enrollment()==(resource,grant,public))
         issue=self.provider.authorize
@@ -104,7 +104,7 @@ class ManagedStation:
         # has already verified the signature and current exclusive lease.
         activate=self.provider.activate
         require(self.enrollment()==self.enrolled[:3])
-        require(_enrollment(deadline)[:6]==self.enrolled)
+        require(_enrollment(deadline)[:7]==self.enrolled)
         with self.lock:
             require(self.phase=='redeeming' and time.monotonic()<deadline)
             _check_dispatch('redeem',body,deadline,json.loads(body),self.enrolled)
