@@ -1,5 +1,7 @@
 """Ephemeral synthetic authority only. Never installs a key or a provider."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 import fcntl
 import json
 import os
@@ -8,6 +10,7 @@ from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -202,6 +205,42 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'station_binding'):
                 prepare(self.profile).station.reserve(second,end)
         self.assertEqual(host.activated,['run'])
+
+    def test_cancel_receipt_scope_and_budget(self):
+        for mode in ('confirmed','denied','lost','late'):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                root=self.home/mode
+                root.mkdir()
+                host=enroll(stack,root,Station('healthy'))
+                plan=prepare(self.profile).station
+                lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
+                end=time.monotonic()+5
+                plan.reserve(lease,end)
+                entered,resume=threading.Event(),threading.Event()
+                def cancel(*args):
+                    host.revoked.append(args)
+                    entered.set()
+                    if not resume.wait(2):raise AssertionError('waiter held lock')
+                    if mode=='lost':raise TimeoutError('lost cancellation')
+                    return mode!='denied'
+                host.revoke_reservation=cancel
+                args=lease.key,lease.verification_key
+                with ThreadPoolExecutor(1) as pool:
+                    limit=time.monotonic()+.15 if mode=='late' else end
+                    first=pool.submit(plan.revoke_reservation,*args,limit)
+                    try:
+                        self.assertTrue(entered.wait(1))
+                        start=time.monotonic()
+                        self.assertFalse(plan.revoke_reservation(*args,end if mode=='late' else start+.03))
+                        self.assertLess(time.monotonic()-start,.8)
+                    finally:resume.set()
+                    if mode=='lost':
+                        with self.assertRaises(TimeoutError):first.result()
+                    else:self.assertIs(first.result(),mode=='confirmed')
+                self.assertIs(plan.revoke_reservation(*args,end),mode=='confirmed')
+                with self.assertRaises(ValueError):plan.revoke_reservation(lease.key,'other',end)
+                with self.assertRaises(ValueError):replace(plan,nonce='other').revoke_reservation(*args,end)
+                self.assertEqual(host.revoked,[(*args,plan.nonce,limit)])
 
     def test_launcher_custody_one_use_and_revocation(self):
         from workbench.station_runtime import ManagedStation, IssuedTicket

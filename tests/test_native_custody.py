@@ -1,5 +1,6 @@
 """Detached C slot accounting, synthetic enrollment only. No device or real grants."""
 import ctypes
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 from pathlib import Path
@@ -51,7 +52,7 @@ class NativeSlotTests(unittest.TestCase):
         port.argtypes=[]
         return port
 
-    def reservation(self,port,command,withdraw):
+    def reservation(self,port,command,withdraw,window=None):
         from test_station_deployment import Station, enroll
         from workbench import station_deployment as dep
         from workbench.device_lease import DeviceLease
@@ -61,10 +62,30 @@ class NativeSlotTests(unittest.TestCase):
             root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
             host=enroll(stack,root,Station('healthy'))
             native=port()
-            def lose_reply(body,end):
-                native.authorize(body,end)
+            pool=stack.enter_context(ThreadPoolExecutor(1))
+            cancellations=[]
+            def cancel():
+                result=pool.submit(plan.station.revoke_reservation,lease.key,lease.verification_key,end)
+                cancellations.append(result)
+                # The lease check and issuer still hold their respective locks.
+                # Let them return as soon as cancellation is latched locally.
+                while not plan.station.reservation.cancelled and time.monotonic()<end:
+                    time.sleep(.001)
+                self.assertTrue(plan.station.reservation.cancelled)
+            sign,activate=host.authorize,host.activate
+            def issue(body,end):
+                host.token=native.authorize(body,end)
+                if window=='redeem':return sign(body,end)
+                if window=='issue':cancel()
                 raise TimeoutError('lost issue reply')
-            host.authorize=Mock(side_effect=lose_reply)
+            def redeem(body,signature,end):
+                self.assertIs(native.activate(body,host.token,end),Ellipsis)
+                ticket=activate(body,signature,end)
+                cancel()
+                self.assertTrue(cancellations[0].result(timeout=2))
+                return ticket
+            host.authorize=Mock(side_effect=issue)
+            host.activate=redeem
             host.revoke_reservation=Mock(wraps=native.revoke_reservation)
             station=ManagedStation(host)
             lookup=host.imported.side_effect
@@ -78,6 +99,7 @@ class NativeSlotTests(unittest.TestCase):
                 identity=bind()
                 # Initial binding, dispatch preparation, then final live check.
                 if withdraw and lease.bind_station.call_count==3:host.proof=None
+                if window=='check' and lease.bind_station.call_count==3:cancel()
                 return identity
             lease.bind_station=Mock(side_effect=check)
             end=time.monotonic()+5
@@ -86,8 +108,11 @@ class NativeSlotTests(unittest.TestCase):
                     with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),
                                       'release',end):
                         self.fail('unexpected ticket')
-            self.assertEqual(lease.bind_station.call_count,3)
-            self.assertFalse(plan.station.issued.locked() or host.activated)
+            if window:
+                self.assertEqual([f.result(timeout=2) for f in cancellations],[True])
+            self.assertEqual(lease.bind_station.call_count,4 if window=='redeem' else 3)
+            self.assertFalse(plan.station.issued.locked())
+            self.assertEqual(host.activated,[command] if window=='redeem' else [])
             self.assertTrue(plan.station.reservation.cancelled)
             self.assertEqual(caught.exception.driver_provider_release['status'],'unconfirmed')
             return (host.authorize.call_count,host.revoke_reservation.call_count,station.phase,
@@ -100,6 +125,14 @@ class NativeSlotTests(unittest.TestCase):
                 with self.subTest(command=command,withdraw=withdraw):
                     count=int(not withdraw)
                     self.assertEqual(self.reservation(port,command,withdraw),(count,count,'revoked',[]))
+
+    def test_coordinator_joins_same_cancellation(self):
+        port=self.port_factory(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        for command in ('run','retest'):
+            for window in ('check','issue','redeem'):
+                with self.subTest(command=command,window=window):
+                    count=int(window!='check')
+                    self.assertEqual(self.reservation(port,command,False,window),(count,count,'revoked',[]))
 
     def test_private_slot(self):
         with tempfile.TemporaryDirectory() as d:

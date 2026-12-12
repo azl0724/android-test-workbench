@@ -268,12 +268,25 @@ def _navigation(profile):
     return selector(profile['home_anchor']),tuple(map(selector,choices))
 
 
+@dataclass(slots=True,repr=False)
+class _Cancellation:
+    owner: object
+    key: str
+    end: float
+    done: threading.Event=field(default_factory=threading.Event)
+    confirmed: bool=False
+
+
 class _Reservation:
     def __init__(self):
         self.lock=threading.Lock()
         self.key=None
-        self.cancelled=False
+        self.cancellation=None
         self.calling=False
+
+    @property
+    def cancelled(self):
+        return self.cancellation is not None
 
 
 @dataclass(frozen=True,slots=True,repr=False)
@@ -353,8 +366,32 @@ class _Deployment:
     def revoke_reservation(self,resource,key,end):
         _require(self.pid==os.getpid() and resource==self.resource and type(key) is str)
         state=self.reservation
-        with state.lock:
-            _require(state.key in (None,key) and not state.cancelled)
-            state.cancelled=True
-            if not state.calling:return True
-        return self.host.revoke_reservation(resource,key,self.nonce,end)
+        if not state.lock.acquire(blocking=False):
+            left=end-time.monotonic()
+            if not (0<left<=threading.TIMEOUT_MAX and state.lock.acquire(timeout=left)):
+                return False
+        try:
+            _require(state.key in (None,key))
+            first=not state.cancelled
+            if first:
+                state.cancellation=_Cancellation(self,key,end)
+            receipt=state.cancellation
+            _require(receipt.owner is self and receipt.key==key)
+            calling=state.calling
+        finally:
+            state.lock.release()
+
+        # The coordinator may join a concurrent owner. Never retry a lost
+        # cancellation, or hold the reservation lock over provider I/O.
+        if not first:
+            limit=min(end,receipt.end)
+            left=limit-time.monotonic()
+            return (0<left<=threading.TIMEOUT_MAX and receipt.done.wait(left)
+                    and receipt.confirmed and time.monotonic()<limit)
+        try:
+            if not time.monotonic()<end:return False
+            ok=not calling or self.host.revoke_reservation(resource,key,self.nonce,end) is True
+            receipt.confirmed=ok and time.monotonic()<end
+            return receipt.confirmed
+        finally:
+            receipt.done.set()
