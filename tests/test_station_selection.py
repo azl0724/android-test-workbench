@@ -70,6 +70,40 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(BlockingIOError):self.peer.recv(16)
         self.raw.bind.assert_not_called()
 
+    def test_unbind_withdrawn_after_ready(self):
+        self.raw.unbind=None
+        with self.assertRaises(ValueError),self.select():self.fail('selection opened')
+        with self.assertRaises(BlockingIOError):self.peer.recv(16)
+        self.raw.bind.assert_not_called()
+
+    def test_unbind_withdrawn_at_first_write(self):
+        self.before=lambda:setattr(self.raw,'unbind',None)
+        with self.assertRaises(ValueError),self.select():self.fail('selection written')
+        with self.assertRaises(BlockingIOError):self.peer.recv(16)
+
+    def test_unbind_withdrawn_by_final_current(self):
+        self.lifecycle('withdraw')
+
+    def test_late_start(self):
+        self.lifecycle('late-start')
+
+    def test_late_exit(self):
+        self.lifecycle('late-exit')
+
+    def test_late_terminal(self):
+        self.lifecycle('late-terminal')
+
+    def expires_during_final_check(self,operation):
+        with patch('workbench.station_runtime.time.monotonic',return_value=self.end-1) as clock:
+            calls=self.raw.current.call_count
+            def current(*args):
+                if self.raw.current.call_count==calls+2:
+                    clock.return_value=self.end
+                return True
+            self.raw.current.side_effect=current
+            with self.assertRaises(ValueError):operation()
+            self.assertEqual(clock.return_value,self.end)
+
     def test_binding_and_inventory_continuity(self):
         t=self.ticket
         with self.select():
@@ -109,6 +143,15 @@ class SelectionTests(unittest.TestCase):
             first=station.watch
             t.installed(self.end)
             self.assertNotEqual(first,station.watch)
+            if other=='withdraw':
+                def withdraw(*args):
+                    self.raw.unbind=None
+                    return True
+                self.raw.current.side_effect=withdraw
+                with self.assertRaises(ValueError):t.launch_peer(*args)
+                self.raw.launch_peer.assert_not_called()
+                self.assertFalse(t.launched)
+                return
             h=t.launch_peer(*args)
             self.raw.peer_instance.return_value=(h,'G','digest')
             t.peer_instance(*args)
@@ -119,12 +162,27 @@ class SelectionTests(unittest.TestCase):
                      generation='G',session='inner',events=events[:6],
                      lifetime=dict(challenge=station.watch,opened=1,started=2))
             self.raw.observe_android.return_value=row
+            if other=='late-start':
+                self.expires_during_final_check(lambda:t.observe_android('started',self.end))
+                self.assertIsNone(t.session)
+                self.assertIsNone(t.started)
+                return
             self.assertNotIn('lifetime',t.observe_android('started',self.end))
             with self.assertRaises(ValueError):t.observe_android('terminal',self.end)
             self.raw.observe_peer_exit.return_value=(h,'G','inner')
+            if other=='late-exit':
+                self.expires_during_final_check(lambda:t.observe_peer_exit(self.end))
+                self.assertFalse(t.exited)
+                self.assertEqual(t.session,'inner')
+                return
             t.observe_peer_exit(self.end)
             row['events']=events
             row['lifetime'].update(deleted=3,dead=4)
+            if other=='late-terminal':
+                self.expires_during_final_check(lambda:t.observe_android('terminal',self.end))
+                self.assertTrue(t.exited)
+                self.assertFalse(t.terminal)
+                return
             if other:
                 if other=='other':row['session']='other'
                 if other=='early':row['lifetime']['dead']=2

@@ -17,15 +17,10 @@
 
 治理入口（角色与协作规则的权威来源）：`azl0724/agent-company` 的 `START_HERE.md`（及该仓 `docs/roles.md`、`docs/workflow.md`）。治理总验收：https://github.com/azl0724/agent-company/issues/4
 
-## 角色分工（消息与责任分开）
+## 角色与协作依据
 
-- CEO 定目标；CTO 定范围与验收，内容责任属于 CTO。
-- Muse 管理 GitHub（Issue、PR、评论、状态与记录），并通知 dots；Muse 的代理发布不使其成为内容作者或验收者。
-- dots 负责原生事件接收、任务分发和回传：派独立 Astra `gpt-6.2-astra`/`max` 做设计审查与代码审查，派真实 Codex 做开发。
-- Codex 是开发总负责：实现、测试、文档、CI，并经官方接口委派有限 DeepSeek 子任务后复核其结果；DeepSeek 的成功声明不等于交付完成。
-- 转发不改变原有责任；消息发送方、接收方与内容责任方分别记录。
-- 结果、阻塞、返工与复审沿 Astra/Codex → dots → Muse → GitHub 回传；需开发返工时由 Muse → dots → Codex 接续，修复后的精确 head 再交独立 Astra 复审。
-- DeepSeek → Codex，由 Codex 亲自复核后交回 dots；CTO 负责范围/验收，Codex 负责实现，Astra 负责独立审查，消息转发不转移责任。
+- [责任矩阵](https://github.com/azl0724/agent-company/blob/main/docs/roles.md)
+- [协作、验收与发布流程](https://github.com/azl0724/agent-company/blob/main/docs/workflow.md)
 
 ## 工作纪律
 

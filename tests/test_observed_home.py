@@ -159,7 +159,7 @@ class ObservedHomeTests(unittest.TestCase):
                          os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
     def test_managed_station_ticket(self):
         for command in ('run','retest'):
-            for mode in ('managed-station','managed-replay','managed-death'):
+            for mode in ('managed-station','managed-unbind','managed-replay','managed-death'):
                 with self.subTest(command=command,mode=mode),ExitStack() as stack:
                     self.exercise(stack,command,mode)
 
@@ -269,6 +269,7 @@ class ObservedHomeTests(unittest.TestCase):
 
         @contextmanager
         def selection(serial,live,end,*,permit=None):
+            station.selection_opened=True
             a,b=socket.socketpair()
             with a,b:
                 if permit:
@@ -280,6 +281,7 @@ class ObservedHomeTests(unittest.TestCase):
         @contextmanager
         def owned(lease,platform,end,*,sealed):
             assert sealed and lease.acquired
+            if mode=='managed-unbind':station.unbind=None
             yield _Endpoint(None,selection,guest.measurement,guest.generation,('sealed-unix','c'*64),True)
 
         def bind(endpoint,sock,tid,end):
@@ -316,6 +318,14 @@ class ObservedHomeTests(unittest.TestCase):
         data=json.loads((folder/'report.json').read_bytes())
         private=folder.with_name(folder.name+'-driver-private')
         self.assertEqual(host.activated,[command],data['errors'])
+        if mode=='managed-unbind':
+            self.assertEqual(code,2)
+            self.assertFalse(getattr(station,'selection_opened',False))
+            self.assertEqual(guest.requests,[])
+            self.assertNotIn('bind',station.events)
+            self.assertNotIn('launch',station.events)
+            self.assertIn('release',station.events)
+            return
         self.assertEqual(station.events.count('installed'),2,data['errors'])
         if mode in ('managed-replay','managed-death'):
             self.assertEqual(code,2)

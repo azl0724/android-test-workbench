@@ -215,10 +215,15 @@ class IssuedTicket(OwnedTicket):
         self.terminal=False
         self.observed=set()
 
-    def ready(self,end):
-        require(not self.armed)
+    def require_observers(self):
+        # Recheck the underlying custody port, not just the wrapper. This
+        # also runs after raw.current and launch lookup in launch_peer.
+        super().require_observers()
         for name in ('installed_on','bind','current','launch_peer','unbind','release','revoke'):
             require(callable(getattr(self.raw,name,None)))
+
+    def ready(self,end):
+        require(not self.armed)
         self.armed=super().ready(end)
         return self.armed
 
@@ -228,6 +233,7 @@ class IssuedTicket(OwnedTicket):
 
     @contextmanager
     def selection(self,endpoint,lease,serial,live,end):
+        self.require_observers()
         self.check(end)
         require(self.armed and type(endpoint) is _Endpoint and endpoint.sealed is True
                 and endpoint.address[0]=='sealed-unix'
@@ -235,6 +241,7 @@ class IssuedTicket(OwnedTicket):
                 and hashlib.sha256(serial.encode()).hexdigest()==self.resource
                 and self.phase=='new' and self.once.acquire(blocking=False))
         def validate(limit):
+            self.require_observers()
             require(type(self.identity) is list and len(self.identity)==9
                     and all(type(v) is int for v in self.identity[1:])
                     and self.identity==['workbench.held-lease/1',*lease.bind_station()]
@@ -275,7 +282,11 @@ class IssuedTicket(OwnedTicket):
         return super().bind(endpoint,sock,tid,end)
 
     def current(self,endpoint,tid,end):
-        return self.first is not None and super().current(endpoint,tid,end)
+        if self.first is None or not super().current(endpoint,tid,end):
+            return False
+        # A provider call can consume the rest of the signed window.
+        self.check(end)
+        return True
 
     def installed(self,end):
         # The authenticated peer invokes FixedHelperInventory.readBound.
@@ -360,8 +371,8 @@ class IssuedTicket(OwnedTicket):
         events=[e.copy() for e in events]
         prefix=events[:START_LENGTH]
         require(_valid_start(dict(generation=self.peer_generation,events=prefix),self.key))
-        self.check(end)
         if op=='started':
+            self.check(end)
             self.session=row['session']
             self.started=(times,tuple(map(tuple,prefix)))
         else:
@@ -369,6 +380,7 @@ class IssuedTicket(OwnedTicket):
                     and events[START_LENGTH:START_LENGTH+2]==[
                         ['peer_delete',self.peer_generation],['exit',self.peer_generation]]
                     and _owned_stops(events[START_LENGTH+2:],self.peer_generation))
+            self.check(end)
             self.terminal=True
         # Keep the private lifetime challenge and monotonic samples local.
         return dict(instance=self.handle,endpoint=endpoint,lease=self.key,transport=tid,
@@ -379,5 +391,6 @@ class IssuedTicket(OwnedTicket):
         handle,g,sid=super().observe_peer_exit(end)
         self.context(end)
         require(g==self.peer_generation and sid==self.session)
+        self.check(end)
         self.exited=True
         return handle,g,sid
