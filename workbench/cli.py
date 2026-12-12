@@ -49,6 +49,10 @@ def parser():
     compare.add_argument("--baseline", type=Path, required=True)
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
+    task_compare = commands.add_parser("compare-task", help="离线对比同任务的确定性操作轨迹")
+    task_compare.add_argument("--baseline", type=Path, required=True)
+    task_compare.add_argument("--current", type=Path, required=True)
+    task_compare.add_argument("--output", type=Path, required=True)
     for cmd in (run, replay):
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
@@ -198,6 +202,9 @@ def main(argv=None):
         if args.command == "compare":
             from .compare import execute_compare
             code, folder = execute_compare(args)
+        elif args.command == "compare-task":
+            from .task_report import execute_task_compare
+            code, folder = execute_task_compare(args)
         else:
             code, folder = execute(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
