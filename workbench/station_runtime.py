@@ -447,6 +447,38 @@ class IssuedTicket(OwnedTicket):
         self.check(end)
         return True
 
+    def _first_read(self,read,context,challenge,end):
+        # No proof bytes are passed to a provider still waiting to receive.
+        # The synchronous receiver pulls once. Never hold either generation
+        # across its preparation, Android work or reply wait.
+        owner=threading.current_thread()
+        first=self.first
+        active=True
+        delivered=False
+
+        def take():
+            nonlocal delivered
+            require(active and not delivered and threading.current_thread() is owner)
+            with self._evidence(end):
+                require(self.first is first and self._reading and not self.reads
+                        and not self.launched and self._activation is not None
+                        and first[0] is context[0] and first[1] is context[1]
+                        and first[2]==context[2] and self.raw.generation is self.generation)
+                first[0].generation.check_live()
+                self.generation.check_live()
+                require(time.monotonic()<end)
+                frame,self._activation=self._activation,None
+                delivered=True
+                return frame
+
+        try:
+            reply=read(*context,self.key,take,challenge,end)
+            require(delivered)
+            return reply
+        finally:
+            active=False
+            self._activation=None
+
     def installed(self,end):
         # The authenticated peer invokes FixedHelperInventory.readBound.
         # No grant is copied from the profile, no signer from the build pins.
@@ -460,13 +492,10 @@ class IssuedTicket(OwnedTicket):
         read=self.raw.installed_on
         self.context(end)
         with self._evidence(end):
-            frame,self._activation=self._activation,None
-            require((frame is not None)==(phase==0 and self._needs_activation))
-        # Only the first read on the selected ticket carries activation.
-        # A legacy transport rejecting the extra argument is never retried.
-        if frame is not None:
-            require(phase==0)
-            reply=read(*context,self.key,frame,challenge,end)
+            activate=phase==0 and self._needs_activation
+            require((self._activation is not None)==activate)
+        if activate:
+            reply=self._first_read(read,context,challenge,end)
         else:
             reply=read(*context,self.key,challenge,end)
         self.context(end)
@@ -497,6 +526,8 @@ class IssuedTicket(OwnedTicket):
         if phase:
             require(frozen==self.inventory)
         with self._evidence(end):
+            context[0].generation.check_live()
+            self.generation.check_live()
             if phase==0:
                 self.inventory=frozen
             else:

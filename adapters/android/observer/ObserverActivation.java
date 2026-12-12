@@ -84,20 +84,25 @@ final class ObserverActivation implements AutoCloseable {
     }
 
     ObserverService.Binding accept(byte[] frame) throws IOException, GeneralSecurityException {
+        return accept(frame, end);
+    }
+
+    ObserverService.Binding accept(byte[] frame, long cutoff) throws IOException, GeneralSecurityException {
         synchronized (this) {
-            require(!closed && !spent && now() < end && Looper.myLooper() != Looper.getMainLooper());
+            require(!closed && !spent && cutoff <= end && now() < cutoff
+                    && Looper.myLooper() != Looper.getMainLooper());
             spent = true;
         }
         byte[] ack = extract(frame, expected);
         RedemptionProof.verify(enrolled(), hex(expected, 0), hex(expected, 32), ack);
-        ObserverService.Binding opened = ObserverService.bindInventory(app, end, candidate -> {
+        ObserverService.Binding opened = ObserverService.bindInventory(app, end, cutoff, candidate -> {
             synchronized (this) {
-                require(!closed && binding == null && now() < end);
+                require(!closed && binding == null && now() < cutoff);
                 binding = candidate;
             }
         });
         synchronized (this) {
-            if (!closed && binding == opened && now() < end) return opened;
+            if (!closed && binding == opened && now() < cutoff) return opened;
         }
         throw opened.failed(new IllegalStateException("handoff_unconfirmed"));
     }

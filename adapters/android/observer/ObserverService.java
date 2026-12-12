@@ -61,13 +61,19 @@ public final class ObserverService extends Service {
 
     static Binding bindInventory(Context owner, long end,
                                  java.util.function.Consumer<Binding> register) {
+        return bindInventory(owner, end, end, register);
+    }
+
+    static Binding bindInventory(Context owner, long end, long cutoff,
+                                 java.util.function.Consumer<Binding> register) {
+        require(cutoff <= end);
         Context app = owner.getApplicationContext();
         require(OBSERVER.equals(app.getPackageName()) && Looper.myLooper() != Looper.getMainLooper()
                 && end > now() && end - now() <= TimeUnit.SECONDS.toNanos(30));
         Binding binding = new Binding(app, end);
         try {
             register.accept(binding);
-            binding.connect();
+            binding.connect(cutoff);
             return binding;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -114,12 +120,12 @@ public final class ObserverService extends Service {
             timer.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
         }
 
-        private void connect() throws InterruptedException {
-            require(!closed && now() < end);
+        private void connect(long cutoff) throws InterruptedException {
+            require(!closed && now() < cutoff);
             Intent intent = new Intent().setComponent(component);
             boolean bound;
             synchronized (this) {
-                require(!closed && now() < end);
+                require(!closed && now() < cutoff);
             }
             try {
                 bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE);
@@ -136,14 +142,14 @@ public final class ObserverService extends Service {
                 }
                 if (stale) release();
             }
-            require(!closed && bound && now() < end);
+            require(!closed && bound && now() < cutoff);
             // During connection the bounded waiter owns timeout cleanup. Hand
             // off to the timer only after a callback, using the same deadline.
-            require(connected.await(end - now(), TimeUnit.NANOSECONDS));
+            require(connected.await(cutoff - now(), TimeUnit.NANOSECONDS));
             synchronized (this) {
-                require(!closed && inbox != null && now() < end);
+                require(!closed && inbox != null && now() < cutoff);
                 timer.schedule(this::retire, end - now(), TimeUnit.NANOSECONDS);
-                require(now() < end);
+                require(now() < cutoff);
             }
         }
 
@@ -165,9 +171,13 @@ public final class ObserverService extends Service {
 
         Map<String,Object> read(String challenge, long budgetNanos) {
             long start = now();
+            return readUntil(challenge, budgetNanos > 0 && start < end
+                    ? start + Math.min(budgetNanos, end - start) : start);
+        }
+
+        Map<String,Object> readUntil(String challenge, long cutoff) {
             try {
-                require(start < end && budgetNanos > 0);
-                long cutoff = start + Math.min(budgetNanos, end - start);
+                require(cutoff <= end && now() < cutoff);
                 ObserverInbox source;
                 boolean second;
                 synchronized (this) {

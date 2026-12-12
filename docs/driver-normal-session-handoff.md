@@ -104,21 +104,28 @@ owner must independently know the enrolled public key and expected pair of
 digests. Neither a key from the message nor a valid historical signature
 establishes a live lease. In the sealed build the private slot returns the
 same ticket and verified acknowledgement together. The first selected
-read is `installed_on(endpoint, socket, tid, lease, frame, challenge, end)`;
-the second has no frame. There is no retry with a shorter argument list.
+read is `installed_on(endpoint, socket, tid, lease, take, challenge, end)`;
+the second has no activation argument. The enrolled receiver calls
+`take()` synchronously exactly once when ready to accept the frame, on
+the invoking thread. No activation bytes precede this commit. Withdrawal
+and acceptance share both generation barriers, but waiting for a receiver
+or its reply holds neither. A missing take, late reply or legacy argument
+error never causes retry. The callback itself must not leave the host.
 The frame is ASCII WBR1, SHA-256(intent), SHA-256(reservation signature)
 (both raw 32 bytes), a two-byte big-endian length and exactly that many
 redeem signature bytes (1..1024). It is private, never logged or stored.
 
 The authenticated in-process Android owner must already have reserved
 the same 64 commitment bytes independently, exactly once, with a local
-elapsed-realtime deadline. Never initialize it from the frame. Keep one
-`ObserverActivation` per live reservation, close on channel loss or revoke,
-and call `accept(frame)` only on its worker. This consumes the attempt
+elapsed-realtime deadline. Never initialize it from the frame. The manifest
+creates ObserverApplication; startup alone performs no enrollment or I/O.
+The authenticated local owner reserves once before ingress, closes the
+returned Attempt on loss or revoke and calls inventory on a worker with
+the frame on the first read and null on the second. This consumes the attempt
 before verification, checks the signature against the enrolled public
 SPKI in the approved observer APK (assets/workbench/issuer.spki) and
 registers the binding for cancellation before the first bind. Use the
-returned Binding for the original two reads and checked runner handoff.
+same Binding via observed() after both reads for the checked runner handoff.
 The public APK contains no enrolled key. The independent authenticated
 owner, exactly-once provisioning, transport and original deployment
 approval remain required. Neither the parser nor its verifier supplies
@@ -188,7 +195,7 @@ connection may be substituted. These remain product integration gaps.
 The runtime binds one challenge, signature, process and activation. Under
 the existing coordinator/lease, its ticket accepts only a sealed endpoint,
 the selected Unix socket and positive transport ID. Authority inventory
-calls use `installed_on(endpoint, selection, transport_id, lease_key, [first frame,] challenge, deadline)`
+calls use `installed_on(endpoint, selection, transport_id, lease_key, [first take,] challenge, deadline)`
 on the genuine ticket, rechecking before and after; there is no ambient
 inventory fallback. The separate pinned byte measurement remains mandatory.
 Peer startup is single use even on lost reply. Instance/exit observations

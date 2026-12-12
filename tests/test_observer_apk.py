@@ -25,7 +25,8 @@ class ObserverApkTests(unittest.TestCase):
         self.assertEqual([(child.tag,child.attrib,list(child)) for child in root[2]],
                          [('service',{NS+'name':'workbench.runner.ObserverService',
                                       NS+'exported':'false',NS+'stopWithTask':'true'},[])])
-        self.assertEqual(root[2].attrib,{NS+'testOnly':'true',NS+'debuggable':'false',
+        self.assertEqual(root[2].attrib,{NS+'name':'workbench.runner.ObserverApplication',
+                                        NS+'testOnly':'true',NS+'debuggable':'false',
                                         NS+'allowBackup':'false',NS+'usesCleartextTraffic':'false'})
 
     def test_source(self):
@@ -54,7 +55,8 @@ class ObserverApkTests(unittest.TestCase):
         lines = subprocess.check_output([analyzer,'dex','packages','--defined-only',apk],
                                         timeout=30,text=True).splitlines()
         classes = {line.split()[-1] for line in lines if line.startswith('C ')}
-        self.assertTrue({'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
+        self.assertTrue({'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
+                         'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
                          'workbench.runner.ObserverInbox','workbench.runner.ObserverCorrelation',
                          'workbench.diagnostics.RunnerRecipient',
                          'workbench.diagnostics.ObservationAttempt','workbench.diagnostics.OwnedPeerWatch'}

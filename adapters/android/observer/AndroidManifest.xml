@@ -7,7 +7,8 @@
         <package android:name="io.appium.uiautomator2.server.test" />
         <package android:name="io.appium.settings" />
     </queries>
-    <application android:testOnly="true" android:debuggable="false"
+    <application android:name="workbench.runner.ObserverApplication"
+        android:testOnly="true" android:debuggable="false"
         android:allowBackup="false" android:usesCleartextTraffic="false">
         <service android:name="workbench.runner.ObserverService"
             android:exported="false" android:stopWithTask="true" />
