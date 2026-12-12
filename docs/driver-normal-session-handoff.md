@@ -47,12 +47,13 @@ The public builder exposes no plugin, FD, URL or runtime provider switch.
 The public executable now defines WBCustodyEnrollment, WBCustodyAuthorize,
 WBCustodyRedeem and WBCustodyRevoke. These functions own one private native
 reservation slot for the original process and interpreter. Symbol presence
-does **not** set custodian_linked. An independently reviewed private link
-with `WB_MANAGED_CUSTODIAN` requires the immutable WBEnrolledAuthority
-record in station_custody.h. No such deployment record is in this tree.
+does **not** set custodian_linked. The builder now links station_provider.c
+with WB_MANAGED_CUSTODIAN. Its public record has null enrollment fields
+and no exchange; WBHasCustody remains false. No CLI, environment variable,
+file in the installation or Python setter can enroll it.
 
-**Proposed private link change (requires independent review).** The same
-enrolled authority must also define the strong symbol
+**Candidate private build contract (requires independent review).** The
+product defines WBEnrolledAuthority and the strong symbol
 `WBConfirmRedemption(intent, signature, ticket, end)`. A reserve/cancel-only
 object is insufficient. The native slot calls this once, after the host's
 two signature checks, using only the exact objects it retained. The issuer
@@ -64,7 +65,24 @@ A lost, late, cancelled or mismatched reply spends the attempt without
 publishing the ticket. Cancellation remains by original intent, even if
 the issuer already consumed it. Object identity is not a signature.
 
-This commit does not provision that symbol or a device-side channel.
+A separately controlled build with WB_PRIVATE_ENROLLMENT requires a private
+station_enrollment_private.h defining WB_RESOURCE_DIGEST, WB_GRANT,
+WB_ISSUER_PEM and WB_AUTHENTICATED_EXCHANGE (a fixed function name). The
+public builder does not set this flag. The function must be bound at build
+time to the independently authenticated issuer; no such binding is in
+the public tree. Static values alone are insufficient. The exchange receives
+(operation, exact intent, reservation signature or NULL, dormant ticket or
+NULL, absolute host deadline). Reserve returns the existing pair, redeem
+receives both objects, and cancel needs neither. Redeem and cancel return
+detached issuer acknowledgements only after independent consumption or
+fencing, never a boolean. Verify with the enrolled resource public PEM on
+compact ASCII JSON `["workbench.custody-ack/1",operation,H(intent),proof]`,
+where operation is "redeem" or "cancel", proof is H(reservation signature)
+or null respectively. H is raw-byte SHA-256 lowercase hex. The independent
+implementation must enforce its deadline, release the GIL for any waiting
+and make cancellation effective even across lost replies.
+
+The exchange is not a device-side channel.
 The returned ticket must still bind the selected socket and generation.
 Only a separately authenticated owner in the Observer process can consume
 the two installed_on challenges, verify their grants, and deliver the

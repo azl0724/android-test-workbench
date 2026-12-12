@@ -25,7 +25,7 @@ probes.py qt_adb_release.py reader_config.py reader_scratch.py recovery_helpers.
 recovery_identity.py recovery_listener.py report.py resource_nomination.py
 resource_receipt.py retained_identity.py router_witness.py rules.py
 run_helper_builds.py run_provider_channel.py run_resource.py run_selection_watch.py
-sealed_listener.py station_deployment.py station_runtime.py station_worker.py transport_selection.py
+sealed_listener.py station_deployment.py station_receipt.py station_runtime.py station_worker.py transport_selection.py
 ui_android.py ui_elements.py ui_http.py ui_http_evidence.py ui_observation.py
 ui_profile.py ui_scroll.py ui_viewport.py
 """.split()
@@ -115,7 +115,8 @@ def build(out):
         subprocess.run(['/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc',
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
                         str(MAC/'station_main.c'), str(MAC/'station_release.c'), str(MAC/'station_runtime.c'),
-                        str(MAC/'station_opener.c'), str(MAC/'station_custody.c'),
+                        '-DWB_MANAGED_CUSTODIAN', str(MAC/'station_opener.c'),
+                        str(MAC/'station_custody.c'), str(MAC/'station_provider.c'),
                         str(MAC/'mac_attended.m'), str(prefix/'Python'),
                         '-framework','Foundation','-framework','LocalAuthentication',
                         '-framework','SystemConfiguration','-framework','ApplicationServices',
