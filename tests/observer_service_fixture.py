@@ -79,10 +79,15 @@ SERVICE_API = {
         public void unbindService(ServiceConnection c){throw new AssertionError();}
     }''',
     'content.Intent': '''public class Intent {
+        public static Runnable prepare;
         private ComponentName component;
         public android.os.Bundle extras;
         public ComponentName getComponent(){return component;}
-        public Intent setComponent(ComponentName name){component=name;return this;}
+        public Intent setComponent(ComponentName name){
+            component=name;
+            if (prepare!=null) prepare.run();
+            return this;
+        }
         public android.os.Bundle getExtras(){return extras;}
     }''',
     'content.ComponentName': '''public class ComponentName {

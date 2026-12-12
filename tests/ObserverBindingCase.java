@@ -28,6 +28,10 @@ public final class ObserverBindingCase extends Context {
                 !new ComponentName(this,ObserverService.class).equals(i.getComponent()))
             throw new AssertionError();
         if (++binds == 1) first = c;
+        if (mode.equals("fail-bound-expiry")) {
+            SystemClock.now = 180000001L;
+            return true;
+        }
         if (mode.startsWith("pending-")) {
             registered.countDown();
             return true;
@@ -159,6 +163,16 @@ public final class ObserverBindingCase extends Context {
                         ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
+        case "intent-expiry": case "intent-late": case "fail-bound-expiry": {
+            long deadline = 180000001L;
+            boolean sent = mode.equals("fail-bound-expiry");
+            Intent.prepare = () -> SystemClock.now = deadline +
+                    (sent ? -1 : mode.equals("intent-late") ? 1 : 0);
+            primary(() -> ObserverService.bindInventory(app,deadline),"handoff_unconfirmed",sent?1:0);
+            if (app.binds!=(sent?1:0) || app.releases!=app.binds || PackageManager.queries!=0
+                    || Os.opens!=0) throw new AssertionError("wrong cleanup obligation");
+            return;
+        }
         case "pending-null": case "pending-death": case "pending-disconnect":
         case "pending-null-fail": case "pending-death-fail": case "pending-disconnect-fail":
             app.pendingRelease();

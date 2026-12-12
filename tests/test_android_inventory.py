@@ -124,6 +124,7 @@ class InventoryTests(unittest.TestCase):
                      'pm-close','pm-disconnect','pm-death','pm-destroy','open-close',
                      'batch-limit','early-batch','run-limit','security','security-callback','security-null',
                      'fail-bind','fail-read','fail-timer','fail-security',
+                     'intent-expiry','intent-late','fail-bound-expiry',
                      'pending-null','pending-death','pending-disconnect',
                      'pending-null-fail','pending-death-fail','pending-disconnect-fail'):
             with self.subTest(case=case):

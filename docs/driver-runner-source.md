@@ -62,6 +62,8 @@ must still close. A closed binding is not proof of release. The local owner
 checks releaseStatus() (unconfirmed, unbound or unbind_failed) and retains
 cleanupFailure() locally for asynchronous errors. Synchronous teardown
 errors are suppressed on the primary failure, not substituted for it.
+Failures before bindService (including expiry while preparing the explicit
+Intent) incur no unbind obligation and attach no pending receipt.
 If a callback still owns cleanup when binding fails, the primary exception's
 getSuppressed() includes a local ObserverService.ReleaseReceipt. Retain this
 attempt-specific object and check releaseStatus() and cleanupFailure() on it

@@ -73,7 +73,7 @@ public final class ObserverService extends Service {
 
     // Per attempt, without a reference back to the Context, Binding or inbox.
     static final class ReleaseReceipt extends Exception {
-        private volatile String status = "unconfirmed";
+        private volatile String status = "not_started";
         private volatile RuntimeException failure;
 
         private ReleaseReceipt() {
@@ -113,6 +113,9 @@ public final class ObserverService extends Service {
             } finally {
                 // Even false or SecurityException can follow registration. A synchronous
                 // disconnect during bind transfers the one unbind obligation back here.
+                // Publish the obligation before either path can release it. Failures
+                // preparing the Intent never enter this try/finally.
+                receipt.status = "unconfirmed";
                 boolean stale;
                 synchronized (this) {
                     stale = closed;
