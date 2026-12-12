@@ -1,0 +1,12 @@
+{
+  "schema": "synthetic-ui/1",
+  "home": "H",
+  "pages": {
+    "H": {"views": [{"controls": [{"id": "a", "item": "A", "kind": "navigation", "target": "A"}, {"id": "s", "item": "S", "kind": "navigation", "target": "S"}]}]},
+    "A": {"views": [{"controls": [{"id": "b", "item": "B", "kind": "navigation", "target": "B"}, {"id": "h", "item": "H", "kind": "navigation", "target": "H"}]}]},
+    "B": {"views": [{"controls": [{"id": "c", "item": "C", "kind": "navigation", "target": "C"}]}]},
+    "C": {"views": [{"controls": [{"id": "d", "item": "D", "kind": "navigation", "target": "D"}]}]},
+    "D": {"views": [{"controls": []}]},
+    "S": {"views": [{"controls": []}]}
+  }
+}
