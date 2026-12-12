@@ -9,6 +9,24 @@ Exit 0 means release and enrollment verified, **not** a live session grant.
 The public build has both built-ins, an empty release policy and no linked
 resource custodian. A built-in symbol is not a deployment authorization.
 
+For an offline handoff only, use a fresh private output outside the checkout:
+
+```sh
+python3.12 -m scripts.release_inputs prepare --sdk "$WB_INVENTORY_SDK" "$NEW_OUTPUT"
+python3.12 -m scripts.release_inputs verify "$NEW_OUTPUT/review-inputs.zip" --sha256 "$SEPARATE_DIGEST"
+```
+
+Send the archive privately and the digest separately. Verification reads bytes
+without extracting or running the enclosed files. It checks transfer integrity
+and recomputes the host, unsigned Observer APK and DEX hashes. The Python
+digest, preflight and payload index digest are build observations, not claims
+of provenance. The latter hashes compact sorted ASCII JSON mapping each
+relative payload name to its SHA-256. The archive deliberately omits the
+payload, enrollment, keys and signing envelope. It is not a runnable install.
+It contains neither server nor instrumentation APKs. Review those separately
+and remeasure all final signed packages and current signer identities. Never
+use a review digest in place of the final mapped image, policy, scope or pin.
+
 The release custodian supplies detached *public* material beside the final
 executable, in the fixed regular file `station-release.v1`. Binary layout:
 ASCII `WBREL001`, two unsigned big-endian 16-bit lengths (PEM and signature),
