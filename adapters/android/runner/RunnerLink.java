@@ -57,6 +57,9 @@ final class RunnerLink extends Binder {
 
     void checkDeadline() { require(now() < end); }
 
+    // Bounded grace for local teardown only. Never used for evidence or IPC.
+    boolean cleanupTimely() { return now() - end < TimeUnit.SECONDS.toNanos(1); }
+
     void publish(RunnerLedger.Fact fact) {
         RunnerSource.Observation observation = RunnerSource.take(runner, fact, end);
         send(inbox, EVENT, observation.token, end, invitation, observation.sample);

@@ -15,7 +15,7 @@ PINS = {
         "58af9dd5a9bf04ae9e70ad24c72d5d18fe0be912c8509dbcb504aa06582107ee"),
     HANDLERS + "NewSession.java": (
         "36da8bcd539d5ba30c94aaf1c911b380eae67c9549a9a4bcdbc7d531a7e97a5a",
-        "023980316f9932b21d7e92b1c57e2cd1b7503c5f7a7942c5da94a7e1f9a39aeb"),
+        "6e3136f56698812a025c24dc6ed10eb997dc421383cdf38958a7e4dfa750b5cb"),
     HANDLERS + "DeleteSession.java": (
         "0ef2af385bc368fc769ace67517df4aff49b48a3e41ca94aa1ecaae6014fe5ab",
         "cc7c480eaa0db7070bcd41c3123676554b2af00b2a8df50a9c59be69659dbd9c"),

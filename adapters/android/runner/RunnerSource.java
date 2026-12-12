@@ -64,9 +64,28 @@ public final class RunnerSource implements AutoCloseable {
         }
     }
 
+    public void allocated(Object session, String actual, String returned) {
+        ledger.allocated(session, actual, returned);
+    }
+
     public void created(Object session, String actual, String returned) {
         ledger.created(session, actual, returned, SystemClock.elapsedRealtimeNanos());
         link.publish(RunnerLedger.Fact.CREATED);
+        ledger.published();
+    }
+
+    public void retire(Instrumentation runner, Object server, Object session, String requested) {
+        synchronized (RunnerSource.class) {
+            PeerWire.require(current == this && link.cleanupTimely());
+            ledger.retire(runner, server, session, requested);
+        }
+    }
+
+    public boolean retiring(Instrumentation runner, Object server, Object session, String requested) {
+        synchronized (RunnerSource.class) {
+            return current == this && link.cleanupTimely()
+                    && ledger.retiring(runner, server, session, requested);
+        }
     }
 
     public static synchronized RunnerSource deleting(Instrumentation runner, Object server,

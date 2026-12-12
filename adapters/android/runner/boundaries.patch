@@ -34,35 +34,78 @@
 +}
 --- a/app/src/main/java/io/appium/uiautomator2/handler/NewSession.java
 +++ b/app/src/main/java/io/appium/uiautomator2/handler/NewSession.java
-@@ -15,6 +15,11 @@
-  */
+@@ -16,6 +16,15 @@
 
  package io.appium.uiautomator2.handler;
-+
+
 +// Workbench review-only modification: bind the created object, not just its ID.
 +import workbench.runner.RunnerSource;
++import android.os.Handler;
++import android.os.Looper;
++import io.appium.uiautomator2.model.Session;
++import io.appium.uiautomator2.utils.actions_scheduler.ScheduledActionsManager;
 +import io.appium.uiautomator2.server.ServerInstrumentation;
 +import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
-
++
  import java.util.Map;
 
-@@ -50,6 +55,7 @@
+ import io.appium.uiautomator2.common.exceptions.InvalidArgumentException;
+@@ -50,16 +59,50 @@
                          "'%s' are mandatory for session creation", CAPABILITIES_KEY));
              }
              Map<String, Object> parsedCaps = W3CCapsUtils.parseCapabilities(w3cCaps.capabilities);
-+            RunnerSource scope = RunnerSource.creating(getInstrumentation(), ServerInstrumentation.getInstance());
++            ServerInstrumentation server = ServerInstrumentation.getInstance();
++            RunnerSource scope = RunnerSource.creating(getInstrumentation(), server);
              Settings.resetForNewSession();
              String sessionID = AppiumUIA2Driver.getInstance().initializeSession(parsedCaps);
-             // Listeners wrap each other via setOnAccessibilityEventListener; start in this order
-@@ -59,7 +65,10 @@
-             Logger.info(String.format("Created the new session with id %s and capabilities %s",
-                     sessionID, AppiumUIA2Driver.getInstance().getSessionOrThrow().getCapabilities()));
-             w3cCaps.sessionId = sessionID;
+-            // Listeners wrap each other via setOnAccessibilityEventListener; start in this order
+-            // so NotificationListener is outermost and ActivityOrientationListener is restored last.
+-            ActivityOrientationListener.getInstance().start();
+-            NotificationListener.getInstance().start();
+-            Logger.info(String.format("Created the new session with id %s and capabilities %s",
+-                    sessionID, AppiumUIA2Driver.getInstance().getSessionOrThrow().getCapabilities()));
+-            w3cCaps.sessionId = sessionID;
 -            return new AppiumResponse(sessionID, w3cCaps);
-+            AppiumResponse response = new AppiumResponse(sessionID, w3cCaps);
-+            io.appium.uiautomator2.model.Session session = AppiumUIA2Driver.getInstance().getSessionOrThrow();
-+            scope.created(session, session.getSessionId(), sessionID);
-+            return response;
++            Session session = AppiumUIA2Driver.getInstance().getSessionOrThrow();
++            scope.allocated(session, session.getSessionId(), sessionID);
++            boolean orientation = false, notification = false;
++            try {
++                // Start in wrapping order, retire in reverse order.
++                ActivityOrientationListener.getInstance().start();
++                orientation = true;
++                NotificationListener.getInstance().start();
++                notification = true;
++                Logger.info(String.format("Created the new session with id %s and capabilities %s",
++                        sessionID, session.getCapabilities()));
++                w3cCaps.sessionId = sessionID;
++                AppiumResponse response = new AppiumResponse(sessionID, w3cCaps);
++                scope.created(session, session.getSessionId(), sessionID);
++                return response;
++            } catch (RuntimeException primary) {
++                try {
++                    scope.retire(getInstrumentation(), ServerInstrumentation.getInstance(),
++                            AppiumUIA2Driver.getInstance().getSession(), sessionID);
++                    java.util.function.BooleanSupplier owned = () -> scope.retiring(
++                            getInstrumentation(), ServerInstrumentation.getInstance(),
++                            AppiumUIA2Driver.getInstance().getSession(), sessionID);
++                    java.util.function.Consumer<Runnable> retireStep = step -> {
++                        try {
++                            if (owned.getAsBoolean()) step.run();
++                        } catch (RuntimeException secondary) {
++                            if (secondary != primary) primary.addSuppressed(secondary);
++                        }
++                    };
++                    retireStep.accept(() -> ScheduledActionsManager.getInstance().clear());
++                    if (notification) retireStep.accept(() -> NotificationListener.getInstance().stop());
++                    if (orientation) retireStep.accept(() -> ActivityOrientationListener.getInstance().stop());
++                    if (!owned.getAsBoolean() || !new Handler(Looper.getMainLooper()).postDelayed(() -> {
++                        if (owned.getAsBoolean()) server.stop();
++                    }, 15)) throw new IllegalStateException("runner_retirement_unconfirmed");
++                } catch (RuntimeException cleanup) {
++                    if (cleanup != primary) primary.addSuppressed(cleanup);
++                }
++                throw primary;
++            }
          } catch (Exception e) {
              throw new SessionNotCreatedException(e);
          }

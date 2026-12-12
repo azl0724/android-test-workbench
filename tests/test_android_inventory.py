@@ -114,8 +114,8 @@ class InventoryTests(unittest.TestCase):
         # Exercise the actual pinned handler statements against counting collaborators.
         java = build.prepare(self.out/'overlay').parents[1]
         src = (java/'io/appium/uiautomator2/handler/NewSession.java').read_text()
-        start = src.index('RunnerSource scope = RunnerSource.creating')
-        statements = src[start:src.index('Logger.info(', start)]
+        start = src.index('ServerInstrumentation server = ServerInstrumentation.getInstance();')
+        statements = src[start:src.index('} catch (Exception e)', start)]
         delete = (java/'io/appium/uiautomator2/handler/DeleteSession.java').read_text()
         start = delete.index('RunnerSource scope = RunnerSource.deleting')
         cleanup = delete[start:delete.index('return response;', start)]
@@ -130,6 +130,8 @@ class InventoryTests(unittest.TestCase):
                  for phase in ('hello','prove','event','admit')]
         for case in ('healthy','certificate','uid','invitation','instance','revoked','expired',
                      'duplicate-before','duplicate-after','closed-before','closed-after',
+                     'expire-single','expire-before','expire-after','expire-changed',
+                     'expire-post','expire-stale','expire-replaced','expire-clear','expire-delayed',
                      'session','no-death','reissue','missing','expired-entered','wrong-token',
                      'wrong-proof','trailing','lost','late','reply-fd','wrong-ack','flags-all',*flags):
             with self.subTest(case=case):

@@ -3,43 +3,69 @@ package workbench.runner;
 import android.app.Instrumentation;
 
 final class CreateBoundary {
-    static int resets, assignments, listeners, clears, stops, scheduled;
+    static int resets, assignments, listeners, clears, stops, scheduled, shutdowns;
+    static Runnable pending;
+    static Session selected;
+    static class Session {
+        String getSessionId() { return "s"; }
+        Object getCapabilities() { return null; }
+    }
+    static class Caps { String sessionId; }
+    static class Logger { static void info(String text) {} }
     private static Instrumentation runner;
     private static Object server;
     static Instrumentation getInstrumentation() { return runner; }
     static class ServerInstrumentation {
         static ServerInstrumentation getInstance() { return (ServerInstrumentation) server; }
-        void stop() { throw new AssertionError("schedule only"); }
+        void stop() { shutdowns++; }
     }
     static class ScheduledActionsManager {
         static ScheduledActionsManager getInstance() { return new ScheduledActionsManager(); }
-        void clear() { clears++; }
+        void clear() {
+            clears++;
+            if (android.os.Binder.mode.equals("expire-clear")) throw new IllegalStateException("clear");
+        }
     }
     static class Looper { static Object getMainLooper() { return null; } }
     static class Handler {
         Handler(Object ignored) {}
-        boolean postDelayed(Runnable task, int delay) { scheduled++; return true; }
+        boolean postDelayed(Runnable task, int delay) {
+            scheduled++;
+            if (android.os.Binder.mode.equals("expire-post")) return false;
+            pending = task;
+            return true;
+        }
     }
-    static class AppiumResponse { AppiumResponse(String id) {} }
+    static class AppiumResponse { AppiumResponse(String id, Object... args) {} }
     static class Settings { static void resetForNewSession() { resets++; } }
     static class AppiumUIA2Driver {
         static AppiumUIA2Driver getInstance() { return new AppiumUIA2Driver(); }
         String initializeSession(Object caps) { assignments++; return "s"; }
+        Session getSessionOrThrow() { return selected; }
+        Session getSession() { return selected; }
     }
     static class Listener {
         static Listener getInstance() { return new Listener(); }
-        void start() { listeners++; }
+        void start() {
+            listeners++;
+            String mode = android.os.Binder.mode;
+            if (listeners == 2 && mode.startsWith("expire")) {
+                android.os.SystemClock.now = 10001;
+                if (mode.equals("expire-changed")) selected = new Session();
+                if (mode.equals("expire-stale")) android.os.SystemClock.now += 2000000000L;
+            }
+        }
         void stop() { stops++; }
     }
     static class ActivityOrientationListener extends Listener {}
     static class NotificationListener extends Listener {}
 
-    static void create(Instrumentation instrumentation, Object owner, Object session) {
+    static AppiumResponse create(Instrumentation instrumentation, Object owner) {
         runner = instrumentation;
         server = owner;
+        Caps w3cCaps = new Caps();
         Object parsedCaps = new Object();
         /* HANDLER */
-        scope.created(session, sessionID, sessionID);
     }
 
     static void delete(Object currentSession, String sessionId) {

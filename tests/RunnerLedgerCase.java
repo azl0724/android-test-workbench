@@ -17,8 +17,10 @@ public final class RunnerLedgerCase {
         denied(() -> ledger.reserve(runner, server));
         ledger.commit(reservation);
         denied(() -> ledger.reserve(runner, server));
+        ledger.allocated(session, "inner", "inner");
         ledger.created(session, "inner", "inner", 3);
         if (!"inner".equals(ledger.take(runner, CREATED, 4, 10).session)) throw new AssertionError();
+        ledger.published();
         return ledger;
     }
 
@@ -50,6 +52,22 @@ public final class RunnerLedgerCase {
         RunnerLedger expired = new RunnerLedger(runner, server, 1);
         denied(() -> expired.take(runner, ENTERED, 2, 2));
         denied(() -> expired.take(runner, ENTERED, 3, 10));
+        denied(() -> expired.reserve(runner, server));
+        RunnerLedger failed = new RunnerLedger(runner, server, 1);
+        failed.take(runner, ENTERED, 2, 10);
+        failed.commit(failed.reserve(runner, server));
+        failed.allocated(session, "inner", "inner");
+        failed.created(session, "inner", "inner", 3);
+        denied(() -> failed.take(runner, CREATED, 10, 10));
+        denied(() -> failed.take(runner, CREATED, 11, 20));
+        denied(failed::published);
+        failed.retire(runner, server, session, "inner");
+        if (!failed.retiring(runner, server, session, "inner")
+                || failed.retiring(runner, new Object(), session, "inner")
+                || failed.retiring(new Object(), server, session, "inner")
+                || failed.retiring(runner, server, session, "other")) throw new AssertionError();
+        denied(() -> failed.deleting(runner, server, session, "inner"));
+        denied(() -> failed.retire(runner, server, session, "inner"));
         RunnerLedger closed = live();
         closed.close();
         denied(() -> closed.deleting(runner, server, session, "inner"));

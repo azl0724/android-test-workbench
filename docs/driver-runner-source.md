@@ -36,6 +36,15 @@ Only the runner end is in the APK pair. The observer DEX is not an app.
   object and matching response ID. DeleteSession checks that object and ID
   before cleanup. It records a queued stop only when postDelayed succeeded.
   Neither event attests that the response bytes reached the client.
+* An assigned session is not live until CREATED publication returns. If
+  creation fails, the originating handler alone can retire the same local
+  instrumentation, server and session object/ID once. Clear pending actions,
+  unwind started listeners in reverse order and queue a guarded stop. Each
+  dispatch (including the delayed callback) must precede the observation
+  deadline plus one second; this does not bound platform call completion.
+  Never extend the evidence deadline, retry a command or emit DELETE for
+  compensation. Secondary errors remain suppressed on the creation error.
+  Even a queued stop leaves the outcome unconfirmed and isolated.
 * RunnerLink consumes ENTERED, CREATED and DELETE_SCHEDULED in order before
   the local deadline. Failure loses the attempt; no retries or late collection.
 * Required next: an independently admitted, revocable, single-use transaction

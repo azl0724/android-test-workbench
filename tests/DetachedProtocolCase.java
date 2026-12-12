@@ -14,7 +14,7 @@ public class DetachedProtocolCase {
     // The first request remains inside transact until the competing thread returns.
     private static void compete(Instrumentation runner, Object server) {
         FutureTask<Void> duplicate = new FutureTask<>(() -> {
-            try { CreateBoundary.create(runner, server, new Object()); }
+            try { CreateBoundary.create(runner, server); }
             catch (IllegalStateException denied) { return null; }
             throw new AssertionError("second create admitted");
         });
@@ -32,13 +32,15 @@ public class DetachedProtocolCase {
         SystemClock.now = 1;
         String challenge = String.join("", Collections.nCopies(64, "b"));
         Instrumentation runner = new Instrumentation();
-        Object server = new CreateBoundary.ServerInstrumentation(), session = new Object();
+        Object server = new CreateBoundary.ServerInstrumentation(), session = new CreateBoundary.Session();
+        CreateBoundary.selected = (CreateBoundary.Session) session;
         ObserverInbox owner = new ObserverInbox(new Context(), 10000);
         owner.inventory(false, challenge.replace('b','a'), 1000);
         owner.inventory(true, challenge, 1000);
         Bundle launch = owner.issue();
         boolean accepted = false;
         boolean concurrent = mode.startsWith("duplicate-");
+        boolean expiry = mode.startsWith("expire-");
         boolean healthy = mode.equals("healthy") || mode.startsWith("flags-") || concurrent;
         try {
             if (mode.equals("reissue")) owner.issue();
@@ -50,11 +52,30 @@ public class DetachedProtocolCase {
                 if (mode.equals("expired-entered")) SystemClock.now = 10000;
                 Runnable overlap = () -> {
                     compete(runner, server);
-                    if (!concurrent) scope.close();
+                    if (!concurrent && !expiry) scope.close();
                 };
                 if (mode.endsWith("-before")) Binder.beforeGrant = overlap;
                 if (mode.endsWith("-after")) Binder.afterGrant = overlap;
-                CreateBoundary.create(runner,server,session);
+                try {
+                    CreateBoundary.create(runner,server);
+                    if (expiry) throw new AssertionError("false success");
+                } catch (IllegalStateException failure) {
+                    if (expiry) {
+                        if (!"runner_observation_lost".equals(failure.getMessage()))
+                            throw new AssertionError("primary lost",failure);
+                        if ((mode.equals("expire-post") || mode.equals("expire-clear"))
+                                && failure.getSuppressed().length != 1)
+                            throw new AssertionError("missing secondary failure");
+                        if (mode.equals("expire-delayed")) SystemClock.now += 2000000000L;
+                        if (mode.equals("expire-replaced")) CreateBoundary.selected = new CreateBoundary.Session();
+                        if (CreateBoundary.pending != null) CreateBoundary.pending.run();
+                        try {
+                            CreateBoundary.delete(session,"s");
+                            throw new AssertionError("replayed delete");
+                        } catch (IllegalStateException expected) { /* no second cleanup */ }
+                    }
+                    throw failure;
+                }
                 Binder.uid = 43;
                 owner.createdReply(mode.equals("session") ? "other" : "s");
                 Binder.uid = 42;
@@ -71,11 +92,20 @@ public class DetachedProtocolCase {
             if (healthy) throw denied;
         } finally { owner.close(); }
         if (accepted != healthy) throw new AssertionError(mode);
-        if ((concurrent || mode.startsWith("closed-")) && collisions != 1)
+        if ((mode.endsWith("-before") || mode.endsWith("-after")) && collisions != 1)
             throw new AssertionError("missing overlap");
         if (healthy && (CreateBoundary.clears != 1 || CreateBoundary.stops != 2
                 || CreateBoundary.scheduled != 1)) throw new AssertionError("cleanup lost");
-        int count = healthy || mode.equals("instance") || mode.equals("session")
+        if (expiry) {
+            int cleanup = mode.equals("expire-changed") || mode.equals("expire-stale") ? 0 : 1;
+            int shutdown = mode.equals("expire-replaced") || mode.equals("expire-post")
+                    || mode.equals("expire-delayed") ? 0 : cleanup;
+            if (Binder.frames != 1 || Binder.admissions != 1 || CreateBoundary.clears != cleanup
+                    || CreateBoundary.stops != cleanup*2 || CreateBoundary.scheduled != cleanup
+                    || CreateBoundary.shutdowns != shutdown)
+                throw new AssertionError("cleanup "+CreateBoundary.stops+"/"+CreateBoundary.scheduled);
+        }
+        int count = healthy || expiry || mode.equals("instance") || mode.equals("session")
                 || mode.equals("no-death") ? 1 : 0;
         if (CreateBoundary.resets != count || CreateBoundary.assignments != count
                 || CreateBoundary.listeners != 2*count) throw new AssertionError("effects: "+mode);
