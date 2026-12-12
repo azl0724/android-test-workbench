@@ -16,13 +16,18 @@ python3.12 -m scripts.release_inputs prepare --sdk "$WB_INVENTORY_SDK" "$NEW_OUT
 python3.12 -m scripts.release_inputs verify "$NEW_OUTPUT/review-inputs.zip" --sha256 "$SEPARATE_DIGEST"
 ```
 
-Send the archive privately and the digest separately. Verification reads bytes
-without extracting or running the enclosed files. It checks transfer integrity
-and recomputes the host, unsigned Observer APK and DEX hashes. The Python
-digest, preflight and payload index digest are build observations, not claims
-of provenance. The latter hashes compact sorted ASCII JSON mapping each
-relative payload name to its SHA-256. The archive deliberately omits the
-payload, enrollment, keys and signing envelope. It is not a runnable install.
+Retire v1 archives: the launcher embeds build-local interpreter paths.
+Keep the host binary local. Privately transfer only the v2 archive (unsigned
+Observer APK and measurements.json), with the archive digest sent separately.
+The builder compares local file generations and hashes across the build check,
+deployment preflight and packaging, including the full sealed payload. The
+payload index hashes compact sorted ASCII JSON mapping each relative payload
+name to its SHA-256. Only the checked Android bytes enter the archive.
+Verification checks transfer integrity and recomputes APK and DEX hashes
+without extracting or executing received files. Host, interpreter, payload
+and preflight measurements are local observations, not independently verified
+by the recipient or proof of provenance. No host, payload, enrollment, keys
+or signing envelope are included. It is not a runnable install.
 It contains neither server nor instrumentation APKs. Review those separately
 and remeasure all final signed packages and current signer identities. Never
 use a review digest in place of the final mapped image, policy, scope or pin.

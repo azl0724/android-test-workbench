@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -28,6 +29,47 @@ sealed_listener.py station_deployment.py station_runtime.py station_worker.py tr
 ui_android.py ui_elements.py ui_http.py ui_http_evidence.py ui_observation.py
 ui_profile.py ui_scroll.py ui_viewport.py
 """.split()
+
+
+def _stamp(path):
+    st = path.lstat()
+    return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_ctime_ns)
+
+
+def _file(path, worker=False):
+    before = _stamp(path)
+    if not stat.S_ISREG(before[2]) or (not worker and (before[3] != 1 or before[2] & 0o022)):
+        raise ValueError('station_review_file')
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if _stamp(path) != before:
+        raise ValueError('station_review_changed')
+    return digest, before
+
+
+def _index(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+def snapshot(image):
+    """Private comparison across build and preflight; never export file identities."""
+    payload = image.parent/'payload'
+    entries, stamps = {}, {}
+    for directory in (payload, payload/'scripts', payload/'workbench'):
+        key = directory.relative_to(payload).as_posix()
+        before = _stamp(directory)
+        if not stat.S_ISDIR(before[2]) or before[2] & 0o022:
+            raise ValueError('station_review_directory')
+        stamps[key] = before
+        for path in directory.iterdir():
+            if path in (payload/'scripts', payload/'workbench'):
+                continue
+            name = path.relative_to(payload).as_posix()
+            entries[name], stamps[name] = _file(path)
+        if _stamp(directory) != before:
+            raise ValueError('station_review_changed')
+    host, stamps[':host'] = _file(image)
+    worker, stamps[':worker'] = _file(Path(sys.executable).resolve(strict=True), worker=True)
+    return dict(host=host, worker=worker, payload=_index(entries), generation=_index(stamps))
 
 
 def build(out):
@@ -58,8 +100,9 @@ def build(out):
     prefix = Path(sys.base_prefix).resolve(strict=True)
     worker = Path(sys.executable).resolve(strict=True)
     stdlib = prefix/'lib/python3.12'
+    worker_sha = _file(worker, worker=True)[0]
     entry = (f'PAYLOAD = {inputs!r}\nWORKER = {str(worker)!r}\n'
-             f'WORKER_SHA = {hashlib.sha256(worker.read_bytes()).hexdigest()!r}\n'
+             f'WORKER_SHA = {worker_sha!r}\n'
              + (MAC/'station_bootstrap.py').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory() as tmp:
         header = Path(tmp)/'station_inputs.h'
@@ -77,8 +120,14 @@ def build(out):
                         '-framework','Foundation','-framework','LocalAuthentication',
                         '-framework','SystemConfiguration','-framework','ApplicationServices',
                         '-framework','Security','-o',str(image)], check=True, timeout=90)
+    seal = snapshot(image)
+    if seal['worker'] != worker_sha or seal['payload'] != _index(inputs):
+        raise ValueError('station_review_inputs')
     subprocess.run([str(image),'--check-build'],cwd='/',env={},check=True,timeout=10)
-    print('unenrolled launcher sha256',hashlib.sha256(image.read_bytes()).hexdigest())
+    if snapshot(image) != seal:
+        raise ValueError('station_review_changed')
+    print('unenrolled launcher sha256', seal['host'])
+    print('station-build-seal', json.dumps(seal, sort_keys=True))
 
 
 if __name__ == '__main__':
