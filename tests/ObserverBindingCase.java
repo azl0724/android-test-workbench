@@ -16,6 +16,7 @@ public final class ObserverBindingCase extends Context {
     private final String mode;
     private int binds, releases;
     private ServiceConnection first;
+    private long deadline;
 
     private ObserverBindingCase(String mode) { this.mode = mode; }
 
@@ -55,6 +56,16 @@ public final class ObserverBindingCase extends Context {
 
     @Override public synchronized void unbindService(ServiceConnection c) {
         releases++;
+        switch (mode) {
+        case "finish-before": SystemClock.now = deadline - 1; break;
+        case "finish-at": SystemClock.now = deadline; break;
+        case "finish-after": SystemClock.now = deadline + 1; break;
+        case "finish-slow":
+            try { TimeUnit.MILLISECONDS.sleep(330); }
+            catch (InterruptedException e) { throw new AssertionError(e); }
+            break;
+        case "finish-error": throw new IllegalArgumentException("unbind");
+        }
         if (c == first) released.countDown();
         if (mode.startsWith("pending-")) {
             try {
@@ -158,16 +169,21 @@ public final class ObserverBindingCase extends Context {
         SystemClock.now = 1;
         Build.VERSION.SDK_INT = 34;
         Looper.main = mode.equals("main");
-        long end = mode.equals("expired") ? 1 :
+        SystemClock.realtime = mode.equals("finish-slow");
+        long end = SystemClock.realtime ? System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(300) :
+                mode.equals("expired") ? 1 :
                 mode.equals("timeout") || mode.equals("no-callback") || mode.equals("fail-timer")
                         ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
+        app.deadline = end;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
         case "owned-cycle": case "owned-other": case "owned-session": case "owned-revoke":
+        case "finish-at": case "finish-before": case "finish-after": case "finish-slow": case "finish-error":
         case "owned-no-death": case "owned-no-reply": {
             Binder.mode = mode;
             try (ObserverService.Binding owner = ObserverService.bindInventory(app,end)) {
-                Bundle original=owner.takeRunnerArguments(owner.read(a,10000),owner.read(b,10000));
+                long budget = SystemClock.realtime ? 300000000L : 10000L;
+                Bundle original=owner.takeRunnerArguments(owner.read(a,budget),owner.read(b,budget));
                 android.app.Instrumentation instrument=new android.app.Instrumentation();
                 Object server=new Object(), session=new Object();
                 Binder.uid=42;
@@ -196,7 +212,15 @@ public final class ObserverBindingCase extends Context {
                     Binder.dead=true;
                     Binder.listener.binderDied();
                 }
-                if (!mode.equals("owned-cycle")) denied(() -> owner.finishCorrelation(original,"one"));
+                if (mode.equals("finish-error")) {
+                    primary(() -> owner.finishCorrelation(original,"one"),"observer_unbind_unconfirmed",0);
+                    if (!"unbind_failed".equals(owner.releaseStatus())) throw new AssertionError();
+                } else if (mode.startsWith("finish-")) {
+                    boolean result = owner.finishCorrelation(original,"one");
+                    if (!"unbound".equals(owner.releaseStatus()) || owner.cleanupFailure()!=null
+                            || result != mode.equals("finish-before"))
+                        throw new AssertionError(mode+" matched="+result);
+                } else if (!mode.equals("owned-cycle")) denied(() -> owner.finishCorrelation(original,"one"));
                 else if (!owner.finishCorrelation(original,"one"))
                     throw new AssertionError("wrong correlation");
                 denied(() -> owner.finishCorrelation(original,"one"));

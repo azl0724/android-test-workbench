@@ -46,7 +46,8 @@ class InventoryTests(unittest.TestCase):
             'os.Build': 'public class Build {public static class VERSION {public static int SDK_INT;}}',
             'os.SystemClock': '''public class SystemClock {
                 public static long now;
-                public static long elapsedRealtimeNanos(){return now++;}
+                public static boolean realtime;
+                public static long elapsedRealtimeNanos(){return realtime ? System.nanoTime() : now++;}
             }''',
             'os.IBinder': '''public interface IBinder {
                 interface DeathRecipient {void binderDied();}
@@ -127,6 +128,7 @@ class InventoryTests(unittest.TestCase):
                      'intent-expiry','intent-late','fail-bound-expiry',
                      'bootstrap','bootstrap-copy','bootstrap-stale','bootstrap-revoke','bootstrap-repeat',
                      'owned-cycle','owned-other','owned-session','owned-revoke','owned-no-death','owned-no-reply',
+                     'finish-before','finish-at','finish-after','finish-slow','finish-error',
                      'pending-null','pending-death','pending-disconnect',
                      'pending-null-fail','pending-death-fail','pending-disconnect-fail'):
             with self.subTest(case=case):

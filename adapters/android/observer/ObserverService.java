@@ -242,7 +242,9 @@ public final class ObserverService extends Service {
         boolean finishCorrelation(Bundle original, String session) {
             boolean matched = observe(original, source -> source.finish(session));
             close();
-            return matched && "unbound".equals(releaseStatus());
+            // Synchronous unbind can outlast the observation budget. Keep its
+            // actual receipt, but only commit a timely correlation.
+            return matched && "unbound".equals(releaseStatus()) && now() < end;
         }
 
         String releaseStatus() { return receipt.releaseStatus(); }
