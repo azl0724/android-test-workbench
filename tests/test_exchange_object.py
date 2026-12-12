@@ -37,9 +37,7 @@ class ClientTests(unittest.TestCase):
                 right.settimeout(1)
                 expected = struct.pack('!4sBQHH',b'WBC1',op,int(end*1e9),6,len(proof or b''))
                 self.assertEqual(right.recv(4096),expected+b'intent'+(proof or b''))
-                right.setblocking(False)
-                with self.assertRaises(BlockingIOError):
-                    right.recv(1)
+                self.assertEqual(right.recv(1),b'')
 
     def test_lease_at_send(self):
         from workbench.device_lease import DeviceLease

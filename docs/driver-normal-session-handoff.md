@@ -78,7 +78,8 @@ created. The separate owner must authenticate the client and independently
 authorize the intent, serialize cancellation against reserve/redeem and
 honor the original deadline even after the connection is lost.
 
-One AF_UNIX stream per operation. Big endian request: WBC1, operation u8
+One AF_UNIX stream per operation. The client half-closes its write side
+after the entire request. Big endian request: WBC1, operation u8
 (reserve 0, redeem 1, cancel 2), Mac monotonic deadline ns u64, intent and
 proof lengths u16 each, exact intent then original proof (redeem only).
 The only accepted reply is WBA1, matching operation u8, signature length
@@ -87,6 +88,31 @@ The native slot and decision server still verify issuer bytes and control
 publication. The local dormant identity supports cancellation; it does
 not implement device custody. Without an independent transport/Observer
 owner the existing readiness check fails before any device work.
+
+Issuer-side integration (not part of the client): build the arm64 CPython
+3.12 builtin with `python3.12 -I -S scripts/build_custody_receiver.py DEST`.
+The independently approved resource owner must statically link
+`custody_receiver.o` with Security/CoreFoundation, register
+`PyInit__workbench_custody_peer_v1` as `_workbench_custody_peer_v1`
+before isolated initialization and include the reviewed workbench modules
+in its sealed payload. The owner pins the exact approved client tuple
+in `workbench.custody_receiver._CLIENTS` under its release policy.
+No default tuple, credential, listener, activation or service installation.
+
+The trusted owner retains one `Receiver(policy, issuer)` per attempt and
+passes one accepted local stream and its own absolute deadline to
+`serve(peer, end)` for each operation. Allow concurrent cancel. The peer's
+audit token, process, intent and lease generation must stay identical.
+The server checks the original station marker and active exclusion without
+adopting the lock. Exclusion alone identifies no process. The signed client
+continues to hold and revalidate its own descriptors. Independent issuance
+must enforce durable uniqueness by lease and fence by exact intent even
+across process loss; the in-memory decision is not that durable store.
+The owner supplies its existing reserve, redeem and cancel operations,
+returning only the signed bytes specified below. No PyObject goes over
+the wire. Loss of evidence returns no success; cancel remains possible
+after loss of the original lease. Do not infer a service deployment from
+the builtin or from a successful framing test.
 
 The private build target is
 `python3.12 -I -S scripts/build_station_host.py --link-exchange INPUTS DEST`.

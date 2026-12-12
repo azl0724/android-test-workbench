@@ -68,15 +68,12 @@ class _Transaction:
         _check(intent is self.intent and lease is self.lease and not self.stop.is_set()
                and lease.acquired and not lease.finished and time.monotonic() < end)
         if op == 'issue':
-            _check(self.stage == 'pending' and ticket is not None)
-            self.proof, self.ticket = proof, ticket
-            self.stage = 'reserved'
+            _check(ticket is not None)
         else:
-            _check((op, self.stage) in (('redeem', 'reserved'), ('deliver', 'consuming'))
-                   and self.proof is proof and self.ticket is ticket)
-            # A lost issuer response leaves consuming spent, never deliverable
-            # by retry. Only the native caller observes the independent ack.
-            self.stage = 'consuming' if op == 'redeem' else 'redeemed'
+            _check(self.proof is proof and self.ticket is ticket)
+        self.stage = advance(self.stage,op)
+        if op == 'issue':
+            self.proof, self.ticket = proof, ticket
         return generation
 
     def fence(self, intent):
@@ -95,6 +92,14 @@ class _Transaction:
             _check(self.stage in ('fresh', 'pending', 'reserved', 'consuming', 'redeemed'))
             self.stage = 'cancelled'
             self.ticket = self.proof = None
+
+
+def advance(stage, op):
+    """Shared transition only. Neither side transfers its lease or ticket."""
+    target = {('pending','issue'):'reserved', ('reserved','redeem'):'consuming',
+              ('consuming','deliver'):'redeemed'}.get((stage,op))
+    _check(target is not None)
+    return target
 
 
 class CustodyServer:

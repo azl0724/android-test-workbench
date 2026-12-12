@@ -48,6 +48,7 @@ def _transfer(sock, frame, commit, end):
     with commit():
         dep._budget(end)
         _require(sock.send(frame)==len(frame))
+    sock.shutdown(socket.SHUT_WR)
 
     def read(size):
         buf = bytearray()

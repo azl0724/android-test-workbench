@@ -7,7 +7,7 @@ import struct
 import subprocess
 import time
 
-from scripts.build_station_host import _file
+from scripts.build_station_host import _file, _stage
 from scripts.observer_issuer import _compatible
 from workbench import station_deployment as dep
 
@@ -57,22 +57,30 @@ class _Link:
 
     def stage(self, tmp):
         obj = tmp/'exchange.o'
-        obj.write_bytes(self.endpoint)
-        (tmp/'wb_enrollment_data.h').write_bytes(self.header)
+        header = tmp/'wb_enrollment_data.h'
+        staged = {obj:_stage(obj,self.endpoint),header:_stage(header,self.header)}
+        self.check_inputs(tmp,staged)
         _object(obj)
-        return ['-DWB_STATIC_EXCHANGE','-Wl,-no_adhoc_codesign',str(obj)]
+        self.check_inputs(tmp,staged)
+        return ['-DWB_STATIC_EXCHANGE','-Wl,-no_adhoc_codesign',str(obj)], staged
 
-    def check(self, tmp, image, payload):
-        _require((tmp/'exchange.o').read_bytes()==self.endpoint
-                 and (tmp/'wb_enrollment_data.h').read_bytes()==self.header
+    def check_inputs(self, tmp, staged):
+        _require(set(staged)=={tmp/'exchange.o',tmp/'wb_enrollment_data.h'}
+                 and all(_file(p)==stamp for p,stamp in staged.items())
                  and all(_file(p)==stamp for p,stamp in self.inputs.items())
-                 and _file(payload/'workbench/station_deployment.py')[0]==self.policy_source)
+                 and staged[tmp/'exchange.o'][0]==dep._sha(self.endpoint)
+                 and staged[tmp/'wb_enrollment_data.h'][0]==dep._sha(self.header))
+
+    def check(self, tmp, image, payload, staged):
+        self.check_inputs(tmp,staged)
+        _require(_file(payload/'workbench/station_deployment.py')[0]==self.policy_source)
         symbols = _symbols(image)
         for name in (b'_WB_AUTHENTICATED_EXCHANGE',b'_WBConfirmRedemption',b'_WBEnrolledAuthority'):
             _require(symbols.count(name)==1)
         commands = subprocess.run(['/usr/bin/otool','-l',image],env=_ENV,check=True,
                                   capture_output=True,timeout=10).stdout
         _require(b'LC_CODE_SIGNATURE' not in commands and b'LC_MAIN' in commands)
+        self.check_inputs(tmp,staged)
 
 
 def prepare(root):

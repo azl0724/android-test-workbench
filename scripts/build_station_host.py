@@ -1,5 +1,6 @@
 """Build an isolated Darwin host. Private links never execute the result."""
 import hashlib
+import os
 import json
 from pathlib import Path
 import platform
@@ -32,8 +33,18 @@ ui_profile.py ui_scroll.py ui_viewport.py
 
 
 def _stamp(path):
-    st = path.lstat()
+    return _identity(path.lstat())
+
+
+def _identity(st):
     return (st.st_dev, st.st_ino, st.st_mode, st.st_nlink, st.st_size, st.st_ctime_ns)
+
+
+def _stage(path,data):
+    with path.open('xb') as stream:
+        stream.write(data)
+        stream.flush()
+        return hashlib.sha256(data).hexdigest(),_identity(os.fstat(stream.fileno()))
 
 
 def _file(path, worker=False):
@@ -72,6 +83,16 @@ def snapshot(image):
     return dict(host=host, worker=worker, payload=_index(entries), generation=_index(stamps))
 
 
+def _checked_seal(image, original):
+    if original is not None:
+        if stat.S_IMODE(original[1][2])!=0o600 or _file(image)!=original:
+            raise ValueError('station_review_changed')
+    seal = snapshot(image)
+    if original is not None and (seal['host']!=original[0] or _file(image)!=original):
+        raise ValueError('station_review_changed')
+    return seal
+
+
 def build(out, *, exchange_inputs=None):
     if (sys.platform != 'darwin' or platform.machine() != 'arm64'
             or sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 12)
@@ -107,13 +128,15 @@ def build(out, *, exchange_inputs=None):
             inputs[rel] = hashlib.sha256(data).hexdigest()
     worker = Path(sys.executable).resolve(strict=True)
     worker_sha = _file(worker, worker=True)[0]
-    _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link)
-    seal = snapshot(image)
+    original = _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link)
+    if exchange_inputs is not None and original is None:
+        raise ValueError('station_review_changed')
+    seal = _checked_seal(image,original)
     if seal['worker'] != worker_sha or seal['payload'] != _index(inputs):
         raise ValueError('station_review_inputs')
     if exchange_inputs is None:
         subprocess.run([str(image),'--check-build'],cwd='/',env={},check=True,timeout=10)
-    if snapshot(image) != seal:
+    if _checked_seal(image,original) != seal:
         raise ValueError('station_review_changed')
     print('unenrolled launcher sha256' if exchange_inputs is None else
           'private link only; unapproved, not executed; sha256', seal['host'])
@@ -127,14 +150,18 @@ def _compile(image, payload, inputs, worker, worker_sha, link):
              f'WORKER_SHA = {worker_sha!r}\n'
              + (MAC/'station_bootstrap.py').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory() as tmp:
-        extra = [] if link is None else link.stage(Path(tmp))
+        extra,staged = ([],None) if link is None else link.stage(Path(tmp))
         header = Path(tmp)/'station_inputs.h'
-        header.write_text('\n'.join([
+        header_stamp = _stage(header,'\n'.join([
             '#define WB_STDLIB L'+json.dumps(str(stdlib)),
             '#define WB_DYNLOAD L'+json.dumps(str(stdlib/'lib-dynload')),
             '#define WB_PREFIX '+json.dumps(str(prefix)),
             '#define WB_WORKER '+json.dumps(str(worker)),
-            '#define WB_ENTRY '+json.dumps(entry), '']), encoding='ascii')
+            '#define WB_ENTRY '+json.dumps(entry), '']).encode('ascii'))
+        if _file(header)!=header_stamp:
+            raise ValueError('station_build_input')
+        if link is not None:
+            link.check_inputs(Path(tmp),staged)
         subprocess.run(['/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc',
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
                         str(MAC/'station_main.c'), str(MAC/'station_release.c'), str(MAC/'station_runtime.c'),
@@ -146,21 +173,31 @@ def _compile(image, payload, inputs, worker, worker_sha, link):
                         '-framework','Security','-o',str(image if link is None
                                                           else Path(tmp)/'linked')], check=True, timeout=90,
                        env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+        if _file(header)!=header_stamp:
+            raise ValueError('station_review_changed')
         if link is not None:
             linked = Path(tmp)/'linked'
-            digest = _file(linked)[0]
-            link.check(Path(tmp),linked,payload)
-            with image.open('xb') as dest:
-                dest.write(linked.read_bytes())
-            image.chmod(0o600)  # Private handoff only, never activate during build.
-            if _file(image)[0] != digest:
+            verified = _file(linked)
+            link.check(Path(tmp),linked,payload,staged)
+            data = linked.read_bytes()
+            if _file(linked)!=verified or hashlib.sha256(data).hexdigest()!=verified[0]:
                 raise ValueError('station_review_changed')
+            with image.open('xb') as dest:
+                os.fchmod(dest.fileno(),0o600)
+                dest.write(data)
+                dest.flush()
+                original = verified[0],_identity(os.fstat(dest.fileno()))
+            link.check_inputs(Path(tmp),staged)
+            if _file(image)!=original:
+                raise ValueError('station_review_changed')
+            return original
 
 
 if __name__ == '__main__':
-    if len(sys.argv)==2:
+    if len(sys.argv)==2 and sys.argv[1] and not sys.argv[1].startswith('-'):
         build(Path(sys.argv[1]))
-    elif len(sys.argv)==4 and sys.argv[1]=='--link-exchange':
+    elif (len(sys.argv)==4 and sys.argv[1]=='--link-exchange'
+          and all(arg and not arg.startswith('-') for arg in sys.argv[2:])):
         try:
             build(Path(sys.argv[3]),exchange_inputs=Path(sys.argv[2]))
         except (OSError, ValueError, subprocess.SubprocessError) as error:
