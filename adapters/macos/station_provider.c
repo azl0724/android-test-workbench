@@ -6,10 +6,15 @@
 #include <math.h>
 #include <time.h>
 
-typedef enum { WB_RESERVE, WB_REDEEM, WB_CANCEL } WBOperation;
-typedef PyObject *(*WBExchange)(WBOperation, PyObject *, PyObject *, PyObject *, double);
+#include "station_exchange.h"
 
-#ifdef WB_PRIVATE_ENROLLMENT
+#if defined(WB_STATIC_EXCHANGE)
+/* Data only, generated in the private build directory. The symbol name
+ * comes from the product ABI, never from the input directory. */
+#include <wb_enrollment_data.h>
+static WBExchange const exchange = &WB_AUTHENTICATED_EXCHANGE;
+_Static_assert(sizeof(WB_RESOURCE_DIGEST)==65, "resource digest");
+#elif defined(WB_PRIVATE_ENROLLMENT)
 #include "station_enrollment_private.h"
 static WBExchange const exchange = &WB_AUTHENTICATED_EXCHANGE;
 _Static_assert(sizeof(WB_RESOURCE_DIGEST)==65, "resource digest");

@@ -1,4 +1,4 @@
-"""Build the unenrolled host in a new, private output directory on Darwin."""
+"""Build an isolated Darwin host. Private links never execute the result."""
 import hashlib
 import json
 from pathlib import Path
@@ -72,11 +72,19 @@ def snapshot(image):
     return dict(host=host, worker=worker, payload=_index(entries), generation=_index(stamps))
 
 
-def build(out):
+def build(out, *, exchange_inputs=None):
     if (sys.platform != 'darwin' or platform.machine() != 'arm64'
             or sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 12)
             or not sys.flags.isolated or not sys.flags.no_site):
         raise SystemExit('use macOS arm64 python3.12 -I -S scripts/build_station_host.py DEST')
+    if exchange_inputs is not None:
+        # Isolated python -I -S: import only from this reviewed checkout.
+        sys.path.insert(0,str(ROOT))
+        try:
+            from scripts.station_exchange import prepare
+            link = prepare(exchange_inputs)
+        finally:
+            sys.path.pop(0)
     out.mkdir(mode=0o700)
     out = out.resolve(strict=True)
     image = out/'workbench-host'
@@ -97,14 +105,29 @@ def build(out):
             data = src.read_bytes()
             (payload/rel).write_bytes(data)
             inputs[rel] = hashlib.sha256(data).hexdigest()
-    prefix = Path(sys.base_prefix).resolve(strict=True)
     worker = Path(sys.executable).resolve(strict=True)
-    stdlib = prefix/'lib/python3.12'
     worker_sha = _file(worker, worker=True)[0]
+    _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link)
+    seal = snapshot(image)
+    if seal['worker'] != worker_sha or seal['payload'] != _index(inputs):
+        raise ValueError('station_review_inputs')
+    if exchange_inputs is None:
+        subprocess.run([str(image),'--check-build'],cwd='/',env={},check=True,timeout=10)
+    if snapshot(image) != seal:
+        raise ValueError('station_review_changed')
+    print('unenrolled launcher sha256' if exchange_inputs is None else
+          'private link only; unapproved, not executed; sha256', seal['host'])
+    print('station-build-seal', json.dumps(seal, sort_keys=True))
+
+
+def _compile(image, payload, inputs, worker, worker_sha, link):
+    prefix = Path(sys.base_prefix).resolve(strict=True)
+    stdlib = prefix/'lib/python3.12'
     entry = (f'PAYLOAD = {inputs!r}\nWORKER = {str(worker)!r}\n'
              f'WORKER_SHA = {worker_sha!r}\n'
              + (MAC/'station_bootstrap.py').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory() as tmp:
+        extra = [] if link is None else link.stage(Path(tmp))
         header = Path(tmp)/'station_inputs.h'
         header.write_text('\n'.join([
             '#define WB_STDLIB L'+json.dumps(str(stdlib)),
@@ -116,22 +139,35 @@ def build(out):
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
                         str(MAC/'station_main.c'), str(MAC/'station_release.c'), str(MAC/'station_runtime.c'),
                         '-DWB_MANAGED_CUSTODIAN', '-DWB_SERVER_DECISIONS', str(MAC/'station_opener.c'),
-                        str(MAC/'station_custody.c'), str(MAC/'station_provider.c'),
+                        str(MAC/'station_custody.c'), str(MAC/'station_provider.c'), *extra,
                         str(MAC/'mac_attended.m'), str(prefix/'Python'),
                         '-framework','Foundation','-framework','LocalAuthentication',
                         '-framework','SystemConfiguration','-framework','ApplicationServices',
-                        '-framework','Security','-o',str(image)], check=True, timeout=90)
-    seal = snapshot(image)
-    if seal['worker'] != worker_sha or seal['payload'] != _index(inputs):
-        raise ValueError('station_review_inputs')
-    subprocess.run([str(image),'--check-build'],cwd='/',env={},check=True,timeout=10)
-    if snapshot(image) != seal:
-        raise ValueError('station_review_changed')
-    print('unenrolled launcher sha256', seal['host'])
-    print('station-build-seal', json.dumps(seal, sort_keys=True))
+                        '-framework','Security','-o',str(image if link is None
+                                                          else Path(tmp)/'linked')], check=True, timeout=90,
+                       env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+        if link is not None:
+            linked = Path(tmp)/'linked'
+            digest = _file(linked)[0]
+            link.check(Path(tmp),linked,payload)
+            with image.open('xb') as dest:
+                dest.write(linked.read_bytes())
+            image.chmod(0o600)  # Private handoff only, never activate during build.
+            if _file(image)[0] != digest:
+                raise ValueError('station_review_changed')
 
 
 if __name__ == '__main__':
-    if len(sys.argv)!=2:
-        raise SystemExit('expected a fresh destination')
-    build(Path(sys.argv[1]))
+    if len(sys.argv)==2:
+        build(Path(sys.argv[1]))
+    elif len(sys.argv)==4 and sys.argv[1]=='--link-exchange':
+        try:
+            build(Path(sys.argv[3]),exchange_inputs=Path(sys.argv[2]))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            reason = str(error)
+            print(reason if reason in ('station_exchange_release_policy_missing',
+                                       'station_exchange_object_pin_missing') else
+                  'station_exchange_build_unconfirmed', file=sys.stderr)
+            raise SystemExit(2) from None
+    else:
+        raise SystemExit('expected [--link-exchange INPUTS] DEST')

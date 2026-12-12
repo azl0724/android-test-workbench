@@ -66,7 +66,25 @@ A lost, late, cancelled or mismatched reply spends the attempt without
 publishing the ticket. Cancellation remains by original intent, even if
 the issuer already consumed it. Object identity is not a signature.
 
-A separately controlled build with WB_PRIVATE_ENROLLMENT requires a private
+The private build target is
+`python3.12 -I -S scripts/build_station_host.py --link-exchange INPUTS DEST`.
+It links, but does not run, install or approve, an unsigned non-executable
+host. In an independently reviewed private checkout the existing
+`_RELEASE_POLICY` pair must also have a build pin in
+`scripts/station_exchange.py:_OBJECTS` (same pair plus SHA-256 of the
+reviewed endpoint object). Neither set is populated by this command.
+INPUTS is a private directory of exact `release.pem` and `issuer.pem`
+public verifiers, `resource.sha256` and `grant` as below, and
+`exchange.o`, a thin arm64 Mach-O object compiled against
+`adapters/macos/station_exchange.h`. Its sole public definition must be
+`WB_AUTHENTICATED_EXCHANGE`. No credentials, header, code search path or
+runtime endpoint selector is accepted as input. The separately supplied
+object must implement the actual authenticated in-process handoff; a
+remote byte reply alone cannot supply a dormant PyObject. Private link
+success is not enrollment. The final signed image and independent envelope
+still require the original approval and runtime preflight.
+
+The older separately controlled build with WB_PRIVATE_ENROLLMENT requires a private
 station_enrollment_private.h defining WB_RESOURCE_DIGEST, WB_GRANT,
 WB_ISSUER_PEM and WB_AUTHENTICATED_EXCHANGE (a fixed function name). The
 public builder does not set this flag. The function must be bound at build
