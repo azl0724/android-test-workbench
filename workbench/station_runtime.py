@@ -205,10 +205,12 @@ class IssuedTicket(OwnedTicket):
         self.identity=identity
         self.once=threading.Lock()
         self.first=None
+        self._lease=None
         self.peer_generation=self.session=None
         self.exited=False
         self.armed=False
         self.reads=0
+        self._reading=False
         self.inventory=None
         self.watch=None
         self.started=None
@@ -230,6 +232,13 @@ class IssuedTicket(OwnedTicket):
     def check(self,end):
         super().check(end)
         require(int(end*1e9)<=self.run_ns)
+
+    def revoke(self):
+        # Direct ticket revocation uses the coordinator's same commit barrier.
+        # The provider's acknowledgement is awaited outside the barrier.
+        require(self.pid==os.getpid() and self.phase not in ('closed','revoking'))
+        self.generation.revoke()
+        return super().revoke()
 
     @contextmanager
     def selection(self,endpoint,lease,serial,live,end):
@@ -271,10 +280,28 @@ class IssuedTicket(OwnedTicket):
                 require(sock is dispatched and reply.get('reply')=='OKAY'
                         and type(tid) is int and 0<tid<2**64)
                 self.first=(endpoint,sock,tid)
+                self._lease=lease
             try:
                 yield result
             finally:
                 self.first=None
+                self._lease=None
+
+    @contextmanager
+    def _evidence(self,end):
+        # Match Coordinator.permission: the requesting thread can already
+        # hold verification_claim while waiting for inventory. Never retake
+        # its lease lock here. No provider calls or decoding under either lock.
+        self.check(end)
+        lease,first=self._lease,self.first
+        require(lease is not None and first is not None)
+        endpoint,sock,tid=first
+        with endpoint.generation.sending(end), self.generation.sending(end):
+            require(lease.acquired and not lease.finished and lease.verification_key==self.key
+                    and self.phase=='bound' and self.first is first
+                    and self.selected[0] is endpoint and self.selected[1] is sock
+                    and self.selected[2]==tid and time.monotonic()<end)
+            yield
 
     def bind(self,endpoint,sock,tid,end):
         require(self.first is not None and self.first[0] is endpoint
@@ -293,9 +320,10 @@ class IssuedTicket(OwnedTicket):
         # No grant is copied from the profile, no signer from the build pins.
         from .helper_admission import PACKAGES
         context=self.context(end)
-        require(not self.launched and self.reads in (0,1))
-        phase=self.reads
-        self.reads=-1  # An incomplete batch must never advance or retry.
+        with self._evidence(end):
+            require(not self.launched and not self._reading and self.reads in (0,1))
+            phase=self.reads
+            self._reading=True  # An incomplete batch is spent, not evidence.
         challenge=secrets.token_hex(32)
         read=self.raw.installed_on
         self.check(end)
@@ -325,13 +353,15 @@ class IssuedTicket(OwnedTicket):
             rows[package]=dict(version_code=version,signer_sha256=signer,
                                installed_apk_sha256s=[files[0]],authorization_ref=grant)
         frozen=json.dumps(rows,sort_keys=True)
-        if phase==0:
-            self.inventory=frozen
-        else:
+        if phase:
             require(frozen==self.inventory)
-            self.watch=challenge
-        self.check(end)
-        self.reads=phase+1
+        with self._evidence(end):
+            if phase==0:
+                self.inventory=frozen
+            else:
+                self.watch=challenge
+            self.reads=phase+1
+            self._reading=False
         return rows
 
     def launch_peer(self,endpoint,tid,key,end):
@@ -340,16 +370,19 @@ class IssuedTicket(OwnedTicket):
 
     def peer_instance(self,endpoint,tid,key,end):
         handle,g,digest=super().peer_instance(endpoint,tid,key,end)
-        self.check(end)
-        require(type(g) is str and g.strip() and self.peer_generation in (None,g))
-        self.peer_generation=g
+        require(type(g) is str and g.strip())
+        with self._evidence(end):
+            require(self.peer_generation in (None,g))
+            self.peer_generation=g
         return handle,g,digest
 
     def observe_android(self,op,end):
-        require(op not in self.observed and self.handle is not None and self.peer_generation is not None
-                and ((op=='started' and self.session is None and not self.exited)
-                     or (op=='terminal' and self.exited)))
-        self.observed.add(op)
+        require(type(op) is str)
+        with self._evidence(end):
+            require(op not in self.observed and self.handle is not None and self.peer_generation is not None
+                    and ((op=='started' and self.session is None and not self.exited)
+                         or (op=='terminal' and self.exited)))
+            self.observed.add(op)
         row=super().observe_android(op,end)
         endpoint,_,tid=self.context(end)
         require(type(row) is dict and row.get('instance') is self.handle
@@ -372,16 +405,18 @@ class IssuedTicket(OwnedTicket):
         prefix=events[:START_LENGTH]
         require(_valid_start(dict(generation=self.peer_generation,events=prefix),self.key))
         if op=='started':
-            self.check(end)
-            self.session=row['session']
-            self.started=(times,tuple(map(tuple,prefix)))
+            session=row['session']
+            started=(times,tuple(map(tuple,prefix)))
+            with self._evidence(end):
+                self.session=session
+                self.started=started
         else:
             require(row['session']==self.session and self.started==(times[:2],tuple(map(tuple,prefix)))
                     and events[START_LENGTH:START_LENGTH+2]==[
                         ['peer_delete',self.peer_generation],['exit',self.peer_generation]]
                     and _owned_stops(events[START_LENGTH+2:],self.peer_generation))
-            self.check(end)
-            self.terminal=True
+            with self._evidence(end):
+                self.terminal=True
         # Keep the private lifetime challenge and monotonic samples local.
         return dict(instance=self.handle,endpoint=endpoint,lease=self.key,transport=tid,
                     generation=self.peer_generation,session=self.session,events=events)
@@ -391,6 +426,6 @@ class IssuedTicket(OwnedTicket):
         handle,g,sid=super().observe_peer_exit(end)
         self.context(end)
         require(g==self.peer_generation and sid==self.session)
-        self.check(end)
-        self.exited=True
+        with self._evidence(end):
+            self.exited=True
         return handle,g,sid

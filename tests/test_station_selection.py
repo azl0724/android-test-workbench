@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import socket
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import ANY, Mock, patch
@@ -93,6 +94,35 @@ class SelectionTests(unittest.TestCase):
     def test_late_terminal(self):
         self.lifecycle('late-terminal')
 
+    def revoke_now(self,generation):
+        # External work must not hold either generation against revocation.
+        worker=threading.Thread(target=generation.revoke)
+        worker.start()
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+
+    def revoke_during(self,provider,generation,operation):
+        def reply(*args):
+            self.revoke_now(generation)
+            return provider.return_value
+        provider.side_effect=reply
+        with self.assertRaises(ValueError):operation()
+
+    def test_revoked_first_inventory(self):
+        self.lifecycle('first-batch')
+
+    def test_revoked_second_inventory(self):
+        self.lifecycle('second-batch')
+
+    def test_revoked_start(self):
+        self.lifecycle('revoke-start')
+
+    def test_revoked_exit(self):
+        self.lifecycle('revoke-exit')
+
+    def test_revoked_terminal(self):
+        self.lifecycle('revoke-terminal')
+
     def expires_during_final_check(self,operation):
         with patch('workbench.station_runtime.time.monotonic',return_value=self.end-1) as clock:
             calls=self.raw.current.call_count
@@ -138,6 +168,20 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(t.bind(self.ep,self.sock,7,self.end))
             args=(self.ep,7,self.key,self.end)
             station=Station('healthy')
+            if other in ('first-batch','second-batch'):
+                if other=='second-batch':
+                    self.raw.installed_on.side_effect=lambda *a: station.measured_batch(*a[-2:])
+                    t.installed(self.end)
+                previous=t.inventory,t.reads
+                def read(*a):
+                    result=station.measured_batch(*a[-2:])
+                    self.revoke_now(self.raw.generation)
+                    return result
+                self.raw.installed_on.side_effect=read
+                with self.assertRaises(ValueError):t.installed(self.end)
+                self.assertEqual((t.inventory,t.reads),previous)
+                self.assertIsNone(t.watch)
+                return
             self.raw.installed_on.side_effect=lambda *args: station.measured_batch(*args[-2:])
             t.installed(self.end)
             first=station.watch
@@ -162,6 +206,12 @@ class SelectionTests(unittest.TestCase):
                      generation='G',session='inner',events=events[:6],
                      lifetime=dict(challenge=station.watch,opened=1,started=2))
             self.raw.observe_android.return_value=row
+            if other=='revoke-start':
+                self.revoke_during(self.raw.observe_android,self.ep.generation,
+                                   lambda:t.observe_android('started',self.end))
+                self.assertIsNone(t.started)
+                self.assertIsNone(t.session)
+                return
             if other=='late-start':
                 self.expires_during_final_check(lambda:t.observe_android('started',self.end))
                 self.assertIsNone(t.session)
@@ -170,6 +220,12 @@ class SelectionTests(unittest.TestCase):
             self.assertNotIn('lifetime',t.observe_android('started',self.end))
             with self.assertRaises(ValueError):t.observe_android('terminal',self.end)
             self.raw.observe_peer_exit.return_value=(h,'G','inner')
+            if other=='revoke-exit':
+                self.revoke_during(self.raw.observe_peer_exit,t.generation,
+                                   lambda:t.observe_peer_exit(self.end))
+                self.assertFalse(t.exited)
+                self.assertEqual(t.session,'inner')
+                return
             if other=='late-exit':
                 self.expires_during_final_check(lambda:t.observe_peer_exit(self.end))
                 self.assertFalse(t.exited)
@@ -178,6 +234,14 @@ class SelectionTests(unittest.TestCase):
             t.observe_peer_exit(self.end)
             row['events']=events
             row['lifetime'].update(deleted=3,dead=4)
+            if other=='revoke-terminal':
+                prior=t.started
+                self.revoke_during(self.raw.observe_android,t.generation,
+                                   lambda:t.observe_android('terminal',self.end))
+                self.assertTrue(t.exited)
+                self.assertIs(t.started,prior)
+                self.assertFalse(t.terminal)
+                return
             if other=='late-terminal':
                 self.expires_during_final_check(lambda:t.observe_android('terminal',self.end))
                 self.assertTrue(t.exited)

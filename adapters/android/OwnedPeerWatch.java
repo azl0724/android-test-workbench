@@ -1,7 +1,9 @@
 package workbench.diagnostics;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.Binder;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
@@ -34,14 +36,19 @@ public final class OwnedPeerWatch implements AutoCloseable {
     public static OwnedPeerWatch arm(Context context, IBinder owned, String challenge,
                                      long end) {
         try {
-            require(owned != null && !(owned instanceof Binder)
+            require(Build.VERSION.SDK_INT >= 29 && SystemClock.elapsedRealtimeNanos() < end
+                    && owned != null && !(owned instanceof Binder)
                     && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))
                     && challenge != null && challenge.matches("[0-9a-f]{64}")
-                    && Binder.getCallingPid() > 0 && Binder.getCallingPid() != Process.myPid()
-                    && Binder.getCallingUidOrThrow() == context.getPackageManager()
-                        .getPackageUid("io.appium.uiautomator2.server", 0)
+                    && Binder.getCallingPid() > 0 && Binder.getCallingPid() != Process.myPid());
+            int caller = Binder.getCallingUidOrThrow();
+            require(SystemClock.elapsedRealtimeNanos() < end);
+            PackageManager packages = context.getPackageManager();
+            require(SystemClock.elapsedRealtimeNanos() < end
+                    && caller == packages.getPackageUid("io.appium.uiautomator2.server", 0)
                     && SystemClock.elapsedRealtimeNanos() < end);
             OwnedPeerWatch watch = new OwnedPeerWatch(owned, challenge);
+            require(SystemClock.elapsedRealtimeNanos() < end);
             owned.linkToDeath(watch.recipient, 0);
             try {
                 require(owned.isBinderAlive() && SystemClock.elapsedRealtimeNanos() < end);

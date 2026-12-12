@@ -29,6 +29,56 @@ class InventoryTests(unittest.TestCase):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         run('javac','-d',self.out,SRC/'HelperSample.java',ROOT/'tests/HelperSampleCase.java')
 
+    def test_watch_admission(self):
+        # Deterministic JVM boundaries only; no Binder or device claims.
+        stubs = {
+            'content.Context': '''public class Context {
+                public android.content.pm.PackageManager getPackageManager(){
+                    return new android.content.pm.PackageManager();
+                }}''',
+            'content.pm.PackageManager': '''public class PackageManager {
+                public int getPackageUid(String name,int flags){return 42;}
+            }''',
+            'os.Build': 'public class Build {public static class VERSION {public static int SDK_INT;}}',
+            'os.SystemClock': '''public class SystemClock {
+                public static long now;
+                public static long elapsedRealtimeNanos(){return now++;}
+            }''',
+            'os.IBinder': '''public interface IBinder {
+                interface DeathRecipient {void binderDied();}
+                boolean isBinderAlive();
+                void linkToDeath(DeathRecipient r,int flags);
+                boolean unlinkToDeath(DeathRecipient r,int flags);
+            }''',
+            'os.Binder': '''public abstract class Binder implements IBinder {
+                public static int uid=42;
+                public static int getCallingPid(){return 2;}
+                public static int getCallingUidOrThrow(){
+                    if(Build.VERSION.SDK_INT<29)throw new NoSuchMethodError();
+                    return uid;
+                }
+            }''',
+            'os.UserHandle': '''public class UserHandle {
+                private static final UserHandle owner=new UserHandle();
+                public static UserHandle getUserHandleForUid(int uid){return owner;}
+            }''',
+            'os.Process': '''public class Process {
+                public static int myPid(){return 1;}
+                public static UserHandle myUserHandle(){return UserHandle.getUserHandleForUid(0);}
+            }''',
+        }
+        sources = []
+        for name, body in stubs.items():
+            package, cls = name.rsplit('.',1)
+            path = self.out/(cls+'.java')
+            path.write_text(f'package android.{package}; {body}',encoding='utf-8')
+            sources.append(path)
+        run('javac','--release','8','-cp',self.out,'-d',self.out,*sources,
+            SRC/'OwnedPeerWatch.java',ROOT/'tests/PeerWatchCase.java')
+        for case in ('api28','expired','manager','lookup','subscribe','wrong','api29','api34'):
+            with self.subTest(case=case):
+                run('java','-cp',self.out,'workbench.diagnostics.PeerWatchCase',case)
+
     def sample(self, name, version, cert, apk):
         path = self.out/'certificate.der'
         path.write_bytes(cert)
