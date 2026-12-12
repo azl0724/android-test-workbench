@@ -3,7 +3,9 @@ package workbench.runner;
 /** In-process facts only. Never concludes that a response arrived or a process died. */
 final class RunnerLedger {
     enum Fact { ENTERED, CREATED, DELETE_SCHEDULED }
-    private enum State { OPEN, CREATING, LIVE, DELETING, SCHEDULED, CLOSED }
+    private enum State { OPEN, RESERVED, CREATING, LIVE, DELETING, SCHEDULED, CLOSED }
+    static final class Reservation { private Reservation() {} }
+    private Reservation pending;
     private final Object instrumentation, server;
     private Object session;
     private String id;
@@ -25,8 +27,18 @@ final class RunnerLedger {
         }
     }
 
-    synchronized void creating(Object runner, Object owner) {
-        check(state == State.OPEN && runner == instrumentation && owner == server);
+    synchronized Reservation reserve(Object runner, Object owner) {
+        // A competing request has no claim on the original attempt or its cleanup.
+        if (state != State.OPEN) throw new IllegalStateException("runner_create_spent");
+        check(runner == instrumentation && owner == server);
+        pending = new Reservation();
+        state = State.RESERVED;
+        return pending;
+    }
+
+    synchronized void commit(Reservation reservation) {
+        check(state == State.RESERVED && pending != null && pending == reservation);
+        pending = null;
         state = State.CREATING;
     }
 
@@ -62,6 +74,7 @@ final class RunnerLedger {
 
     synchronized void close() {
         state = State.CLOSED;
+        pending = null;
         session = null;
         id = null;
     }

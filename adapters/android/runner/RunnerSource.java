@@ -44,9 +44,10 @@ public final class RunnerSource implements AutoCloseable {
 
     public static RunnerSource creating(Instrumentation runner, Object server) {
         RunnerSource scope;
+        RunnerLedger.Reservation reservation;
         synchronized (RunnerSource.class) {
             scope = active();
-            scope.ledger.creating(runner, server);
+            reservation = scope.ledger.reserve(runner, server);
         }
         // Spend the local reservation before IPC. Never retry a lost grant.
         try {
@@ -54,6 +55,7 @@ public final class RunnerSource implements AutoCloseable {
             synchronized (RunnerSource.class) {
                 PeerWire.require(current == scope);
                 scope.link.checkDeadline();
+                scope.ledger.commit(reservation);
                 return scope;
             }
         } catch (RuntimeException failure) {

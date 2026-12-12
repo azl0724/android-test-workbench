@@ -76,6 +76,7 @@ API = {
     'os.Binder': '''public class Binder implements IBinder {
         public static int uid=43, caller, frames, admissions;
         public static String mode;
+        public static Runnable beforeGrant, afterGrant;
         public static DeathRecipient listener;
         public static boolean dead;
         public static int getCallingUidOrThrow(){return caller;}
@@ -107,6 +108,7 @@ API = {
                 if(mode.equals("extra-"+phase))f|=32;
                 if(c==0x574204){
                     admissions++;
+                    if(beforeGrant!=null)beforeGrant.run();
                     if(mode.equals("wrong-token"))d.q.set(1,new Binder());
                     if(mode.equals("wrong-proof"))d.q.set(3,new Binder());
                     if(mode.equals("trailing"))d.writeInt(1);
@@ -121,6 +123,7 @@ API = {
                 try{
                     boolean result=target.onTransact(c,d,r,f);
                     if(c==0x574204){
+                        if(afterGrant!=null)afterGrant.run();
                         if(mode.equals("lost"))return false;
                         if(mode.equals("late"))SystemClock.now=10000;
                         if(mode.equals("reply-fd"))r.fd=true;

@@ -3,11 +3,24 @@ package workbench.runner;
 import android.app.Instrumentation;
 
 final class CreateBoundary {
-    static int resets, assignments, listeners;
+    static int resets, assignments, listeners, clears, stops, scheduled;
     private static Instrumentation runner;
     private static Object server;
     static Instrumentation getInstrumentation() { return runner; }
-    static class ServerInstrumentation { static Object getInstance() { return server; } }
+    static class ServerInstrumentation {
+        static ServerInstrumentation getInstance() { return (ServerInstrumentation) server; }
+        void stop() { throw new AssertionError("schedule only"); }
+    }
+    static class ScheduledActionsManager {
+        static ScheduledActionsManager getInstance() { return new ScheduledActionsManager(); }
+        void clear() { clears++; }
+    }
+    static class Looper { static Object getMainLooper() { return null; } }
+    static class Handler {
+        Handler(Object ignored) {}
+        boolean postDelayed(Runnable task, int delay) { scheduled++; return true; }
+    }
+    static class AppiumResponse { AppiumResponse(String id) {} }
     static class Settings { static void resetForNewSession() { resets++; } }
     static class AppiumUIA2Driver {
         static AppiumUIA2Driver getInstance() { return new AppiumUIA2Driver(); }
@@ -16,6 +29,7 @@ final class CreateBoundary {
     static class Listener {
         static Listener getInstance() { return new Listener(); }
         void start() { listeners++; }
+        void stop() { stops++; }
     }
     static class ActivityOrientationListener extends Listener {}
     static class NotificationListener extends Listener {}
@@ -26,5 +40,9 @@ final class CreateBoundary {
         Object parsedCaps = new Object();
         /* HANDLER */
         scope.created(session, sessionID, sessionID);
+    }
+
+    static void delete(Object currentSession, String sessionId) {
+        /* DELETE */
     }
 }

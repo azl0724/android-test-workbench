@@ -116,9 +116,12 @@ class InventoryTests(unittest.TestCase):
         src = (java/'io/appium/uiautomator2/handler/NewSession.java').read_text()
         start = src.index('RunnerSource scope = RunnerSource.creating')
         statements = src[start:src.index('Logger.info(', start)]
+        delete = (java/'io/appium/uiautomator2/handler/DeleteSession.java').read_text()
+        start = delete.index('RunnerSource scope = RunnerSource.deleting')
+        cleanup = delete[start:delete.index('return response;', start)]
         boundary = self.out/'CreateBoundary.java'
         boundary.write_text((ROOT/'tests/CreateBoundary.java.in').read_text().replace(
-            '/* HANDLER */', statements))
+            '/* HANDLER */', statements).replace('/* DELETE */', cleanup))
         run('javac','--release','8','-cp',self.out,'-d',self.out,*self.watch_sources(ipc=True),
             self.reader_source(),ROOT/'tests/InventoryPairCase.java',SRC/'OwnedPeerWatch.java',
             *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
@@ -126,6 +129,7 @@ class InventoryTests(unittest.TestCase):
         flags = [kind+'-'+phase for kind in ('flags','direction','fd','extra')
                  for phase in ('hello','prove','event','admit')]
         for case in ('healthy','certificate','uid','invitation','instance','revoked','expired',
+                     'duplicate-before','duplicate-after','closed-before','closed-after',
                      'session','no-death','reissue','missing','expired-entered','wrong-token',
                      'wrong-proof','trailing','lost','late','reply-fd','wrong-ack','flags-all',*flags):
             with self.subTest(case=case):
