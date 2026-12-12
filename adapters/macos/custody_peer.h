@@ -8,6 +8,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include "custody_budget.h"
 
 static int matches(audit_token_t token, const char *hash) {
     SecCodeRef code = NULL;
@@ -70,9 +71,8 @@ static PyObject *authenticate(PyObject *unused, PyObject *args) {
         getsockopt(fd,SOL_LOCAL,LOCAL_PEERTOKEN,&token,&n) || n!=sizeof token)
         Py_RETURN_FALSE;
     struct timespec now;
-    if (!isfinite(end) || clock_gettime(CLOCK_UPTIME_RAW,&now)) Py_RETURN_FALSE;
-    double remaining = end-now.tv_sec-now.tv_nsec/1e9;
-    if (remaining<=0 || remaining>30) Py_RETURN_FALSE;
+    if (clock_gettime(CLOCK_UPTIME_RAW,&now) || !peer_wait_ns(end,now)) Py_RETURN_FALSE;
+    const double auth_end = fmin(end,now.tv_sec+now.tv_nsec/1e9+30.0);
     /* Security.framework may block. The worker retains only public identity
      * data and an audit token, never a socket, a request or Python memory. */
     PeerCheck *p = calloc(1,sizeof *p);
@@ -82,13 +82,19 @@ static PyObject *authenticate(PyObject *unused, PyObject *args) {
     atomic_init(&p->refs,2);
     p->token = token;
     memcpy(p->pin,hash,sizeof p->pin);
-    dispatch_time_t until = dispatch_time(DISPATCH_TIME_NOW,(int64_t)(remaining*1e9));
     int ok = 0;
     Py_BEGIN_ALLOW_THREADS
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),p,inspect_peer);
-    if (!dispatch_semaphore_wait(p->ready,until)) ok = p->verified;
+    /* Anchor before sampling: no prep/scheduling delay can be added back
+     * to the original operation's deadline. */
+    dispatch_time_t anchor = dispatch_time(DISPATCH_TIME_NOW,0);
+    int64_t ns = clock_gettime(CLOCK_UPTIME_RAW,&now) ? 0 : peer_wait_ns(auth_end,now);
+    if (ns>0 && !dispatch_semaphore_wait(p->ready,dispatch_time(anchor,ns)))
+        ok = p->verified;
     drop(p);
     Py_END_ALLOW_THREADS
+    if (!ok || clock_gettime(CLOCK_UPTIME_RAW,&now) || !peer_wait_ns(auth_end,now))
+        Py_RETURN_FALSE;
 #ifdef WB_RECEIVER
     pid_t pid;
     n = sizeof pid;

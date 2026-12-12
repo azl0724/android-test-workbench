@@ -192,7 +192,7 @@ class Receiver:
         # ambiguous failure. No retry and no diagnostic sent over the wire.
         with peer:
             _check(type(peer) is socket.socket and peer.family==socket.AF_UNIX
-                   and peer.type==socket.SOCK_STREAM and 0<end-time.monotonic()<=30)
+                   and peer.type==socket.SOCK_STREAM and time.monotonic()<end)
             uid,cdhash,_,resource,grant,public = self.profile
             identity = self.identity(peer.fileno(),uid,cdhash,end)
             _check(type(identity) is tuple and len(identity)==2 and identity[1])
@@ -222,3 +222,4 @@ class Receiver:
                 self.attempt.commit(op,binding,reply)
                 dep._budget(end)
                 _check(peer.send(wire)==len(wire))
+            return op

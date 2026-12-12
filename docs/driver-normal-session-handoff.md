@@ -114,6 +114,27 @@ the wire. Loss of evidence returns no success; cancel remains possible
 after loss of the original lease. Do not infer a service deployment from
 the builtin or from a successful framing test.
 
+For the bounded service use
+`python3.12 -I -S scripts/build_custody_service.py DEST`. The resulting
+arm64 archive includes the peer builtin and the frozen CPython 3.12
+receiver modules. Link the archive **instead of** the standalone builtin
+into a dedicated, independently approved owner process with Security,
+CoreFoundation and the matching CPython. Call `WBRegisterCustodyService`
+before isolated no-site initialization with frozen imports enabled.
+From the main interpreter holding the GIL call
+`WBRunCustodyService(issuer, listener, end)` once. The owner retains the
+issuer and an exclusive, nonblocking AF_UNIX listener in a private directory
+at the path sealed in `_LISTENERS` for the single approved policy. There
+is no FD number, path, Python source or issuer option on the command line.
+Use a deadline covering cancellation, not just reservation. Authentication
+waits are capped locally at 30 seconds, not the entire service or request.
+Three separate streams allow cancellation during an outstanding operation.
+The service never creates/unlinks the listener or resets an attempt. On
+uncertain drain the owner retains fencing and cleanup responsibility;
+no second call or shutdown of an interpreter with pending work. A completed
+drain is not a device receipt. The linked `check-custody-service --check-service`
+has no issuer or socket and checks only the public unenrolled path.
+
 The private build target is
 `python3.12 -I -S scripts/build_station_host.py --link-exchange INPUTS DEST`.
 It links, but does not run, install or approve, an unsigned non-executable
