@@ -81,14 +81,15 @@ def _check_host(image, seal):
         raise ValueError('review_host_changed')
 
 
-def _check_android(apk, checked, dex):
+def _check_android(apk, checked, dex, identities):
     stamps = []
     for path, expected in ((apk, sha(checked)), (apk.parent/'observed/classes.dex', dex)):
         actual, stamp = build_station_host._file(path)
         if actual != expected:
             raise ValueError('review_android_changed')
         stamps.append(stamp)
-    return stamps
+    if tuple(stamps) != identities:
+        raise ValueError('review_android_generation')
 
 
 def prepare(out, sdk):
@@ -108,14 +109,13 @@ def prepare(out, sdk):
         if preflight.returncode != 2 or not _blocked(deployment):
             raise ValueError('expected_unenrolled_build')
         _check_host(image, seal)
-        apk, checked, dex = build_observer_apk.checked_build(root/'android', sdk)
-        android = _check_android(apk, checked, dex)
+        apk, checked, dex, identities = build_observer_apk.checked_build(root/'android', sdk)
+        _check_android(apk, checked, dex, identities)
         check = subprocess.run([sdk/'build-tools/34.0.0/apksigner', 'verify', apk],
                                capture_output=True, timeout=30)
         if check.returncode != 1 or b'Missing META-INF/MANIFEST.MF' not in check.stdout+check.stderr:
             raise ValueError('expected_unsigned_observer')
-        if _check_android(apk, checked, dex) != android:
-            raise ValueError('review_android_generation')
+        _check_android(apk, checked, dex, identities)
         index = measurements(checked, seal['host'], seal['worker'], deployment, seal['payload'])
         if json.loads(index)['observer_dex_sha256'] != dex:
             raise ValueError('review_dex_changed')
@@ -126,10 +126,9 @@ def prepare(out, sdk):
         digest = sha(raw)
         verify(path, digest)
         _check_host(image, seal)
-        if _check_android(apk, checked, dex) != android:
-            raise ValueError('review_android_generation')
         if build_station_host._file(path)[0] != digest:
             raise ValueError('review_archive_changed')
+        _check_android(apk, checked, dex, identities)
         os.link(path, out/path.name)
         print('review archive sha256', digest)
 

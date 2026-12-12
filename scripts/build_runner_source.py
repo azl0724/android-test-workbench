@@ -72,7 +72,7 @@ def compile_producer(out, sdk):
     return digest(out/'classes.dex')
 
 
-def compile_observer(out, sdk, *, service=False):
+def compile_observer(out, sdk, *, service=False, measure=digest):
     # Compile the observer veto separately. Never bundle the observer with the runner.
     android = sdk/'platforms/android-34/android.jar'
     base = SOURCE.parent
@@ -90,7 +90,7 @@ def compile_observer(out, sdk, *, service=False):
     observed.mkdir()
     subprocess.run([sdk/'build-tools/34.0.0/d8','--lib',android,'--min-api','29',
                     '--output',observed,*sorted(dest.rglob('*.class'))],check=True,timeout=60)
-    return digest(observed/'classes.dex')
+    return measure(observed/'classes.dex')
 
 
 if __name__ == '__main__':

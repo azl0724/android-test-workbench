@@ -57,13 +57,34 @@ class ReviewInputsTests(unittest.TestCase):
             seal = review.build_station_host.snapshot(target['host'])
             return b'station-build-seal ' + json.dumps(seal).encode()
 
+        def equal_copy(name):
+            original = target[name]
+            other = original.with_name('copy')
+            other.write_bytes(original.read_bytes())
+            self.assertEqual(original.read_bytes(), other.read_bytes())
+            self.assertFalse(original.samefile(other))
+            return other
+
         def android(dest, sdk):
             (dest/'observed').mkdir(parents=True)
             target['apk'] = dest/review.APK
             target['dex'] = dest/'observed/classes.dex'
             target['apk'].write_bytes(data)
             target['dex'].write_bytes(b'classes.dex')
-            return target['apk'], data, dex
+            identities = tuple(review.build_station_host._file(
+                equal_copy(name) if case == 'receipt-'+name else target[name])[1]
+                for name in ('apk', 'dex'))
+            if case == 'receipt-missing':
+                identities = None
+            return target['apk'], data, dex, identities
+
+        verify = review.verify
+
+        def verify_staged(path, expected):
+            verify(path, expected)
+            if case in ('emit-apk', 'emit-dex'):
+                name = case.split('-')[1]
+                equal_copy(name).replace(target[name])
 
         def run(command, **kwargs):
             if command[1] == '--check-deployment':
@@ -73,6 +94,8 @@ class ReviewInputsTests(unittest.TestCase):
                 if case == 'missing':
                     target['payload'].unlink()
                 return subprocess.CompletedProcess(command, 2, json.dumps(state).encode())
+            if case.startswith('receipt-'):
+                self.fail('identity mismatch must stop before signature check')
             if case in target:
                 target[case].write_bytes(b'changed')
             if case == 'worker':
@@ -87,14 +110,16 @@ class ReviewInputsTests(unittest.TestCase):
 
         with patch.object(sys, 'executable', str(worker)), patch.object(subprocess, 'check_output', host), \
                 patch.object(subprocess, 'run', run), patch.object(review.build_observer_apk, 'checked_build', android), \
-                patch('builtins.print'):
-            for case in ('host','payload','missing','extra','apk','dex','worker','replaced',*flags,'healthy'):
+                patch.object(review, 'verify', verify_staged), patch('builtins.print'):
+            for case in ('host','payload','missing','extra','apk','dex','worker','replaced',
+                         'receipt-apk','receipt-dex','receipt-missing','emit-apk','emit-dex',*flags,'healthy'):
                 with self.subTest(case=case):
                     worker.write_bytes(b'local-interpreter')
                     out = self.root/case
                     path = out/'review-inputs.zip'
                     if case != 'healthy':
-                        with self.assertRaises(ValueError):
+                        reason = 'review_android_generation' if case.startswith(('receipt-', 'emit-')) else '.*'
+                        with self.assertRaisesRegex(ValueError, reason):
                             review.prepare(out, self.root)
                         self.assertFalse(path.exists())
                         continue

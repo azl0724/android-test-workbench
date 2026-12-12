@@ -6,13 +6,14 @@ from pathlib import Path
 import subprocess
 import zipfile
 
-from scripts.build_runner_source import SOURCE, compile_observer, digest
+from scripts.build_runner_source import SOURCE, compile_observer
+from scripts.build_station_host import _file
 
 
 def checked_build(out, sdk):
     out.mkdir(mode=0o700)
     tools = sdk / 'build-tools/34.0.0'
-    dex_hash = compile_observer(out, sdk, service=True)
+    dex_hash, dex_id = compile_observer(out, sdk, service=True, measure=_file)
     dex = out / 'observed/classes.dex'
     manifest = SOURCE.parent / 'observer/AndroidManifest.xml'
     linked = out / 'resources.zip'
@@ -30,20 +31,20 @@ def checked_build(out, sdk):
             target.writestr(zipfile.ZipInfo(name),data)
     apk = out / 'observer-unsigned.apk'
     subprocess.run([tools/'zipalign','4',raw,apk],check=True,timeout=30)
-    before = apk.lstat()
+    apk_hash, apk_id = _file(apk)
     checked = apk.read_bytes()
     subprocess.run([tools/'zipalign','-c','4',apk],check=True,timeout=30)
-    after = apk.lstat()
-    if (before.st_dev, before.st_ino, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_ctime_ns):
+    if (_file(apk) != (apk_hash, apk_id) or hashlib.sha256(checked).hexdigest() != apk_hash
+            or _file(dex) != (dex_hash, dex_id)):
         raise ValueError('observer_build_changed')
     with zipfile.ZipFile(io.BytesIO(checked)) as artifact:
         if (sorted(artifact.namelist()) != sorted(contents)
-                or any(artifact.read(name) != data for name, data in contents.items())
-                or checked != apk.read_bytes() or digest(dex) != dex_hash):
+                or any(artifact.read(name) != data for name, data in contents.items())):
             raise ValueError('observer_payload_changed')
     print('observer dex sha256:',dex_hash)
-    print('unsigned observer apk sha256:',hashlib.sha256(checked).hexdigest())
-    return apk, checked, dex_hash
+    print('unsigned observer apk sha256:',apk_hash)
+    # Local comparison only. Never put the file identities into review artifacts.
+    return apk, checked, dex_hash, (apk_id, dex_id)
 
 
 def build(out, sdk):
