@@ -86,8 +86,10 @@ public final class OwnedPeerWatch implements AutoCloseable {
 
     /** Death of the exact remote object is necessary but not sufficient:
      * the separate instrumentation exit and both helper terminals still apply. */
-    public synchronized Map<String,Object> terminal(long end) {
-        require(!closed && deleted > started && dead > deleted && !token.isBinderAlive()
+    public synchronized Map<String,Object> terminal(IBinder instance, long end) {
+        // Compare to the object subscribed at arm, not another caller-supplied
+        // event. Consume under the same monitor as the death callback.
+        require(!closed && instance == token && deleted > started && dead > deleted && !token.isBinderAlive()
                 && SystemClock.elapsedRealtimeNanos() < end);
         closed = true;
         return snapshot();

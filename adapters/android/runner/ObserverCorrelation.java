@@ -4,7 +4,7 @@ import android.os.IBinder;
 import workbench.diagnostics.ObservationAttempt;
 import java.util.Map;
 
-/** A veto only, evaluated in the independent observer after its own terminal().
+/** A veto only, consuming the independent observer's token-bound terminal.
  * Never creates a ticket, calls arm locally, or fabricates either helper exit.
  * Both streams must already be authenticated and from the same device boot.
  */
@@ -19,7 +19,7 @@ final class ObserverCorrelation {
             if (boundRemoteToken == null || tokens == null || tokens.length != 3
                     || boundRemoteToken instanceof android.os.Binder) return false;
             for (IBinder token : tokens) if (token != boundRemoteToken) return false;
-            return ordered(attempt.terminal(), challenge, innerSession, createdId, deletedId,
+            return ordered(attempt.terminal(boundRemoteToken), challenge, innerSession, createdId, deletedId,
                            entered, created, scheduled);
         } finally {
             attempt.close();

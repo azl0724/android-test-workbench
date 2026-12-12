@@ -32,10 +32,11 @@ class InventoryTests(unittest.TestCase):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
         run('javac','-d',self.out,SRC/'HelperSample.java',ROOT/'tests/HelperSampleCase.java')
 
-    def test_watch_admission(self):
+    def watch_sources(self):
         # Deterministic JVM boundaries only; no Binder or device claims.
         stubs = {
             'content.Context': '''public class Context {
+                public Context getApplicationContext(){return this;}
                 public android.content.pm.PackageManager getPackageManager(){
                     return new android.content.pm.PackageManager();
                 }}''',
@@ -76,11 +77,33 @@ class InventoryTests(unittest.TestCase):
             path = self.out/(cls+'.java')
             path.write_text(f'package android.{package}; {body}',encoding='utf-8')
             sources.append(path)
-        run('javac','--release','8','-cp',self.out,'-d',self.out,*sources,
+        return sources
+
+    def test_watch_admission(self):
+        run('javac','--release','8','-cp',self.out,'-d',self.out,*self.watch_sources(),
             SRC/'OwnedPeerWatch.java',ROOT/'tests/PeerWatchCase.java')
         for case in ('api28','expired','manager','lookup','subscribe','wrong','api29','api34'):
             with self.subTest(case=case):
                 run('java','-cp',self.out,'workbench.diagnostics.PeerWatchCase',case)
+
+    def test_armed_token_at_consumption(self):
+        # Only the Android inventory input is synthetic. Exercise the actual
+        # two-read attempt, subscription, death callback and final consumer.
+        reader = self.out/'FixedHelperInventory.java'
+        reader.write_text('''package workbench.diagnostics;
+            class FixedHelperInventory {
+                static java.util.Map<String,Object> readBound(
+                        android.content.Context context, String challenge, long budget) {
+                    return InventoryPairCase.sample(challenge,3);
+                }
+            }''',encoding='utf-8')
+        run('javac','--release','8','-cp',self.out,'-d',self.out,*self.watch_sources(),
+            reader,ROOT/'tests/InventoryPairCase.java',SRC/'companion/InventoryPair.java',
+            SRC/'OwnedPeerWatch.java',SRC/'companion/ObservationAttempt.java',
+            SRC/'runner/ObserverCorrelation.java',ROOT/'tests/ArmedTokenCase.java')
+        for case in ('healthy','one-changed','alive','challenge','foreign-live','foreign-dead'):
+            with self.subTest(case=case):
+                run('java','-cp',self.out,'workbench.runner.ArmedTokenCase',case)
 
     def sample(self, name, version, cert, apk):
         path = self.out/'certificate.der'

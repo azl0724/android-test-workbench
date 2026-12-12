@@ -63,10 +63,10 @@ public final class ObservationAttempt implements AutoCloseable {
         }
     }
 
-    public synchronized Map<String,Object> terminal() {
+    public synchronized Map<String,Object> terminal(IBinder owned) {
         require(!closed && watch != null);
         try {
-            return watch.terminal(end);
+            return watch.terminal(owned, end);
         } finally {
             close();
         }
