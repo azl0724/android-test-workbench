@@ -3,6 +3,7 @@
 No plugin discovery, key installation, endpoint or command-line overrides.
 A package-presence receipt is not a protected-session signature.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 from importlib.machinery import BuiltinImporter
@@ -41,6 +42,7 @@ def _custody_call(operation, fn, lease, body, limit, plan, *args):
         del _dispatch.current
 
 
+@contextmanager
 def _check_dispatch(operation, body, limit, claim, enrollment=None):
     from .device_lease import DeviceLease
     current=getattr(_dispatch,'current',None)
@@ -57,9 +59,11 @@ def _check_dispatch(operation, body, limit, claim, enrollment=None):
         with plan.reservation.lock:
             if enrollment is not None:
                 plan.release.commit(limit)
-            _require(not plan.reservation.cancelled and plan.reservation.key==claim[13]
-                     and plan.policy in _RELEASE_POLICY and time.monotonic()<limit)
-    return lease
+            # Commit only local state here; no provider I/O under decision.
+            with plan.reservation.decision:
+                _require(not plan.reservation.cancelled and plan.reservation.key==claim[13]
+                         and plan.policy in _RELEASE_POLICY and time.monotonic()<limit)
+                yield lease
 
 
 def _encode(value):
@@ -268,25 +272,27 @@ def _navigation(profile):
     return selector(profile['home_anchor']),tuple(map(selector,choices))
 
 
+class _CancelDeferred(TimeoutError):
+    """Only a pre-dispatch lock timeout; no native cancellation was attempted."""
+
+
 @dataclass(slots=True,repr=False)
 class _Cancellation:
-    owner: object
-    key: str
     end: float
     done: threading.Event=field(default_factory=threading.Event)
     confirmed: bool=False
+    deferred: bool=False
 
 
 class _Reservation:
     def __init__(self):
         self.lock=threading.Lock()
+        self.decision=threading.Lock()
+        self.owner=None
         self.key=None
+        self.cancelled=False
         self.cancellation=None
         self.calling=False
-
-    @property
-    def cancelled(self):
-        return self.cancellation is not None
 
 
 @dataclass(frozen=True,slots=True,repr=False)
@@ -312,12 +318,12 @@ class _Deployment:
     def reserve(self,lease,end):
         key=lease.verification_key
         state=self.reservation
-        with state.lock:
+        with state.decision:
             _require(self.pid==os.getpid() and lease.key==self.resource and type(key) is str
                      and not state.cancelled)
             if state.key is not None:
                 raise ValueError('verification_already_reserved_or_unknown')
-            state.key=key
+            state.owner,state.key=self,key
         limit=min(end,time.monotonic()+10)
         def remaining():
             left=limit-time.monotonic()
@@ -337,13 +343,13 @@ class _Deployment:
         with lease.verification_claim('station:'+key,_sha(body),limit,time.monotonic):
             lease.check_station()
             remaining()
-        with state.lock:
+        with state.decision:
             _require(not state.cancelled)
             state.calling=True
         signature=_custody_call('issue',self.host.authorize,lease,body,limit,self)
         remaining()
         _verify(self.public,body,signature,remaining)
-        with state.lock:
+        with state.decision:
             _require(not state.cancelled)
         with lease._claim_lock(limit,time.monotonic):
             lease.check_station()
@@ -359,39 +365,38 @@ class _Deployment:
             with state.lock:
                 self.release.commit(limit)
                 remaining()
-                _require(not state.cancelled and ticket is not None)
-                _require(self.issued.acquire(blocking=False))
-                return ticket
+                with state.decision:
+                    _require(not state.cancelled and ticket is not None and time.monotonic()<limit)
+                    _require(self.issued.acquire(blocking=False))
+                    return ticket
 
     def revoke_reservation(self,resource,key,end):
         _require(self.pid==os.getpid() and resource==self.resource and type(key) is str)
         state=self.reservation
-        if not state.lock.acquire(blocking=False):
-            left=end-time.monotonic()
-            if not (0<left<=threading.TIMEOUT_MAX and state.lock.acquire(timeout=left)):
+        # Stop intent is irreversible, even when this caller has no time
+        # left to wait for the approval reader or the station.
+        with state.decision:
+            _require((state.owner is None or state.owner is self) and state.key in (None,key))
+            state.owner,state.key=self,key
+            state.cancelled=True
+        while True:
+            with state.decision:
+                receipt=state.cancellation
+                if receipt is None or (receipt.done.is_set() and receipt.deferred):
+                    if time.monotonic()>=end:return False
+                    receipt=state.cancellation=_Cancellation(end)
+                    calling=state.calling
+                    break
+                if receipt.done.is_set():return receipt.confirmed
+            left=min(end,receipt.end)-time.monotonic()
+            if not (0<left<=threading.TIMEOUT_MAX and receipt.done.wait(left)):
                 return False
         try:
-            _require(state.key in (None,key))
-            first=not state.cancelled
-            if first:
-                state.cancellation=_Cancellation(self,key,end)
-            receipt=state.cancellation
-            _require(receipt.owner is self and receipt.key==key)
-            calling=state.calling
-        finally:
-            state.lock.release()
-
-        # The coordinator may join a concurrent owner. Never retry a lost
-        # cancellation, or hold the reservation lock over provider I/O.
-        if not first:
-            limit=min(end,receipt.end)
-            left=limit-time.monotonic()
-            return (0<left<=threading.TIMEOUT_MAX and receipt.done.wait(left)
-                    and receipt.confirmed and time.monotonic()<limit)
-        try:
-            if not time.monotonic()<end:return False
             ok=not calling or self.host.revoke_reservation(resource,key,self.nonce,end) is True
             receipt.confirmed=ok and time.monotonic()<end
             return receipt.confirmed
+        except _CancelDeferred:
+            receipt.deferred=True
+            return False
         finally:
             receipt.done.set()

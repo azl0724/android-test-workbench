@@ -10,7 +10,7 @@ import sysconfig
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MAC = ROOT/'adapters/macos'
@@ -133,6 +133,90 @@ class NativeSlotTests(unittest.TestCase):
                 with self.subTest(command=command,window=window):
                     count=int(window!='check')
                     self.assertEqual(self.reservation(port,command,False,window),(count,count,'revoked',[]))
+
+    def stop_window(self,command,window):
+        from test_station_deployment import Station, enroll
+        from workbench import station_deployment as dep
+        from workbench.device_lease import DeviceLease
+        from workbench.local_run_provider import prepare, serve_run
+        from workbench.station_runtime import ManagedStation
+        with ExitStack() as stack:
+            root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            native=self.port_factory(root)()
+            host=enroll(stack,root,Station('healthy'))
+            station=ManagedStation(host)
+            lookup=host.imported.side_effect
+            host.imported.side_effect=lambda name: station if name==dep._NAME else lookup(name)
+            plan=prepare(dict(serial='synthetic',package='com.pengyou.cloneapp',data_scope='read_only',
+                              schema='android-ui-device/1',authorization_ref=host.station.grant,
+                              _invocation={'command':command},_task_digest='b'*64))
+            lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
+            pool=stack.enter_context(ThreadPoolExecutor(1))
+            stops=[]
+            def stop(budget):
+                start=time.monotonic()
+                ok=plan.station.revoke_reservation(lease.key,lease.verification_key,start+budget)
+                return ok,round(1000*(time.monotonic()-start),1)
+            def contend():
+                f=pool.submit(stop,.030)
+                time.sleep(.14)
+                stops.append(f)
+            commit=dep._ReleaseGeneration.commit
+            def fence(release,end):
+                commit(release,end)
+                phase=getattr(dep._dispatch,'current',('delivery',))[0]
+                if release is plan.station.release and phase==window:contend()
+            stack.enter_context(patch.object(dep._ReleaseGeneration,'commit',fence))
+            bind=lease.bind_station
+            def check():
+                identity=bind()
+                if window=='lease' and lease.bind_station.call_count==3:contend()
+                return identity
+            lease.bind_station=Mock(side_effect=check)
+            sign,activate=host.authorize,host.activate
+            def issue(body,end):
+                host.token=native.authorize(body,end)
+                return sign(body,end)
+            def redeem(body,signature,end):
+                self.assertIs(native.activate(body,host.token,end),Ellipsis)
+                ticket=activate(body,signature,end)
+                if window in ('early','late'):
+                    f=pool.submit(stop,.040)
+                    stops.append(f)
+                    f.result(timeout=1)
+                    time.sleep(.070 if window=='late' else .005)
+                return ticket
+            host.authorize=issue
+            host.activate=redeem
+            host.revoke_reservation=Mock(wraps=native.revoke_reservation)
+            end=time.monotonic()+3
+            errors=[]
+            delivered=False
+            try:
+                with serve_run(plan,lease,end) as client:
+                    with client.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),
+                                      'release',end):
+                        delivered=True
+            except ValueError as exc:
+                self.assertEqual(str(exc),'driver_run_provider_closed')
+                self.assertEqual(exc.driver_provider_release['status'],'unconfirmed')
+                errors=[item['reason'] for item in getattr(exc,'driver_cleanup_errors',[])]
+            self.assertEqual(delivered,plan.station.issued.locked())
+            return (len(host.messages),len(host.activated),delivered,host.revoke_reservation.call_count,
+                    errors,[f.result(timeout=1) for f in stops])
+
+    def test_stop_intent_and_confirmation_deadlines(self):
+        for command in ('run','retest'):
+            for window in ('issue','redeem','delivery','lease','early','late','healthy'):
+                with self.subTest(command=command,window=window):
+                    *facts,stops=self.stop_window(command,window)
+                    issued=int(window not in ('issue','lease'))
+                    self.assertEqual(facts,[issued,int(issued and window!='redeem'),window=='healthy',
+                                            int(issued and window!='healthy'),[]])
+                    if window!='healthy':
+                        (ok,elapsed),=stops
+                        self.assertLess(elapsed,110)
+                        if window in ('early','late'):self.assertTrue(ok)
 
     def test_private_slot(self):
         with tempfile.TemporaryDirectory() as d:

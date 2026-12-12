@@ -16,7 +16,7 @@ import time
 
 from .guest_baseline import ServiceGeneration
 from .owned_adb import _Endpoint
-from .station_deployment import _INTENT, _check_dispatch, _encode, _enrollment, _verify
+from .station_deployment import _INTENT, _CancelDeferred, _check_dispatch, _encode, _enrollment, _verify
 
 
 def require(ok):
@@ -59,7 +59,8 @@ class ManagedStation:
             self.phase='checking'
         # Re-measure the mapped launcher and the independent enrollment at
         # issuance, not just at profile preparation. Never sign a stale scope.
-        lease=_check_dispatch('issue',body,deadline,claim)
+        with _check_dispatch('issue',body,deadline,claim) as lease:
+            pass
         enrolled=_enrollment(deadline)[:7]
         resource,grant,public,_,pin,_,_=enrolled
         require(claim[7:10]==[pin,resource,grant]
@@ -72,12 +73,12 @@ class ManagedStation:
             with self.lock:
                 require(self.phase=='checking' and time.monotonic()<deadline)
                 commit.enter_context(lease._claim_lock(deadline,time.monotonic))
-                _check_dispatch('issue',body,deadline,claim,enrolled)
-                self.run_ns=claim[16]
-                self.lease_identity=claim[17]
-                self.body=body
-                self.deadline=deadline
-                self.phase='issuing'
+                with _check_dispatch('issue',body,deadline,claim,enrolled):
+                    self.run_ns=claim[16]
+                    self.lease_identity=claim[17]
+                    self.body=body
+                    self.deadline=deadline
+                    self.phase='issuing'
             signature=issue(body,deadline)
         def remaining():
             left=deadline-time.monotonic()
@@ -108,8 +109,8 @@ class ManagedStation:
         require(_enrollment(deadline)[:7]==self.enrolled)
         with self.lock:
             require(self.phase=='redeeming' and time.monotonic()<deadline)
-            _check_dispatch('redeem',body,deadline,json.loads(body),self.enrolled)
-            self.phase='dispatched'
+            with _check_dispatch('redeem',body,deadline,json.loads(body),self.enrolled):
+                self.phase='dispatched'
         raw=activate(body,signature,deadline)
         ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity)
         with self.lock:
@@ -123,7 +124,15 @@ class ManagedStation:
         raise ValueError('station_runtime_binding')
 
     def revoke_reservation(self,resource,key,nonce,end):
-        with self.lock:
+        # Use the issuance lock order. Only an untouched reservation may be
+        # handed back to the coordinator for a later cleanup attempt.
+        with ExitStack() as held:
+            for lock in (self.issue_commit,self.lock):
+                left=end-time.monotonic()
+                if not (0<left<=threading.TIMEOUT_MAX and lock.acquire(timeout=left)):
+                    raise _CancelDeferred()
+                held.callback(lock.release)
+            if time.monotonic()>=end:raise _CancelDeferred()
             require(os.getpid()==self.pid)
             if self.phase=='new':
                 require(all(type(x) is str and re.fullmatch('[0-9a-f]{64}',x)
@@ -140,16 +149,20 @@ class ManagedStation:
             ticket=self.ticket
         if ticket is not None:
             ticket.generation.revoke()
-        left=end-time.monotonic()
-        require(0<left<=threading.TIMEOUT_MAX and self.issue_commit.acquire(timeout=left))
+        confirmed=False
         try:
             require(time.monotonic()<end)
             confirmed=self.provider.revoke_reservation(resource,key,nonce,end) is True
+        except _CancelDeferred as exc:
+            raise ValueError('station_runtime_binding') from exc
         finally:
-            self.issue_commit.release()
-        with self.lock:
-            self.phase='revoked' if confirmed else 'unconfirmed'
-        return confirmed
+            left=end-time.monotonic()
+            if 0<left<=threading.TIMEOUT_MAX and self.lock.acquire(timeout=left):
+                try:
+                    self.phase='revoked' if confirmed and time.monotonic()<end else 'unconfirmed'
+                finally:
+                    self.lock.release()
+        return confirmed and time.monotonic()<end
 
 
 class OwnedTicket:
