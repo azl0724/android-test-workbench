@@ -68,18 +68,29 @@ class ServiceGeneration:
     """One broker-owned service lifetime. Never reactivate after revoke."""
     def __init__(self):
         self._lock=threading.Lock()
-        self._revoked=False
+        self._revoked=threading.Event()
 
     def revoke(self):
         with self._lock:
-            self._revoked=True
+            self._revoked.set()
+
+    def revoke_until(self,deadline):
+        # A timeout defers only the drain, never reopens send admission.
+        self._revoked.set()
+        left=deadline-time.monotonic()
+        if not (0<left<=threading.TIMEOUT_MAX and self._lock.acquire(timeout=left)):
+            return False
+        try:
+            return time.monotonic()<deadline
+        finally:
+            self._lock.release()
 
     @contextmanager
     def sending(self,deadline):
         if not self._lock.acquire(timeout=_remaining(deadline)):
             raise GuestBaselineError('guest_read_deadline')
         try:
-            if self._revoked:
+            if self._revoked.is_set():
                 raise GuestBaselineError('guest_service_changed')
             yield
         finally:self._lock.release()

@@ -120,7 +120,7 @@ class ManagedStation:
                 return ticket
         # A late raw result cannot escape, even if reservation revoke raced
         # the provider. Never call external code under the commit lock.
-        ticket.generation.revoke()
+        ticket.generation.revoke_until(deadline)
         raise ValueError('station_runtime_binding')
 
     def revoke_reservation(self,resource,key,nonce,end):
@@ -144,15 +144,26 @@ class ManagedStation:
             if self.phase=='checking':
                 self.phase='revoked'
                 return True
-            require(self.phase in ('issuing','signed','redeeming','dispatched','active'))
-            self.phase='revoking'
+            require(self.phase in ('issuing','signed','redeeming','dispatched','active','draining'))
+            self.phase='draining'
             ticket=self.ticket
-        if ticket is not None:
-            ticket.generation.revoke()
+        # Draining is local and repeatable for this claim only. Never wait
+        # under the station lock for a sender leaving the generation.
+        if ticket is not None and not ticket.generation.revoke_until(end):
+            raise _CancelDeferred()
+        revoke=self.provider.revoke_reservation
+        left=end-time.monotonic()
+        if not (0<left<=threading.TIMEOUT_MAX and self.lock.acquire(timeout=left)):
+            raise _CancelDeferred()
+        try:
+            require(self.phase=='draining' and self.ticket is ticket)
+            if time.monotonic()>=end:raise _CancelDeferred()
+            self.phase='revoking'  # From here a lost reply is never retried.
+        finally:
+            self.lock.release()
         confirmed=False
         try:
-            require(time.monotonic()<end)
-            confirmed=self.provider.revoke_reservation(resource,key,nonce,end) is True
+            confirmed=revoke(resource,key,nonce,end) is True
         except _CancelDeferred as exc:
             raise ValueError('station_runtime_binding') from exc
         finally:

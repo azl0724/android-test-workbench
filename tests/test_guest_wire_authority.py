@@ -69,6 +69,18 @@ class WireTests(unittest.TestCase):
                 client.shutdown(socket.SHUT_WR)
                 self.assertEqual(peer.recv(100),b'' if revoked else b'frame')
 
+    def test_deferred_drain_does_not_reopen_admission(self):
+        generation=ServiceGeneration()
+        guard=wire_guard(self.lease,self.lease.verification_key,generation=generation)
+        with generation.sending(time.monotonic()+1):
+            self.assertFalse(generation.revoke_until(time.monotonic()+.01))
+        with self.pair() as (client,peer):
+            with self.assertRaisesRegex(GuestBaselineError,'guest_service_changed'):
+                guard(client,b'frame',time.monotonic()+1)
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(peer.recv(100),b'')
+        self.assertTrue(generation.revoke_until(time.monotonic()+1))
+
     def test_passive_mac_peer_observer_alone_never_sends(self):
         from workbench.mac_guest_preflight import read_preflight
         with patch('workbench.mac_guest_preflight.sys.platform','darwin'),patch(

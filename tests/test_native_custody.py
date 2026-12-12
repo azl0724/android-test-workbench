@@ -8,6 +8,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -134,7 +135,7 @@ class NativeSlotTests(unittest.TestCase):
                     count=int(window!='check')
                     self.assertEqual(self.reservation(port,command,False,window),(count,count,'revoked',[]))
 
-    def stop_window(self,command,window):
+    def stop_window(self,command,window,*,generation_ms=None,lost=False):
         from test_station_deployment import Station, enroll
         from workbench import station_deployment as dep
         from workbench.device_lease import DeviceLease
@@ -153,9 +154,19 @@ class NativeSlotTests(unittest.TestCase):
             lease=stack.enter_context(DeviceLease('synthetic',host.account.return_value))
             pool=stack.enter_context(ThreadPoolExecutor(1))
             stops=[]
+            snapshots=[]
+            stopping=threading.Event()
             def stop(budget):
                 start=time.monotonic()
-                ok=plan.station.revoke_reservation(lease.key,lease.verification_key,start+budget)
+                stopping.set()
+                try:
+                    ok=plan.station.revoke_reservation(lease.key,lease.verification_key,start+budget)
+                except TimeoutError:
+                    if not lost:raise
+                    ok=False
+                except ValueError as exc:
+                    if generation_ms is None:raise
+                    ok=str(exc)
                 return ok,round(1000*(time.monotonic()-start),1)
             def contend():
                 f=pool.submit(stop,.030)
@@ -165,6 +176,22 @@ class NativeSlotTests(unittest.TestCase):
             def fence(release,end):
                 commit(release,end)
                 phase=getattr(dep._dispatch,'current',('delivery',))[0]
+                if generation_ms is not None and release is plan.station.release and phase=='delivery':
+                    generation=station.ticket.generation
+                    with generation.sending(end):
+                        f=pool.submit(stop,.030)
+                        self.assertTrue(stopping.wait(1))
+                        time.sleep(generation_ms/1000)
+                    stops.append(f)
+                    result=f.result(timeout=1)
+                    receipt=plan.station.reservation.cancellation
+                    snapshots.append((result,station.phase,receipt.confirmed,receipt.deferred,
+                                      host.revoke_reservation.call_count))
+                    with self.assertRaisesRegex(ValueError,'guest_service_changed'):
+                        with generation.sending(end):self.fail('reopened generation')
+                    with self.assertRaises(ValueError):
+                        plan.station.revoke_reservation(lease.key,'other',end)
+                    return
                 if release is plan.station.release and phase==window:contend()
             stack.enter_context(patch.object(dep._ReleaseGeneration,'commit',fence))
             bind=lease.bind_station
@@ -188,7 +215,11 @@ class NativeSlotTests(unittest.TestCase):
                 return ticket
             host.authorize=issue
             host.activate=redeem
-            host.revoke_reservation=Mock(wraps=native.revoke_reservation)
+            def revoke(*args):
+                ok=native.revoke_reservation(*args)
+                if lost:raise TimeoutError('lost cancellation reply')
+                return ok
+            host.revoke_reservation=Mock(side_effect=revoke)
             end=time.monotonic()+3
             errors=[]
             delivered=False
@@ -202,6 +233,9 @@ class NativeSlotTests(unittest.TestCase):
                 self.assertEqual(exc.driver_provider_release['status'],'unconfirmed')
                 errors=[item['reason'] for item in getattr(exc,'driver_cleanup_errors',[])]
             self.assertEqual(delivered,plan.station.issued.locked())
+            if generation_ms is not None:
+                return (len(host.messages),len(host.activated),delivered,host.revoke_reservation.call_count,
+                        station.phase,errors,snapshots)
             return (len(host.messages),len(host.activated),delivered,host.revoke_reservation.call_count,
                     errors,[f.result(timeout=1) for f in stops])
 
@@ -217,6 +251,19 @@ class NativeSlotTests(unittest.TestCase):
                         (ok,elapsed),=stops
                         self.assertLess(elapsed,110)
                         if window in ('early','late'):self.assertTrue(ok)
+
+    def test_generation_drain_budget(self):
+        for command in ('run','retest'):
+            for ms,lost in ((5,False),(140,False),(230,False),(5,True),(140,True)):
+                with self.subTest(command=command,ms=ms,lost=lost):
+                    *facts,snapshots=self.stop_window(command,'generation',generation_ms=ms,lost=lost)
+                    self.assertEqual(facts,[1,1,False,1,'unconfirmed' if lost else 'revoked',
+                                            ['driver_provider_revoke_unconfirmed'] if lost else []])
+                    ((ok,elapsed),phase,confirmed,deferred,calls),=snapshots
+                    self.assertLess(elapsed,110)
+                    self.assertEqual((ok,confirmed,deferred,calls),
+                                     (ms==5 and not lost,ms==5 and not lost,ms>30,int(ms==5)))
+                    if deferred:self.assertEqual(phase,'draining')
 
     def test_private_slot(self):
         with tempfile.TemporaryDirectory() as d:
