@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from workbench.run_helper_builds import _BUILDS
 
@@ -43,6 +44,40 @@ class InventoryTests(unittest.TestCase):
                              [str(version), hashlib.sha256(b'cert').hexdigest(),
                               hashlib.sha256(b'synthetic').hexdigest()])
 
+    def test_companion_attempt_sequence(self):
+        run('javac','--release','8','-cp',self.out,'-d',self.out,
+            SRC/'companion/InventoryPair.java',ROOT/'tests/InventoryPairCase.java')
+        run('java','-cp',self.out,'workbench.diagnostics.InventoryPairCase')
+
+    @unittest.skipUnless(os.getenv('WB_HOST_DRIVER_RUNTIME') and os.getenv('WB_INVENTORY_SDK'),
+                         'pinned artifacts and Android command-line tools')
+    def test_stock_runner_has_no_bundled_companion(self):
+        # Scoped artifact facts, not proof about dynamic registrations or
+        # permission to start the runner. No inspection of instruction bodies.
+        analyzer=Path(os.environ['WB_INVENTORY_SDK'])/'cmdline-tools/latest/bin/apkanalyzer'
+        if not analyzer.is_file():
+            self.skipTest('SDK apkanalyzer absent')
+        server=Path(os.environ['WB_HOST_DRIVER_RUNTIME'])/'node_modules/appium-uiautomator2-driver/node_modules/appium-uiautomator2-server/apks'
+        ns='{http://schemas.android.com/apk/res/android}'
+        for build,name in zip(_BUILDS[:2],('appium-uiautomator2-server-v10.7.6.apk',
+                'appium-uiautomator2-server-debug-androidTest.apk'),strict=True):
+            apk=server/name
+            self.assertEqual(hashlib.sha256(apk.read_bytes()).hexdigest(),build.sha256)
+            manifest=ET.fromstring(run(analyzer,'manifest','print',apk))
+            self.assertEqual(manifest.get('package'),build.package)
+            for component in ('service','provider'):
+                self.assertEqual(manifest.findall('application/'+component),[])
+            symbols=run(analyzer,'dex','packages','--defined-only',apk).decode().splitlines()
+            classes={line.split()[5] for line in symbols if line.startswith('C ')}
+            self.assertFalse(any(c.startswith('workbench.diagnostics.') for c in classes))
+            if build==_BUILDS[1]:
+                runner,=manifest.findall('instrumentation')
+                self.assertEqual(runner.get(ns+'name'),'androidx.test.runner.AndroidJUnitRunner')
+                self.assertEqual(runner.get(ns+'targetPackage'),_BUILDS[0].package)
+                self.assertIn('io.appium.uiautomator2.server.test.AppiumUiAutomator2Server',classes)
+            else:
+                self.assertIn('io.appium.uiautomator2.server.ServerInstrumentation',classes)
+
     @unittest.skipUnless(os.getenv('WB_HOST_DRIVER_RUNTIME') and os.getenv('WB_INVENTORY_SDK'),
                          'pinned runtime and Android SDK 34')
     def test_android_compile_and_static_certificates(self):
@@ -50,7 +85,8 @@ class InventoryTests(unittest.TestCase):
         tools = sdk/'build-tools/34.0.0'
         run('javac','--release','8','-cp',sdk/'platforms/android-34/android.jar',
             '-d',self.out,SRC/'FixedHelperInventory.java',SRC/'HelperSample.java',
-            SRC/'OwnedPeerWatch.java')
+            SRC/'OwnedPeerWatch.java',SRC/'companion/InventoryPair.java',
+            SRC/'companion/ObservationAttempt.java')
         base = Path(os.environ['WB_HOST_DRIVER_RUNTIME'])/'node_modules/appium-uiautomator2-driver/node_modules'
         for pin, rel in zip(_BUILDS, (
                 'appium-uiautomator2-server/apks/appium-uiautomator2-server-v10.7.6.apk',

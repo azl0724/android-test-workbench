@@ -285,6 +285,37 @@ the stock runner here. Do not use an arbitrary Binder, a PID or a wrapper
 process as that token. No IPC endpoint is introduced. A compiled library
 is not an installed reader, a first transport, or a production receipt.
 
+#### Stock callback boundary and review-only companion
+
+The pinned 8.7.3 `lib/uiautomator2-server/core.ts` starts a host ADB
+subprocess for `am instrument -w` (382–403); its exit listener observes
+that subprocess. The public types declare startSession and deleteSession
+as Promise<void>. The driver catches a missing peer DELETE reply and
+can stop packages by name (250–274). Neither is an instance-bound exit.
+The 10.7.6 test manifest names AndroidJUnitRunner targeting the server;
+neither of the paired APKs declares a service or provider, or bundles
+the Workbench observer. This is a static surface check, not a claim that
+no dynamic Binder exists. No supported authenticated handoff was found.
+The product's owned_peer_session.mjs consumes launch/open/close/exited
+from its owner; it is not a producer of Android observations.
+
+`adapters/android/companion/ObservationAttempt.java` is a library for
+separate review, not a new APK or part of the pinned driver. Allocate one
+per independently admitted resource/lease/transport generation in a trusted
+observer process. Invoke inventory for each installed_on challenge with
+the remaining duration. Keep the signed grants separate. Never serialize
+the attempt. Consume the second challenge once to arm OwnedPeerWatch only
+if the exact owned remote token is already verified. A future controlled
+test build would need to originate that token in its instrumentation
+process and expose authenticated inner-session notifications to that
+observer. It would require separate review, new artifact pins and
+deployment authorization. There is no such producer or IPC registration
+in this change. Never treat token death as both helper terminals.
+
+Run `test_android_inventory` below with SDK cmdline-tools/latest/bin/apkanalyzer
+for the manifest and defined-class checks. The sequencing test uses no
+Android process; its result cannot authorize or observe a device.
+
 `adapters/android/FixedHelperInventory.read(applicationContext, deadlineNanos)`
 is a library entry for an already trusted Android reader. It has no manifest,
 permission request, IPC endpoint or installation step. The caller must bind
