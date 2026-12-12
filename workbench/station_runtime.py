@@ -29,6 +29,7 @@ class ManagedStation:
         self.provider=provider
         self.pid=os.getpid()
         self.lock=threading.Lock()
+        self.issue_commit=threading.RLock()
         self.phase='new'
         self.claim=None
         self.ticket=None
@@ -52,22 +53,31 @@ class ManagedStation:
                 and type(claim[17]) is list and len(claim[17])==9
                 and claim[17][:2]==['workbench.held-lease/1',os.getuid()]
                 and all(type(n) is int for n in claim[17][1:]))
-        # Re-measure the mapped launcher and the independent enrollment at
-        # issuance, not just at profile preparation. Never sign a stale scope.
-        _check_dispatch('issue',body,deadline,claim)
-        resource,grant,public,_,pin,_,_=_enrollment()
-        require(claim[7:10]==[pin,resource,grant]
-                and self.enrollment()==(resource,grant,public))
-        _check_dispatch('issue',body,deadline,claim)
         with self.lock:
             require(self.phase=='new' and time.monotonic()<deadline)
-            self.phase='issuing'
             self.claim=(claim[8],claim[13],claim[14])
-            self.run_ns=claim[16]
-            self.lease_identity=claim[17]
-            self.body=body
-            self.deadline=deadline
-        signature=self.provider.authorize(body,deadline)
+            self.phase='checking'
+        # Re-measure the mapped launcher and the independent enrollment at
+        # issuance, not just at profile preparation. Never sign a stale scope.
+        lease=_check_dispatch('issue',body,deadline,claim)
+        enrolled=_enrollment(deadline)[:6]
+        resource,grant,public,_,pin,_=enrolled
+        require(claim[7:10]==[pin,resource,grant]
+                and self.enrollment()==(resource,grant,public))
+        issue=self.provider.authorize
+        # Never hold the lease while waiting for the state lock. Once the
+        # commit wins, release/finish cannot pass the actual provider call.
+        with self.issue_commit:
+            with self.lock:
+                require(self.phase=='checking' and time.monotonic()<deadline)
+                self.phase='issuing'
+                self.run_ns=claim[16]
+                self.lease_identity=claim[17]
+                self.body=body
+                self.deadline=deadline
+            with lease._claim_lock(deadline,time.monotonic):
+                _check_dispatch('issue',body,deadline,claim,enrolled)
+                signature=issue(body,deadline)
         def remaining():
             left=deadline-time.monotonic()
             require(left>0 and os.getpid()==self.pid)
@@ -79,7 +89,7 @@ class ManagedStation:
             require(self.phase=='issuing' and time.monotonic()<deadline
                     and type(signature) is bytes and 0<len(signature)<=1024)
             self.signature=signature
-            self.issuer=(resource,grant,public)
+            self.enrolled=enrolled
             self.phase='signed'
         return signature
 
@@ -92,12 +102,14 @@ class ManagedStation:
             self.phase='redeeming'
         # The independent custodian atomically redeems; the outer deployment
         # has already verified the signature and current exclusive lease.
-        require(self.enrollment()==self.issuer)
-        _check_dispatch('redeem',body,deadline,json.loads(body))
+        activate=self.provider.activate
+        require(self.enrollment()==self.enrolled[:3])
+        require(_enrollment(deadline)[:6]==self.enrolled)
         with self.lock:
             require(self.phase=='redeeming' and time.monotonic()<deadline)
+            _check_dispatch('redeem',body,deadline,json.loads(body),self.enrolled)
             self.phase='dispatched'
-        raw=self.provider.activate(body,signature,deadline)
+        raw=activate(body,signature,deadline)
         ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity)
         with self.lock:
             if self.phase=='dispatched' and time.monotonic()<deadline:
@@ -111,13 +123,29 @@ class ManagedStation:
 
     def revoke_reservation(self,resource,key,nonce,end):
         with self.lock:
-            require(os.getpid()==self.pid and self.claim==(resource,key,nonce)
-                    and self.phase in ('issuing','signed','redeeming','dispatched','active'))
+            require(os.getpid()==self.pid)
+            if self.phase=='new':
+                require(all(type(x) is str and re.fullmatch('[0-9a-f]{64}',x)
+                            for x in (resource,key,nonce)))
+                self.claim=(resource,key,nonce)
+                self.phase='revoked'
+                return True
+            require(self.claim==(resource,key,nonce))
+            if self.phase=='checking':
+                self.phase='revoked'
+                return True
+            require(self.phase in ('issuing','signed','redeeming','dispatched','active'))
             self.phase='revoking'
             ticket=self.ticket
         if ticket is not None:
             ticket.generation.revoke()
-        confirmed=self.provider.revoke_reservation(resource,key,nonce,end) is True
+        left=end-time.monotonic()
+        require(0<left<=threading.TIMEOUT_MAX and self.issue_commit.acquire(timeout=left))
+        try:
+            require(time.monotonic()<end)
+            confirmed=self.provider.revoke_reservation(resource,key,nonce,end) is True
+        finally:
+            self.issue_commit.release()
         with self.lock:
             self.phase='revoked' if confirmed else 'unconfirmed'
         return confirmed

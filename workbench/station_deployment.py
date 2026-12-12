@@ -30,28 +30,34 @@ _RELEASE = ('workbench.station-release/1', *_DOMAIN[1:])
 _dispatch = threading.local()
 
 
-def _custody_call(operation, fn, lease, body, limit, *args):
+def _custody_call(operation, fn, lease, body, limit, plan, *args):
     # Only the embedded launcher crosses this synchronous boundary. Neither
     # the signed byte string nor an inherited descriptor is a live lease.
     _require(not hasattr(_dispatch,'current'))
     try:
-        _dispatch.current=(operation,lease,body,limit)
+        _dispatch.current=(operation,lease,body,limit,plan)
         return fn(body,*args,limit)
     finally:
         del _dispatch.current
 
 
-def _check_dispatch(operation, body, limit, claim):
+def _check_dispatch(operation, body, limit, claim, enrollment=None):
     from .device_lease import DeviceLease
     current=getattr(_dispatch,'current',None)
     _require(current is not None and current[0]==operation and current[2] is body
              and current[3]==limit and type(current[1]) is DeviceLease)
-    lease=current[1]
+    lease,plan=current[1],current[4]
+    if enrollment is not None:
+        _require(enrollment==(plan.resource,plan.grant,plan.public,*plan.pin,plan.policy))
     with lease._claim_lock(limit,time.monotonic):
         _require(lease.acquired and not lease.finished and lease.key==claim[8]
                  and lease.verification_key==claim[13]
                  and claim[17]==['workbench.held-lease/1',*lease.bind_station()]
                  and time.monotonic()<limit)
+        with plan.reservation.lock:
+            _require(not plan.reservation.cancelled and plan.reservation.key==claim[13]
+                     and plan.policy in _RELEASE_POLICY and time.monotonic()<limit)
+    return lease
 
 
 def _encode(value):
@@ -66,14 +72,29 @@ def _require(ok):
     if not ok:raise ValueError('driver_station_binding')
 
 
-def _image():
+def _budget(end, cap=2):
+    if end is None:return cap
+    left=end-time.monotonic()
+    _require(left>0)
+    return min(left,cap)
+
+
+def _image(end=None):
     from .mac_guest_preflight import _mapped_image
     _require(sys.platform=='darwin' and sys.flags.isolated and sys.flags.no_site
              and {_NAME, _RELEASE_NAME} <= set(sys.builtin_module_names))
     with Path(sys.executable).resolve(strict=True).open('rb') as stream:
         before=os.fstat(stream.fileno())
-        _require(_mapped_image(os.getpid(),before,time.monotonic()+2)==os.getpid())
-        image=hashlib.file_digest(stream,'sha256').hexdigest()
+        cutoff=time.monotonic()+2
+        _require(_mapped_image(os.getpid(),before,min(cutoff,end) if end is not None
+                               else cutoff)==os.getpid())
+        digest=hashlib.sha256()
+        while True:
+            _budget(end)
+            chunk=stream.read(131072)
+            if not chunk:break
+            digest.update(chunk)
+        image=digest.hexdigest()
         after=os.fstat(stream.fileno())
         _require(before.st_ctime_ns==after.st_ctime_ns and before.st_size==after.st_size)
     return image
@@ -89,11 +110,11 @@ def _builtin(name):
     return module
 
 
-def _key_identity(public):
+def _key_identity(public,end=None):
     # Distinct PEM encodings of one key do not separate issuer roles.
     result=subprocess.run(['/usr/bin/openssl','pkey','-pubin','-pubout','-outform','DER'],
                           input=public,env={'LC_ALL':'C'},stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,timeout=2,close_fds=True)
+                          stderr=subprocess.DEVNULL,timeout=_budget(end),close_fds=True)
     _require(result.returncode==0 and result.stdout)
     return _sha(result.stdout)
 
@@ -112,10 +133,12 @@ def _verify(public, body, signature, remaining):
         _require(result.returncode==0)
 
 
-def _launcher():
+def _launcher(end=None):
     # Read a pre-existing release approval. This is not a signing challenge:
     # no measured image, invocation, lease or device data goes to this reader.
-    image=_image()
+    _budget(end)
+    image=_image(end)
+    _budget(end)
     proof=_builtin(_RELEASE_NAME).approval()
     _require(type(proof) is tuple and len(proof)==4)
     public,scope,pin,signature=proof
@@ -125,14 +148,15 @@ def _launcher():
                      for v in (image,scope,pin)))
     policy=(_sha(public),scope)
     _require(policy in _RELEASE_POLICY)
-    _verify(public,_encode([*_RELEASE,*policy,image,pin]),signature,lambda: 2)
+    _verify(public,_encode([*_RELEASE,*policy,image,pin]),signature,lambda: _budget(end))
     # The station is not initialized until the measured final image is approved.
-    _require(_image()==image and policy in _RELEASE_POLICY)
-    return image,pin,policy,_key_identity(public),_builtin(_NAME)
+    _require(_image(end)==image and policy in _RELEASE_POLICY)
+    return image,pin,policy,_key_identity(public,end),_builtin(_NAME)
 
 
-def _enrollment():
-    image,approved,policy,release_key,host=_launcher()
+def _enrollment(end=None):
+    image,approved,policy,release_key,host=_launcher(end)
+    _budget(end)
     resource,grant,public=host.enrollment()
     _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
              and type(grant) is str and grant.strip() and len(grant)<=160
@@ -140,7 +164,8 @@ def _enrollment():
              and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
     pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
     scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
-    _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public))
+    _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public,end))
+    _budget(end)
     return resource,grant,public,image,pin,policy,host
 
 
@@ -204,6 +229,14 @@ def _navigation(profile):
     return selector(profile['home_anchor']),tuple(map(selector,choices))
 
 
+class _Reservation:
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.key=None
+        self.cancelled=False
+        self.calling=False
+
+
 @dataclass(frozen=True,slots=True,repr=False)
 class _Deployment:
     host: object
@@ -218,10 +251,20 @@ class _Deployment:
     navigation: tuple=()
     observed_caps: str | None=None
     nonce: str=field(default_factory=lambda:secrets.token_hex(32))
+    reservation: _Reservation=field(default_factory=_Reservation,compare=False)
+    # The owned Appium child checks this separate one-way delivery marker.
+    # A pending reservation is never sufficient to launch.
     issued: threading.Lock=field(default_factory=threading.Lock,compare=False)
 
     def reserve(self,lease,end):
         key=lease.verification_key
+        state=self.reservation
+        with state.lock:
+            _require(self.pid==os.getpid() and lease.key==self.resource and type(key) is str
+                     and not state.cancelled)
+            if state.key is not None:
+                raise ValueError('verification_already_reserved_or_unknown')
+            state.key=key
         limit=min(end,time.monotonic()+10)
         def remaining():
             left=limit-time.monotonic()
@@ -241,22 +284,32 @@ class _Deployment:
         with lease.verification_claim('station:'+key,_sha(body),limit,time.monotonic):
             lease.check_station()
             remaining()
-        _require(self.issued.acquire(blocking=False))
-        signature=_custody_call('issue',self.host.authorize,lease,body,limit)
+        with state.lock:
+            _require(not state.cancelled)
+            state.calling=True
+        signature=_custody_call('issue',self.host.authorize,lease,body,limit,self)
         remaining()
         _verify(self.public,body,signature,remaining)
+        with state.lock:
+            _require(not state.cancelled)
         with lease._claim_lock(limit,time.monotonic):
             lease.check_station()
             remaining()
             # Only the same launcher can exchange this exact signed intent
             # for its own ticket. Never accept a caller-supplied ticket.
-            ticket=_custody_call('redeem',self.host.activate,lease,body,limit,signature)
+            ticket=_custody_call('redeem',self.host.activate,lease,body,limit,self,signature)
             lease.check_station()
             remaining()
-            _require(ticket is not None)
-            return ticket
+            with state.lock:
+                _require(not state.cancelled and ticket is not None)
+                _require(self.issued.acquire(blocking=False))
+                return ticket
 
     def revoke_reservation(self,resource,key,end):
-        _require(self.pid==os.getpid() and resource==self.resource)
-        if not self.issued.locked():return True
+        _require(self.pid==os.getpid() and resource==self.resource and type(key) is str)
+        state=self.reservation
+        with state.lock:
+            _require(state.key in (None,key) and not state.cancelled)
+            state.cancelled=True
+            if not state.calling:return True
         return self.host.revoke_reservation(resource,key,self.nonce,end)
