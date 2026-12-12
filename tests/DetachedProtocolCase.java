@@ -19,6 +19,7 @@ public class DetachedProtocolCase {
         owner.inventory(true, challenge, 1000);
         Bundle launch = owner.issue();
         boolean accepted = false;
+        boolean healthy = mode.equals("healthy") || mode.startsWith("flags-");
         try {
             if (mode.equals("reissue")) owner.issue();
             if (mode.equals("expired")) SystemClock.now = 10000;
@@ -26,7 +27,8 @@ public class DetachedProtocolCase {
             try (RunnerSource scope = RunnerSource.enter(runner, server,
                     mode.equals("missing") ? new Bundle() : launch)) {
                 if (mode.equals("revoked")) owner.close();
-                RunnerSource.creating(runner,server).created(session,"s","s");
+                if (mode.equals("expired-entered")) SystemClock.now = 10000;
+                CreateBoundary.create(runner,server,session);
                 Binder.uid = 43;
                 owner.createdReply(mode.equals("session") ? "other" : "s");
                 Binder.uid = 42;
@@ -40,9 +42,15 @@ public class DetachedProtocolCase {
             }
             accepted = owner.finish("s");
         } catch (IllegalStateException denied) {
-            if (mode.equals("healthy")) throw denied;
+            if (healthy) throw denied;
         } finally { owner.close(); }
-        if (accepted != mode.equals("healthy")) throw new AssertionError(mode);
+        if (accepted != healthy) throw new AssertionError(mode);
+        int count = healthy || mode.equals("instance") || mode.equals("session")
+                || mode.equals("no-death") ? 1 : 0;
+        if (CreateBoundary.resets != count || CreateBoundary.assignments != count
+                || CreateBoundary.listeners != 2*count) throw new AssertionError("effects: "+mode);
+        if (Binder.admissions > 1 || (healthy && Binder.admissions != 1))
+            throw new AssertionError("admission count");
         if ((mode.equals("uid") || mode.equals("certificate") || mode.equals("expired"))
                 && Binder.frames != 0) throw new AssertionError("premature disclosure");
         if (accepted && Binder.frames != 3) throw new AssertionError("missing frame");

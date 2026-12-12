@@ -54,6 +54,8 @@ API = {
         boolean transact(int code,Parcel data,Parcel reply,int flags) throws RemoteException;
     }''',
     'os.Parcel': '''public class Parcel {
+        boolean fd;
+        public boolean hasFileDescriptors(){return fd;}
         java.util.LinkedList<Object> q=new java.util.LinkedList<>();
         public static Parcel obtain(){return new Parcel();}
         public void recycle(){q.clear();}
@@ -72,7 +74,7 @@ API = {
         public int dataAvail(){return q.size();}
     }''',
     'os.Binder': '''public class Binder implements IBinder {
-        public static int uid=43, caller, frames;
+        public static int uid=43, caller, frames, admissions;
         public static String mode;
         public static DeathRecipient listener;
         public static boolean dead;
@@ -98,14 +100,34 @@ API = {
             public boolean unlinkToDeath(DeathRecipient r,int f){listener=null;return true;}
             public boolean transact(int c,Parcel d,Parcel r,int f){
                 int old=uid, prior=caller;
-                if(f==0){
+                String phase=c==0x574201?"hello":c==0x574202?"prove":c==0x574203?"event":"admit";
+                if(mode.equals("flags-"+phase)||mode.equals("flags-all"))f|=16;
+                if(mode.equals("direction-"+phase))f^=1;
+                if(mode.equals("fd-"+phase)){f|=16;d.fd=true;}
+                if(mode.equals("extra-"+phase))f|=32;
+                if(c==0x574204){
+                    admissions++;
+                    if(mode.equals("wrong-token"))d.q.set(1,new Binder());
+                    if(mode.equals("wrong-proof"))d.q.set(3,new Binder());
+                    if(mode.equals("trailing"))d.writeInt(1);
+                }
+                if(c==0x574203){
                     frames++;
                     if(mode.equals("instance") && frames==2)d.q.set(1,new Binder());
                     if(mode.equals("invitation"))d.q.set(3,new Binder());
                 }
                 caller=mode.equals("uid") && uid==43?99:uid;
                 uid=target.owner;
-                try{return target.onTransact(c,d,r,f);}
+                try{
+                    boolean result=target.onTransact(c,d,r,f);
+                    if(c==0x574204){
+                        if(mode.equals("lost"))return false;
+                        if(mode.equals("late"))SystemClock.now=10000;
+                        if(mode.equals("reply-fd"))r.fd=true;
+                        if(mode.equals("wrong-ack"))r.q.set(1,new Binder());
+                    }
+                    return result;
+                }
                 finally{uid=old;caller=prior;}
             }
         }

@@ -29,6 +29,9 @@ public final class HandoffCase {
         denied(() -> until(SECOND).begin(ISSUE,null,null,20,20));
         denied(() -> until(HELLO).begin(ISSUE,null,null,20,20));
         denied(() -> until(ENTER).begin(HELLO,null,null,20,20));
+        denied(() -> until(ADMIT_CREATE).begin(CREATE,A,"inner",20,20));
+        denied(() -> until(ADMIT_CREATE).begin(ADMIT_CREATE,B,null,20,20));
+        denied(() -> until(CREATE).begin(ADMIT_CREATE,A,null,20,20));
         denied(() -> until(CREATE).begin(CREATE,B,"inner",20,20));
         denied(() -> until(DELETE).begin(DELETE,A,"other",20,20));
         denied(() -> until(CREATED_REPLY).begin(DELETE,A,"inner",20,20));

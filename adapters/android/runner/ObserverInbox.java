@@ -59,9 +59,8 @@ final class ObserverInbox extends Binder implements AutoCloseable {
 
     @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
         try {
-            require((code == HELLO && flags == IBinder.FLAG_ONEWAY)
-                    || (code == EVENT && flags == 0 && reply != null));
-            data.enforceInterface(KEY);
+            require(code == HELLO || ((code == EVENT || code == ADMIT_CREATE) && reply != null));
+            envelope(data, flags, code == HELLO);
             IBinder token = data.readStrongBinder();
             require(token != null && !(token instanceof Binder) && data.readLong() == end);
             caller(context, OBSERVER, SERVER, end);
@@ -72,8 +71,23 @@ final class ObserverInbox extends Binder implements AutoCloseable {
                 gate.commit(now());
                 send(token, PROVE, this, end, invitation, null);
                 return true;
+            }
+            require(data.readStrongBinder() == invitation);
+            if (code == ADMIT_CREATE) {
+                require(data.dataAvail() == 0);
+                // Linearize one grant against revoke; no Binder I/O under this lock.
+                synchronized (gate) {
+                    long at = now();
+                    gate.begin(Step.ADMIT_CREATE, token, null, at, at);
+                    gate.commit(now());
+                }
+                reply.writeNoException();
+                reply.writeInt(code);
+                reply.writeStrongBinder(token);
+                reply.writeStrongBinder(invitation);
+                reply.writeLong(end);
+                return true;
             } else {
-                require(data.readStrongBinder() == invitation);
                 int index = data.readInt();
                 long at = data.readLong();
                 String session = data.readString();

@@ -90,6 +90,21 @@ State commits recheck the local deadline and revocation after external work.
 Synchronous Binder calls have no guaranteed return time. The owner must
 enforce an independent watchdog; an incomplete call never proves cleanup.
 
+HELLO and PROVE are one-way; EVENT and ADMIT_CREATE require a reply. Only
+the additional libbinder TF_ACCEPT_FDS bit is tolerated. Actual file
+descriptors in either direction are forbidden.
+
+Between ENTERED and the first NewSession reset, the runner spends its local
+reservation and synchronously requests ADMIT_CREATE. The observer commits
+one admission under the revocation monitor for the same invitation, runner
+object and deadline. This commit orders admission against revocation; it
+is not proof of creation. The runner requires the matching reply and a
+still-active, unexpired scope before returning to the handler. Lost or late
+replies never permit reset or retry. Revocation after grant commit cannot
+atomically undo an in-flight operation across processes. Keep incomplete
+outcomes isolated; CREATED, inner replies, scheduled deletion and independent
+exit observations remain separate requirements.
+
 JVM tests exercise the actual Java handlers with synthetic Parcel, UID,
 PackageManager, clock and inventory boundaries. They do not establish kernel
 Binder behavior, package visibility, launch compatibility or device results.

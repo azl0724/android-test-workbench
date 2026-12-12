@@ -1,0 +1,30 @@
+package workbench.runner;
+
+import android.app.Instrumentation;
+
+final class CreateBoundary {
+    static int resets, assignments, listeners;
+    private static Instrumentation runner;
+    private static Object server;
+    static Instrumentation getInstrumentation() { return runner; }
+    static class ServerInstrumentation { static Object getInstance() { return server; } }
+    static class Settings { static void resetForNewSession() { resets++; } }
+    static class AppiumUIA2Driver {
+        static AppiumUIA2Driver getInstance() { return new AppiumUIA2Driver(); }
+        String initializeSession(Object caps) { assignments++; return "s"; }
+    }
+    static class Listener {
+        static Listener getInstance() { return new Listener(); }
+        void start() { listeners++; }
+    }
+    static class ActivityOrientationListener extends Listener {}
+    static class NotificationListener extends Listener {}
+
+    static void create(Instrumentation instrumentation, Object owner, Object session) {
+        runner = instrumentation;
+        server = owner;
+        Object parsedCaps = new Object();
+        /* HANDLER */
+        scope.created(session, sessionID, sessionID);
+    }
+}

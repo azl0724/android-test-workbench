@@ -42,9 +42,24 @@ public final class RunnerSource implements AutoCloseable {
         return current;
     }
 
-    public static synchronized RunnerSource creating(Instrumentation runner, Object server) {
-        active().ledger.creating(runner, server);
-        return current;
+    public static RunnerSource creating(Instrumentation runner, Object server) {
+        RunnerSource scope;
+        synchronized (RunnerSource.class) {
+            scope = active();
+            scope.ledger.creating(runner, server);
+        }
+        // Spend the local reservation before IPC. Never retry a lost grant.
+        try {
+            scope.link.admitCreate(scope.lifetime);
+            synchronized (RunnerSource.class) {
+                PeerWire.require(current == scope);
+                scope.link.checkDeadline();
+                return scope;
+            }
+        } catch (RuntimeException failure) {
+            scope.close();
+            throw failure;
+        }
     }
 
     public void created(Object session, String actual, String returned) {

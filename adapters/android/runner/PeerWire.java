@@ -19,6 +19,16 @@ final class PeerWire {
     static final String SERVER = "io.appium.uiautomator2.server";
     static final String OBSERVER = "workbench.diagnostics.observer";
     static final int HELLO = 0x574201, PROVE = 0x574202, EVENT = 0x574203;
+    static final int ADMIT_CREATE = 0x574204;
+    private static final int TF_ACCEPT_FDS = 0x10;
+
+    static void envelope(Parcel data, int flags, boolean oneWay) {
+        // libbinder's reply capability bit is not permission to carry an FD.
+        require((flags & ~(IBinder.FLAG_ONEWAY | TF_ACCEPT_FDS)) == 0
+                && ((flags & IBinder.FLAG_ONEWAY) != 0) == oneWay
+                && !data.hasFileDescriptors());
+        data.enforceInterface(KEY);
+    }
     static long now() { return SystemClock.elapsedRealtimeNanos(); }
     static void require(boolean ok) {
         if (!ok) throw new IllegalStateException("handoff_unconfirmed");
@@ -72,9 +82,15 @@ final class PeerWire {
                 require(now() < end && remote.transact(code, data, null, IBinder.FLAG_ONEWAY));
                 return;
             }
-            require(code == EVENT && now() < end && remote.transact(code, data, reply, 0));
+            require((code == EVENT || code == ADMIT_CREATE) && now() < end
+                    && remote.transact(code, data, reply, 0) && !reply.hasFileDescriptors());
             reply.readException();
-            require(reply.readInt() == code && reply.dataAvail() == 0 && now() < end);
+            require(reply.readInt() == code);
+            if (code == ADMIT_CREATE) {
+                require(reply.readStrongBinder() == token && reply.readStrongBinder() == proof
+                        && reply.readLong() == end);
+            }
+            require(reply.dataAvail() == 0 && now() < end);
         } catch (RemoteException failure) {
             throw new IllegalStateException("handoff_transport_lost");
         } finally {

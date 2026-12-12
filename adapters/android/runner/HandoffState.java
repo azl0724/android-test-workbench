@@ -2,7 +2,7 @@ package workbench.runner;
 
 /** One observer-local invitation. Never hold this monitor across Binder or PM. */
 final class HandoffState {
-    enum Step { FIRST, SECOND, ISSUE, HELLO, ENTER, CREATE, CREATED_REPLY, DELETE, DELETED_REPLY, FINISH }
+    enum Step { FIRST, SECOND, ISSUE, HELLO, ENTER, ADMIT_CREATE, CREATE, CREATED_REPLY, DELETE, DELETED_REPLY, FINISH }
     private int next;
     private boolean busy, closed;
     private Object token;

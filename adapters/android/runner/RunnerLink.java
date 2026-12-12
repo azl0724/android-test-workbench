@@ -36,8 +36,8 @@ final class RunnerLink extends Binder {
     }
 
     @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
-        require(code == PROVE && flags == IBinder.FLAG_ONEWAY);
-        data.enforceInterface(KEY);
+        require(code == PROVE);
+        envelope(data, flags, true);
         require(data.readStrongBinder() == inbox && data.readLong() == end);
         IBinder received = data.readStrongBinder();
         require(received != null && !(received instanceof Binder) && data.dataAvail() == 0);
@@ -50,6 +50,12 @@ final class RunnerLink extends Binder {
         proof.countDown();
         return true;
     }
+
+    void admitCreate(IBinder token) {
+        send(inbox, ADMIT_CREATE, token, end, invitation, null);
+    }
+
+    void checkDeadline() { require(now() < end); }
 
     void publish(RunnerLedger.Fact fact) {
         RunnerSource.Observation observation = RunnerSource.take(runner, fact, end);

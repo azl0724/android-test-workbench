@@ -110,12 +110,24 @@ class InventoryTests(unittest.TestCase):
                 run('java','-cp',self.out,'workbench.runner.ArmedTokenCase',case)
 
     def test_detached_protocol(self):
+        from scripts import build_runner_source as build
+        # Exercise the actual pinned handler statements against counting collaborators.
+        java = build.prepare(self.out/'overlay').parents[1]
+        src = (java/'io/appium/uiautomator2/handler/NewSession.java').read_text()
+        start = src.index('RunnerSource scope = RunnerSource.creating')
+        statements = src[start:src.index('Logger.info(', start)]
+        boundary = self.out/'CreateBoundary.java'
+        boundary.write_text((ROOT/'tests/CreateBoundary.java.in').read_text().replace(
+            '/* HANDLER */', statements))
         run('javac','--release','8','-cp',self.out,'-d',self.out,*self.watch_sources(ipc=True),
             self.reader_source(),ROOT/'tests/InventoryPairCase.java',SRC/'OwnedPeerWatch.java',
             *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
-            ROOT/'tests/DetachedProtocolCase.java')
+            boundary, ROOT/'tests/DetachedProtocolCase.java')
+        flags = [kind+'-'+phase for kind in ('flags','direction','fd','extra')
+                 for phase in ('hello','prove','event','admit')]
         for case in ('healthy','certificate','uid','invitation','instance','revoked','expired',
-                     'session','no-death','reissue','missing'):
+                     'session','no-death','reissue','missing','expired-entered','wrong-token',
+                     'wrong-proof','trailing','lost','late','reply-fd','wrong-ack','flags-all',*flags):
             with self.subTest(case=case):
                 run('java','-cp',self.out,'workbench.runner.DetachedProtocolCase',case)
 
