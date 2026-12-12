@@ -10,7 +10,10 @@ from scripts.build_runner_source import SOURCE, compile_observer
 from scripts.build_station_host import _file
 
 
-def checked_build(out, sdk):
+def checked_build(out, sdk, *, approved_station=None):
+    if approved_station is not None:
+        from scripts.observer_issuer import approved_spki
+        issuer = approved_spki(approved_station)
     out.mkdir(mode=0o700)
     tools = sdk / 'build-tools/34.0.0'
     dex_hash, dex_id = compile_observer(out, sdk, service=True, measure=_file)
@@ -25,6 +28,10 @@ def checked_build(out, sdk):
             raise ValueError('unexpected_observer_resources')
         contents = {name: resources.read(name) for name in sorted(resources.namelist())}
         contents['classes.dex'] = dex.read_bytes()
+        if approved_station is not None:
+            if approved_spki(approved_station) != issuer:
+                raise ValueError('observer_issuer_changed')
+            contents['assets/workbench/issuer.spki'] = issuer[0]
         if hashlib.sha256(contents['classes.dex']).hexdigest() != dex_hash:
             raise ValueError('observer_payload_changed')
         for name, data in contents.items():
@@ -54,7 +61,9 @@ def build(out, sdk):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk',type=Path,required=True)
+    parser.add_argument('--approved-station',type=Path,
+                        help='private offline build only: independently approved station inputs')
     parser.add_argument('output',type=Path)
     args = parser.parse_args()
-    build(args.output,args.sdk)
+    checked_build(args.output,args.sdk,approved_station=args.approved_station)
     print('Review only: private bound service; no approved owner or live channel.')

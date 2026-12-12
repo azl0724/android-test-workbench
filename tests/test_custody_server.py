@@ -15,6 +15,7 @@ from workbench.custody_server import CustodyServer, _Transaction
 from workbench.device_lease import DeviceLease
 from workbench.guest_baseline import ServiceGeneration
 from workbench.station_receipt import _message
+from workbench.station_runtime import IssuedTicket
 
 
 class TranscriptTests(unittest.TestCase):
@@ -59,13 +60,68 @@ class DecisionTests(unittest.TestCase):
         self.marker = object()
         self.ticket = SimpleNamespace(generation=ServiceGeneration())
         self.tx = _Transaction()
-        self.tx.begin(self.intent, self.lease, self.end)
+        self.tx.begin(self.intent, self.lease, self.end, original=self.ticket.generation)
 
     def step(self, op, ticket=None, marker=None):
         ticket = self.ticket if ticket is None else ticket
         with self.tx.decision(self.lease, ticket, self.end) as generation:
-            self.tx.commit(op, self.intent, self.lease,
-                           self.marker if marker is None else marker, ticket, generation, self.end)
+            return self.tx.commit(op, self.intent, self.lease,
+                                  self.marker if marker is None else marker, ticket, generation, self.end)
+
+    def test_generation_change_before_commit(self):
+        original = self.step('issue')
+        self.step('redeem')
+        with self.tx.decision(self.lease, self.ticket, self.end):
+            self.ticket.generation = ServiceGeneration()
+            with self.assertRaises(ValueError):
+                self.tx.commit('deliver', self.intent, self.lease, self.marker, self.ticket,
+                               original, self.end)
+        self.assertEqual(self.tx.stage, 'consuming')
+        self.tx.cancel(self.intent, self.end)
+        with self.assertRaises(ValueError):
+            original.check_live()
+        self.ticket.generation.check_live()
+
+    def test_delivery_expired_while_wrapping(self):
+        original = self.step('issue')
+        self.step('redeem')
+        self.assertIs(self.step('deliver'), original)
+        original.revoke()
+        with self.assertRaisesRegex(ValueError, 'guest_service_changed'):
+            IssuedTicket(self.ticket, self.lease.verification_key, self.lease.key,
+                         int(self.end*1e9), self.lease.bind_station(),
+                         activation=b'opaque', original=original)
+        self.tx.cancel(self.intent, self.end)
+        self.assertEqual(self.tx.stage, 'cancelled')
+
+    def test_stop_requested_before_delivery_commit(self):
+        original = self.step('issue')
+        self.step('redeem')
+        with self.tx.decision(self.lease, self.ticket, self.end):
+            self.assertFalse(original.revoke_until(time.monotonic()))
+            with self.assertRaisesRegex(ValueError, 'guest_service_changed'):
+                self.tx.commit('deliver', self.intent, self.lease, self.marker, self.ticket,
+                               original, self.end)
+        self.tx.cancel(self.intent, self.end)
+        self.assertEqual(self.tx.stage, 'cancelled')
+
+    def test_wrap_uses_only_transaction_generation(self):
+        original = self.step('issue')
+        self.step('redeem')
+        self.assertIs(self.step('deliver'), original)
+        args = (self.ticket, self.lease.verification_key, self.lease.key,
+                int(self.end*1e9), self.lease.bind_station())
+        wrapper = IssuedTicket(*args, activation=b'opaque', original=original)
+        wrapper.check_delivery(self.end)
+        self.ticket.generation = ServiceGeneration()
+        with self.assertRaises(ValueError):
+            wrapper.check_delivery(self.end)
+        with self.assertRaises(ValueError):
+            IssuedTicket(*args, activation=b'opaque', original=original)
+        with self.assertRaises(ValueError):
+            IssuedTicket(*args, activation=b'opaque')
+        self.tx.cancel(self.intent, self.end)
+        self.ticket.generation.check_live()
 
     def test_consumption_and_delivery_once(self):
         self.step('issue')
@@ -94,7 +150,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_no_reconstruction_or_object_substitution(self):
         with self.assertRaisesRegex(ValueError, 'already_reserved'):
-            _Transaction().begin(self.intent, self.lease, self.end)
+            _Transaction().begin(self.intent, self.lease, self.end, original=self.ticket.generation)
         self.step('issue')
         with self.assertRaises(ValueError):
             self.step('redeem', SimpleNamespace(generation=self.ticket.generation))

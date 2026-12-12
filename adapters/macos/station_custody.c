@@ -151,7 +151,13 @@ PyObject *WBCustodyRedeem(PyObject *self, PyObject *args) {
 #ifdef WB_SERVER_DECISIONS
     if (ok) {
         PyObject *delivery=PyObject_CallMethod(s->server,"deliver","OOOd",body,signature,ticket,end);
-        ok=delivery==Py_None && timely(s,end) && s->phase==REDEEMING;
+        /* Never re-read the ticket to establish a new generation baseline. */
+        ok=delivery && delivery!=Py_None && timely(s,end) && s->phase==REDEEMING;
+        if (ok) {
+            PyObject *handoff=PyTuple_Pack(3,ticket,PyTuple_GET_ITEM(confirmed,1),delivery);
+            ok=handoff!=NULL;
+            Py_SETREF(confirmed,handoff);
+        }
         Py_XDECREF(delivery);
     }
 #endif

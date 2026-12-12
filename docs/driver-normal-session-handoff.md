@@ -91,7 +91,10 @@ and delivery, and fences the retained generation before external cancel.
 The consumption transition precedes the independent redeem call; missing
 acknowledgement never reopens that transition. Only the native slot can
 advance to delivery after the verified same-object reply. The decision
-server is not a signer or a replacement for the external exchange.
+server is not a signer or a replacement for the external exchange. The
+private port appends the original local ServiceGeneration to the verified
+pair at delivery. It stays in-process; a replacement object, including
+one first seen during wrapping, cannot become the new baseline.
 
 The exchange is not a device-side channel. Its return type includes a local
 Python object; neither that object nor the lease tuple belongs in a Bundle.
@@ -120,6 +123,20 @@ The public APK contains no enrolled key. The independent authenticated
 owner, exactly-once provisioning, transport and original deployment
 approval remain required. Neither the parser nor its verifier supplies
 those facilities. No host clock conversion or exported component.
+
+Private offline packaging can use `python -m scripts.build_observer_apk
+--sdk "$sdk" --approved-station "$private" "$out"` only from a trusted
+checkout containing the independently approved release policy. This is
+not a runtime enrollment option. The private input directory contains
+the final workbench-host, station-release.v1, issuer.pem (exact public
+PEM bytes), resource.sha256 (64 lowercase hex bytes) and grant (exact
+UTF-8 reference, not a credential). No line trimming. The latter three
+are the existing enrollment preimage, not a second source of approval.
+Verify the detached signature, approved scope, exact image pin and key
+separation before building and again before packaging. Only the DER
+public SPKI goes into the observer. Keep this private APK out of the
+unenrolled archive. This offline check neither executes the image nor
+establishes a live station. Public builds have no approved policy.
 
 The returned ticket must still bind the selected socket and generation.
 Only a separately authenticated owner in the Observer process can consume

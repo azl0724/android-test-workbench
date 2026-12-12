@@ -339,6 +339,7 @@ class _Deployment:
     issued: threading.Lock=field(default_factory=threading.Lock,compare=False)
 
     def reserve(self,lease,end):
+        from .station_runtime import IssuedTicket
         key=lease.verification_key
         state=self.reservation
         with state.decision:
@@ -390,6 +391,8 @@ class _Deployment:
                 remaining()
                 with state.decision:
                     _require(not state.cancelled and ticket is not None and time.monotonic()<limit)
+                    if type(ticket) is IssuedTicket:
+                        ticket.check_delivery(limit)
                     _require(self.issued.acquire(blocking=False))
                     return ticket
 

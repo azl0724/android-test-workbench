@@ -38,9 +38,11 @@ class _Transaction:
         finally:
             self.lock.release()
 
-    def begin(self, intent, lease, end):
+    def begin(self, intent, lease, end, *, original):
         with self.locked(end):
             _check(self.stage == 'fresh' and not self.stop.is_set())
+            _check(type(original) is ServiceGeneration)
+            self.generation = original
             self.intent, self.lease, self.end = intent, lease, end
             self.stage = 'pending'
         # A second owner object cannot reuse the same live lease. The
@@ -51,21 +53,23 @@ class _Transaction:
 
     @contextmanager
     def decision(self, lease, ticket, end):
-        generation = ticket.generation
+        generation = self.generation
         _check(type(generation) is ServiceGeneration)
         with lease._claim_lock(end, time.monotonic), generation.sending(end), self.locked(end):
-            _check(self.lease is lease and end == self.end and
-                   (self.generation is None or generation is self.generation))
+            _check(self.lease is lease and end == self.end and ticket.generation is generation and
+                   generation is self.generation)
             lease.check_station()
             yield generation
 
     def commit(self, op, intent, lease, proof, ticket, generation, end):
         # Caller holds live lease, service generation and the decision lock.
+        _check(ticket.generation is generation and self.generation is generation)
+        generation.check_live()
         _check(intent is self.intent and lease is self.lease and not self.stop.is_set()
                and lease.acquired and not lease.finished and time.monotonic() < end)
         if op == 'issue':
             _check(self.stage == 'pending' and ticket is not None)
-            self.proof, self.ticket, self.generation = proof, ticket, generation
+            self.proof, self.ticket = proof, ticket
             self.stage = 'reserved'
         else:
             _check((op, self.stage) in (('redeem', 'reserved'), ('deliver', 'consuming'))
@@ -73,6 +77,7 @@ class _Transaction:
             # A lost issuer response leaves consuming spent, never deliverable
             # by retry. Only the native caller observes the independent ack.
             self.stage = 'consuming' if op == 'redeem' else 'redeemed'
+        return generation
 
     def fence(self, intent):
         # Stop admission before waiting for in-flight sends. Expiry or a lost
@@ -108,6 +113,8 @@ class CustodyServer:
         _check(frame is not None and frame[0] == op and frame[2] is intent
                and frame[3] == end and type(intent) is bytes and len(intent) <= 16384)
         lease, plan = frame[1], frame[4]
+        original = ticket.generation if step == 'issue' else self._tx.generation
+        _check(type(original) is ServiceGeneration)
         _check(type(plan) is deploy._Deployment and plan.pid == os.getpid()
                and plan.reservation.owner is plan)
         claim = json.loads(intent)
@@ -120,7 +127,7 @@ class CustodyServer:
                         ['workbench.held-lease/1', *lease.bind_station()]]
             _check(intent == deploy._encode(expected))
         if op == 'issue':
-            self._tx.begin(intent, lease, end)
+            self._tx.begin(intent, lease, end, original=original)
         # A signature is independently checked here even when the caller
         # will also check it. No crypto or external I/O under the state lock.
         enrollment = deploy._enrollment(end)
@@ -130,7 +137,7 @@ class CustodyServer:
         deploy._verify(enrollment[2], intent, proof, lambda: deploy._budget(end))
         with self._tx.decision(lease, ticket, end) as generation:
             with deploy._check_dispatch(op, intent, end, claim, enrollment[:7]):
-                self._tx.commit(step, intent, lease, proof, ticket, generation, end)
+                return self._tx.commit(step, intent, lease, proof, ticket, generation, end)
 
     def reserve(self, intent, proof, ticket, end):
         self._decide('issue', intent, proof, ticket, end)
@@ -139,7 +146,7 @@ class CustodyServer:
         self._decide('redeem', intent, proof, ticket, end)
 
     def deliver(self, intent, proof, ticket, end):
-        self._decide('deliver', intent, proof, ticket, end)
+        return self._decide('deliver', intent, proof, ticket, end)
 
     def fence(self, intent):
         self._tx.fence(intent)

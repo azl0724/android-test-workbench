@@ -125,15 +125,17 @@ class ManagedStation:
                 self.phase='dispatched'
         result=activate(body,signature,deadline)
         if self.sealed:
-            require(type(result) is tuple and len(result)==2)
-            raw,ack=result
+            require(type(result) is tuple and len(result)==3)
+            raw,ack,original=result
+            require(type(original) is ServiceGeneration)
             frame=_activation_frame(body,signature,ack)
         else:
-            raw,frame=result,None
+            raw,frame,original=result,None,None
         ticket=IssuedTicket(raw,self.claim[1],self.claim[0],self.run_ns,self.lease_identity,
-                            activation=frame)
+                            activation=frame,original=original)
         with self.lock:
             if self.phase=='dispatched' and time.monotonic()<deadline:
+                ticket.check_delivery(deadline)
                 self.ticket=ticket
                 self.phase='active'
                 return ticket
@@ -199,14 +201,20 @@ class ManagedStation:
 
 class OwnedTicket:
     """Only the activated ticket can observe or revoke its own instance."""
-    def __init__(self,raw,key):
+    def __init__(self,raw,key,*,original=None):
         self.raw,self.key,self.pid=raw,key,os.getpid()
-        self.generation=raw.generation
-        require(type(self.generation) is ServiceGeneration)
+        self._generation=raw.generation if original is None else original
+        require(type(self.generation) is ServiceGeneration and raw.generation is self.generation)
+        if original is not None:
+            original.check_live()
         self.phase='new'
         self.selected=None
         self.launched=False
         self.handle=None
+
+    @property
+    def generation(self):
+        return self._generation
 
     def check(self,end):
         require(self.pid==os.getpid() and self.raw.generation is self.generation
@@ -314,8 +322,9 @@ class OwnedTicket:
 
 class IssuedTicket(OwnedTicket):
     """Product side of a redeemed intent. No discovery or network connect."""
-    def __init__(self,raw,key,resource,run_ns,identity,*,activation=None):
-        super().__init__(raw,key)
+    def __init__(self,raw,key,resource,run_ns,identity,*,activation=None,original=None):
+        require(activation is None or type(original) is ServiceGeneration)
+        super().__init__(raw,key,original=original)
         self.resource,self.run_ns=resource,run_ns
         self.identity=identity
         self.once=threading.Lock()
@@ -333,6 +342,12 @@ class IssuedTicket(OwnedTicket):
         self.started=None
         self.terminal=False
         self.observed=set()
+
+    def check_delivery(self,end):
+        require(self.pid==os.getpid() and int(end*1e9)<=self.run_ns)
+        require(self.raw.generation is self.generation)
+        require(time.monotonic()<end)
+        self.generation.check_live()
 
     def require_observers(self):
         # Recheck the underlying custody port, not just the wrapper. This

@@ -85,13 +85,17 @@ class ServiceGeneration:
         finally:
             self._lock.release()
 
+    def check_live(self):
+        # A pending drain sets the stop bit even while a sender owns the lock.
+        if self._revoked.is_set():
+            raise GuestBaselineError('guest_service_changed')
+
     @contextmanager
     def sending(self,deadline):
         if not self._lock.acquire(timeout=_remaining(deadline)):
             raise GuestBaselineError('guest_read_deadline')
         try:
-            if self._revoked.is_set():
-                raise GuestBaselineError('guest_service_changed')
+            self.check_live()
             yield
         finally:self._lock.release()
 

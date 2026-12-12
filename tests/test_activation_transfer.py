@@ -23,7 +23,7 @@ class TransferTests(unittest.TestCase):
         frame = _activation_frame(b'intent', b'reservation', b'opaque')
         prior = f.ticket
         f.ticket = t = type(prior)(f.raw, f.key, prior.resource, prior.run_ns, prior.identity,
-                                  activation=frame)
+                                  activation=frame, original=prior.generation)
         self.assertTrue(t.ready(f.end))
         with f.select():
             self.assertTrue(t.bind(f.ep, f.sock, 7, f.end))
@@ -39,7 +39,8 @@ class TransferTests(unittest.TestCase):
         station = Station('healthy')
         frame = _activation_frame(b'intent', b'reservation', b'opaque')
         t = f.ticket
-        f.ticket = t = type(t)(f.raw, f.key, t.resource, t.run_ns, t.identity, activation=frame)
+        f.ticket = t = type(t)(f.raw, f.key, t.resource, t.run_ns, t.identity, activation=frame,
+                               original=t.generation)
         self.assertTrue(t.ready(f.end))
         with f.select():
             self.assertTrue(t.bind(f.ep, f.sock, 7, f.end))
