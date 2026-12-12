@@ -14,7 +14,7 @@ public final class ObservationAttempt implements AutoCloseable {
     private final InventoryPair pair = new InventoryPair();
     private final long end;
     private OwnedPeerWatch watch;
-    private boolean closed;
+    private volatile boolean closed;
 
     public ObservationAttempt(Context context, long localDeadlineNanos) {
         this.context = context.getApplicationContext();
@@ -23,12 +23,21 @@ public final class ObservationAttempt implements AutoCloseable {
     }
 
     public Map<String,Object> inventory(String challenge, long remainingNanos) {
+        long start = SystemClock.elapsedRealtimeNanos();
+        return inventoryUntil(challenge, start + Math.min(Math.max(0, remainingNanos), end - start),
+                () -> !closed);
+    }
+
+    public Map<String,Object> inventoryUntil(String challenge, long cutoff,
+                                              java.util.function.BooleanSupplier live) {
         try {
+            long start = SystemClock.elapsedRealtimeNanos();
+            require(!closed && cutoff <= end && cutoff > start && cutoff - start <= 15000000000L);
             pair.begin(challenge);
-            long budget = Math.min(remainingNanos, end - SystemClock.elapsedRealtimeNanos());
-            Map<String,Object> batch = FixedHelperInventory.readBound(context, challenge, budget);
-            require(SystemClock.elapsedRealtimeNanos() < end);
+            Map<String,Object> batch = FixedHelperInventory.readUntil(context, challenge, cutoff,
+                    () -> !closed && live.getAsBoolean());
             pair.finish(challenge, batch);
+            require(!closed && live.getAsBoolean() && SystemClock.elapsedRealtimeNanos() < cutoff);
             return batch;
         } catch (RuntimeException failure) {
             close();

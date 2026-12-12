@@ -33,7 +33,7 @@ public final class ObserverService extends Service {
                 destroyed = true;
                 binding = owner;
             }
-            if (binding != null) binding.close();
+            if (binding != null) binding.retire();
         }
     }
 
@@ -58,16 +58,16 @@ public final class ObserverService extends Service {
         require(OBSERVER.equals(app.getPackageName()) && Looper.myLooper() != Looper.getMainLooper()
                 && end > now() && end - now() <= TimeUnit.SECONDS.toNanos(30));
         Binding binding = new Binding(app, end);
-        boolean ready = false;
         try {
             binding.connect();
-            ready = true;
             return binding;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("observer_interrupted");
-        } finally {
-            if (!ready) binding.close();
+            throw binding.failed(new IllegalStateException("observer_interrupted"));
+        } catch (RuntimeException failure) {
+            throw binding.failed(failure);
+        } catch (Error failure) {
+            throw binding.failed(failure);
         }
     }
 
@@ -78,7 +78,10 @@ public final class ObserverService extends Service {
         private final CountDownLatch connected = new CountDownLatch(1);
         private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);
         private ObserverInbox inbox;
-        private boolean registered, closed, reading;
+        private boolean registered, reading;
+        private volatile boolean closed;
+        private volatile String releaseStatus = "unconfirmed";
+        private volatile RuntimeException cleanupFailure;
         private int batches;
 
         private Binding(Context app, long end) {
@@ -90,20 +93,28 @@ public final class ObserverService extends Service {
 
         private void connect() throws InterruptedException {
             require(now() < end);
-            boolean bound = app.bindService(new Intent().setComponent(component), this, Context.BIND_AUTO_CREATE);
-            boolean stale;
-            synchronized (this) {
-                stale = closed;
-                if (!stale) registered = true;
+            Intent intent = new Intent().setComponent(component);
+            boolean bound;
+            require(now() < end);
+            try {
+                bound = app.bindService(intent, this, Context.BIND_AUTO_CREATE);
+            } finally {
+                // Even false or SecurityException can follow registration. A synchronous
+                // disconnect during bind transfers the one unbind obligation back here.
+                boolean stale;
+                synchronized (this) {
+                    stale = closed;
+                    registered = !stale;
+                }
+                if (stale) release();
             }
-            if (stale) app.unbindService(this);
-            require(!stale && bound && now() < end);
+            require(!closed && bound && now() < end);
             // During connection the bounded waiter owns timeout cleanup. Hand
             // off to the timer only after a callback, using the same deadline.
             require(connected.await(end - now(), TimeUnit.NANOSECONDS));
             synchronized (this) {
                 require(!closed && inbox != null && now() < end);
-                timer.schedule(this::close, end - now(), TimeUnit.NANOSECONDS);
+                timer.schedule(this::retire, end - now(), TimeUnit.NANOSECONDS);
                 require(now() < end);
             }
         }
@@ -117,55 +128,83 @@ public final class ObserverService extends Service {
                     inbox = new ObserverInbox(app, end);
                     connected.countDown();
                 }
-            } catch (RuntimeException lost) { close(); }
+            } catch (RuntimeException lost) { retire(); }
         }
 
-        @Override public void onNullBinding(ComponentName name) { close(); }
-        @Override public void onBindingDied(ComponentName name) { close(); }
-        @Override public void onServiceDisconnected(ComponentName name) { close(); }
+        @Override public void onNullBinding(ComponentName name) { retire(); }
+        @Override public void onBindingDied(ComponentName name) { retire(); }
+        @Override public void onServiceDisconnected(ComponentName name) { retire(); }
 
         Map<String,Object> read(String challenge, long budgetNanos) {
-            boolean complete = false;
+            long start = now();
             try {
+                require(start < end && budgetNanos > 0);
+                long cutoff = start + Math.min(budgetNanos, end - start);
                 ObserverInbox source;
                 boolean second;
                 synchronized (this) {
-                    require(!closed && !reading && batches < 2 && inbox != null && now() < end
-                            && budgetNanos > 0 && Looper.myLooper() != Looper.getMainLooper());
+                    require(!closed && !reading && batches < 2 && inbox != null && now() < cutoff
+                            && Looper.myLooper() != Looper.getMainLooper());
                     source = inbox;
                     second = batches == 1;
                     reading = true;
                 }
-                Map<String,Object> batch = source.inventory(second, challenge, budgetNanos);
+                Map<String,Object> batch = source.inventoryUntil(second, challenge, cutoff, () -> !closed);
                 synchronized (this) {
-                    require(!closed && now() < end);
+                    require(!closed && now() < cutoff);
                     batches++;
                     reading = false;
-                    complete = true;
                     return batch;
                 }
-            } finally {
-                if (!complete) close();
+            } catch (RuntimeException failure) {
+                throw failed(failure);
+            } catch (Error failure) {
+                throw failed(failure);
             }
         }
 
+        String releaseStatus() { return releaseStatus; }
+        RuntimeException cleanupFailure() { return cleanupFailure; }
+
+        private void release() {
+            try {
+                app.unbindService(this);
+                releaseStatus = "unbound";
+            } catch (RuntimeException lost) {
+                cleanupFailure = new IllegalStateException("observer_unbind_unconfirmed", lost);
+                releaseStatus = "unbind_failed";
+            }
+        }
+
+        private <T extends Throwable> T failed(T primary) {
+            retire();
+            RuntimeException secondary = cleanupFailure;
+            if (secondary != null && primary != secondary) primary.addSuppressed(secondary);
+            return primary;
+        }
+
         @Override public void close() {
+            if (retire() && cleanupFailure != null) throw cleanupFailure;
+        }
+
+        private boolean retire() {
             ObserverInbox source;
             boolean release;
             synchronized (this) {
-                if (closed) return;
+                if (closed) return false;
                 closed = true;
                 source = inbox;
                 inbox = null;
                 release = registered;
-                connected.countDown();
             }
             timer.shutdown();
             try {
                 if (source != null) source.close();
             } finally {
-                if (release) app.unbindService(this);
+                if (release) release();
+                connected.countDown();
             }
+            return true;
         }
     }
 }

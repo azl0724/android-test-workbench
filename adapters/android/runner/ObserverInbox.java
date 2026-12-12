@@ -34,12 +34,20 @@ final class ObserverInbox extends Binder implements AutoCloseable {
     // The admitted local owner supplies both distinct measurement challenges.
     // No inventory or grant may arrive via Binder.
     Map<String,Object> inventory(boolean second, String challenge, long remainingNanos) {
+        long start = now();
+        return inventoryUntil(second, challenge, start + Math.min(Math.max(0, remainingNanos), end - start),
+                () -> true);
+    }
+
+    Map<String,Object> inventoryUntil(boolean second, String challenge, long cutoff,
+                                      java.util.function.BooleanSupplier live) {
         try {
             long at = now();
             gate.begin(second ? Step.SECOND : Step.FIRST, null, null, at, at);
-            Map<String,Object> result = attempt.inventory(challenge, remainingNanos);
+            Map<String,Object> result = attempt.inventoryUntil(challenge, cutoff, live);
             if (second) secondChallenge = challenge;
             gate.commit(now());
+            require(live.getAsBoolean() && now() < cutoff);
             return result;
         } catch (RuntimeException failure) {
             close();

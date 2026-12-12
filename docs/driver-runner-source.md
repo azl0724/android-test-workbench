@@ -55,6 +55,13 @@ elapsed-realtime deadline is capped at 30 seconds, also checked at result
 delivery. Timeout, disconnect, destruction or a failed read invalidate the
 binding and request unbind. OS scheduling, blocked platform calls and
 process death are not bounded by this timer; retain the external watchdog.
+Each batch pins the earlier of its own deadline and the binding deadline
+at read entry. Revocation and that cutoff are checked before platform reads
+and at delivery; an already dispatched operation can drain and its descriptor
+must still close. A closed binding is not proof of release. The local owner
+checks releaseStatus() (unconfirmed, unbound or unbind_failed) and retains
+cleanupFailure() locally for asynchronous errors. Synchronous teardown
+errors are suppressed on the primary failure, not substituted for it.
 
 The repository has no authenticated Android process bootstrap carrying
 the redeemed station ticket into this package. The Mac installed_on

@@ -95,8 +95,9 @@ class InventoryTests(unittest.TestCase):
         reader = self.out/'FixedHelperInventory.java'
         reader.write_text('''package workbench.diagnostics;
             class FixedHelperInventory {
-                static java.util.Map<String,Object> readBound(
-                        android.content.Context context, String challenge, long budget) {
+                static java.util.Map<String,Object> readUntil(
+                        android.content.Context context, String challenge, long cutoff,
+                        java.util.function.BooleanSupplier live) {
                     return InventoryPairCase.sample(challenge,3);
                 }
             }''',encoding='utf-8')
@@ -115,11 +116,14 @@ class InventoryTests(unittest.TestCase):
         from observer_service_fixture import SERVICE_API
         run('javac','--release','8','-cp',self.out,'-d',self.out,
             *self.watch_sources(ipc=True,extra=SERVICE_API),
-            self.reader_source(),ROOT/'tests/InventoryPairCase.java',SRC/'OwnedPeerWatch.java',
+            SRC/'FixedHelperInventory.java',SRC/'OwnedPeerWatch.java',
             *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
             SRC/'observer/ObserverService.java',ROOT/'tests/ObserverBindingCase.java')
         for case in ('healthy','expired','main','package','foreign','denied','no-callback',
-                     'destroy','withdraw','duplicate','timeout','late','busy','extras','null'):
+                     'destroy','withdraw','duplicate','timeout','late','busy','extras','null',
+                     'pm-close','pm-disconnect','pm-death','pm-destroy','open-close',
+                     'batch-limit','early-batch','run-limit','security','security-callback','security-null',
+                     'fail-bind','fail-read','fail-timer','fail-security'):
             with self.subTest(case=case):
                 run('java','-cp',self.out,'workbench.runner.ObserverBindingCase',case)
 

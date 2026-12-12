@@ -18,13 +18,20 @@ import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import static workbench.diagnostics.HelperSample.require;
 
 /** Library only. Invoke only within an independently authorized, current-user station.
  * No exported component, transport discovery, grant, permission change or process control.
  */
 public final class FixedHelperInventory {
-    private FixedHelperInventory() {}
+    private final long end;
+    private final BooleanSupplier live;
+
+    private FixedHelperInventory(long end, BooleanSupplier live) {
+        this.end = end;
+        this.live = live;
+    }
     private static final String[] NAMES = {"io.appium.uiautomator2.server",
             "io.appium.uiautomator2.server.test", "io.appium.settings"};
 
@@ -32,21 +39,27 @@ public final class FixedHelperInventory {
      * correlates a read, never authenticates the caller or supplies grants. */
     public static Map<String,Object> readBound(Context context, String challenge,
                                                long budgetNanos) {
-        require(challenge != null && challenge.matches("[0-9a-f]{64}")
-                && budgetNanos > 0 && budgetNanos <= 15000000000L);
         long start = SystemClock.elapsedRealtimeNanos();
-        long end = Math.addExact(start, budgetNanos);
+        require(budgetNanos > 0 && budgetNanos <= 15000000000L);
+        return readUntil(context, challenge, Math.addExact(start, budgetNanos), () -> true);
+    }
+
+    static Map<String,Object> readUntil(Context context, String challenge, long cutoff,
+                                        BooleanSupplier live) {
+        require(challenge != null && challenge.matches("[0-9a-f]{64}"));
+        FixedHelperInventory reader = new FixedHelperInventory(cutoff, live);
         Map<String,Object> result = new LinkedHashMap<>();
         result.put("challenge", challenge);
-        result.put("components", read(context, end));
-        current(end);
+        result.put("components", reader.collect(context));
+        reader.current();
         return Collections.unmodifiableMap(result);
     }
 
-    private static void current(long end) {
+    private void current() {
         require(Build.VERSION.SDK_INT >= 28 && SystemClock.elapsedRealtimeNanos() < end
                 && !Thread.currentThread().isInterrupted()
-                && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0)));
+                && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0))
+                && SystemClock.elapsedRealtimeNanos() < end && live.getAsBoolean());
     }
 
     private static byte[] single(Signature[] chain) {
@@ -54,11 +67,11 @@ public final class FixedHelperInventory {
         return chain[0].toByteArray();
     }
 
-    private static HelperSample sample(PackageManager pm, String name, long end)
+    private HelperSample sample(PackageManager pm, String name)
             throws PackageManager.NameNotFoundException {
-        current(end);
+        current();
         PackageInfo pkg = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES);
-        current(end);
+        current();
         ApplicationInfo app = pkg.applicationInfo;
         SigningInfo signing = pkg.signingInfo;
         require(name.equals(pkg.packageName) && app != null && name.equals(app.packageName)
@@ -76,19 +89,22 @@ public final class FixedHelperInventory {
                 && a.st_mtim.equals(b.st_mtim) && a.st_ctim.equals(b.st_ctim));
     }
 
-    private static byte[] hash(String path, long end) throws Exception {
-        current(end);
-        FileDescriptor fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_CLOEXEC
-                | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
+    private byte[] hash(String path) throws Exception {
+        int flags = OsConstants.O_RDONLY | OsConstants.O_CLOEXEC
+                | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK;
+        current();
+        FileDescriptor fd = Os.open(path, flags, 0);
         try {
+            current();
             StructStat file = Os.fstat(fd);
             require(OsConstants.S_ISREG(file.st_mode) && file.st_size > 0 && file.st_size <= 64L*1024*1024);
+            current();
             same(file, Os.lstat(path));
             MessageDigest digest = HelperSample.sha();
             byte[] buffer = new byte[65536];
             long total = 0;
             while (true) {
-                current(end);
+                current();
                 int n = Os.read(fd, buffer, 0, buffer.length);
                 if (n == 0) break;
                 total += n;
@@ -96,7 +112,9 @@ public final class FixedHelperInventory {
                 digest.update(buffer, 0, n);
             }
             require(total == file.st_size);
+            current();
             same(file, Os.fstat(fd));
+            current();
             same(file, Os.lstat(path));
             return digest.digest();
         } finally {
@@ -106,19 +124,23 @@ public final class FixedHelperInventory {
 
     /** Deadline is local elapsedRealtimeNanos, not the Mac clock. Never publish a partial batch. */
     public static Map<String,Map<String,Object>> read(Context context, long deadlineNanos) {
+        return new FixedHelperInventory(deadlineNanos, () -> true).collect(context);
+    }
+
+    private Map<String,Map<String,Object>> collect(Context context) {
         try {
-            current(deadlineNanos);
+            current();
             PackageManager pm = context.getApplicationContext().getPackageManager();
             HelperSample[] before = new HelperSample[NAMES.length];
             byte[][] digests = new byte[NAMES.length][];
-            for (int i=0; i<NAMES.length; i++) before[i] = sample(pm, NAMES[i], deadlineNanos);
-            for (int i=0; i<NAMES.length; i++) digests[i] = hash(before[i].path, deadlineNanos);
+            for (int i=0; i<NAMES.length; i++) before[i] = sample(pm, NAMES[i]);
+            for (int i=0; i<NAMES.length; i++) digests[i] = hash(before[i].path);
             Map<String,Map<String,Object>> rows = new LinkedHashMap<>();
             for (int i=0; i<NAMES.length; i++) {
-                HelperSample after = sample(pm, NAMES[i], deadlineNanos);
+                HelperSample after = sample(pm, NAMES[i]);
                 rows.put(NAMES[i], before[i].finish(after, digests[i]));
             }
-            current(deadlineNanos);
+            current();
             return Collections.unmodifiableMap(rows);
         } catch (Exception unavailable) {
             // Android exceptions can include installation paths. Never forward them.

@@ -1,10 +1,72 @@
 """JVM service lifecycle model, not OS caller authentication or real inventory."""
 SERVICE_API = {
+    'content.pm.ApplicationInfo': '''public class ApplicationInfo {
+        public static final int FLAG_INSTALLED=1;
+        public int uid=42,flags=1;
+        public String packageName,sourceDir;
+        public String[] splitSourceDirs,splitPublicSourceDirs;
+        public boolean enabled=true;
+    }''',
+    'content.pm.Signature': '''public class Signature {
+        public byte[] toByteArray(){return new byte[]{1};}
+    }''',
+    'content.pm.SigningInfo': '''public class SigningInfo {
+        public boolean hasMultipleSigners(){return false;}
+        public boolean hasPastSigningCertificates(){return false;}
+        public Signature[] getApkContentsSigners(){return new Signature[]{new Signature()};}
+        public Signature[] getSigningCertificateHistory(){return getApkContentsSigners();}
+    }''',
+    'content.pm.PackageInfo': '''public class PackageInfo {
+        public ApplicationInfo applicationInfo=new ApplicationInfo();
+        public SigningInfo signingInfo=new SigningInfo();
+        public String packageName,sharedUserId;
+        public String[] splitNames;
+        public long lastUpdateTime=1;
+        public long getLongVersionCode(){return 1;}
+    }''',
+    'content.pm.PackageManager': '''public class PackageManager {
+        public static class NameNotFoundException extends Exception {}
+        public static final int GET_SIGNING_CERTIFICATES=1;
+        public static int queries;
+        public static Runnable hook;
+        public int getPackageUid(String name,int flags){throw new AssertionError();}
+        public String[] getPackagesForUid(int uid){throw new AssertionError();}
+        public PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException {
+            if(++queries==1 && hook!=null)hook.run();
+            PackageInfo p=new PackageInfo();
+            p.packageName=p.applicationInfo.packageName=name;
+            p.applicationInfo.sourceDir="/data/app/~~fixture/"+name+"-fixture/base.apk";
+            return p;
+        }
+    }''',
+    'system.StructStat': '''public class StructStat {
+        public long st_dev,st_ino,st_size=1;
+        public int st_mode;
+        public Long st_mtim=1L,st_ctim=1L;
+    }''',
+    'system.OsConstants': '''public class OsConstants {
+        public static int O_RDONLY=0,O_CLOEXEC=1,O_NOFOLLOW=2,O_NONBLOCK=4;
+        public static boolean S_ISREG(int mode){return true;}
+    }''',
+    'system.Os': '''import java.io.FileDescriptor;
+    public class Os {
+        public static Runnable hook;
+        public static int opens,closes,reads;
+        public static FileDescriptor open(String path,int flags,int mode){
+            if(++opens==1 && hook!=null)hook.run();
+            return new FileDescriptor();
+        }
+        public static StructStat fstat(FileDescriptor fd){return new StructStat();}
+        public static StructStat lstat(String path){return new StructStat();}
+        public static int read(FileDescriptor fd,byte[] b,int offset,int count){return ++reads%2;}
+        public static void close(FileDescriptor fd){closes++;}
+    }''',
     'os.Looper': '''public class Looper {
         public static boolean main;
+        public static Runnable hook;
         static final Looper ui=new Looper();
         public static Looper getMainLooper(){return ui;}
-        public static Looper myLooper(){return main?ui:null;}
+        public static Looper myLooper(){if(hook!=null)hook.run();return main?ui:null;}
     }''',
     'content.Context': '''public class Context {
         public static final int BIND_AUTO_CREATE=1;

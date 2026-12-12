@@ -1,6 +1,8 @@
 package workbench.runner;
 
 import android.content.*;
+import android.content.pm.PackageManager;
+import android.system.Os;
 import android.os.*;
 import java.util.Collections;
 import java.util.concurrent.*;
@@ -24,6 +26,12 @@ public final class ObserverBindingCase extends Context {
                 !new ComponentName(this,ObserverService.class).equals(i.getComponent()))
             throw new AssertionError();
         if (++binds == 1) first = c;
+        if (mode.equals("security") || mode.equals("fail-security")) throw new SecurityException("bind");
+        if (mode.equals("fail-bind")) return false;
+        if (mode.equals("security-null")) {
+            c.onNullBinding(i.getComponent());
+            throw new SecurityException("bind");
+        }
         if (mode.equals("denied")) return false;
         if (mode.equals("no-callback")) return true;
         if (mode.equals("extras")) i.extras = new Bundle();
@@ -31,12 +39,14 @@ public final class ObserverBindingCase extends Context {
         IBinder b = mode.equals("foreign") ? new Binder() : service.onBind(i);
         if (mode.equals("null") || b == null) c.onNullBinding(i.getComponent());
         else c.onServiceConnected(i.getComponent(), b);
+        if (mode.equals("security-callback")) throw new SecurityException("bind");
         return true;
     }
 
     @Override public synchronized void unbindService(ServiceConnection c) {
         releases++;
         if (c == first) released.countDown();
+        if (mode.startsWith("fail-")) throw new IllegalArgumentException("unbind");
     }
 
     static void denied(Runnable action) {
@@ -44,15 +54,95 @@ public final class ObserverBindingCase extends Context {
         throw new AssertionError("unexpected acceptance");
     }
 
+    private void interruptedRead(String challenge, long end) throws Exception {
+        ObserverService.Binding binding = ObserverService.bindInventory(this,end);
+        CountDownLatch entered = new CountDownLatch(1), resume = new CountDownLatch(1);
+        Runnable stall = () -> {
+            entered.countDown();
+            try {
+                if (!resume.await(2,TimeUnit.SECONDS)) throw new AssertionError("revocation blocked");
+            } catch (InterruptedException e) { throw new AssertionError(e); }
+        };
+        boolean open = mode.equals("open-close");
+        if (open) Os.hook = stall; else PackageManager.hook = stall;
+        FutureTask<Void> worker = new FutureTask<>(() -> {
+            denied(() -> binding.read(challenge,1000000000L));
+            return null;
+        });
+        new Thread(worker).start();
+        if (!entered.await(2,TimeUnit.SECONDS)) throw new AssertionError("not dispatched");
+        switch (mode) {
+        case "pm-death": first.onBindingDied(null); break;
+        case "pm-disconnect": first.onServiceDisconnected(null); break;
+        case "pm-destroy": service.onDestroy(); break;
+        default: binding.close();
+        }
+        resume.countDown();
+        worker.get(2,TimeUnit.SECONDS);
+        if (PackageManager.queries != (open?3:1) || Os.opens != (open?1:0)
+                || Os.reads != 0 || Os.closes != Os.opens || !"unbound".equals(binding.releaseStatus()))
+            throw new AssertionError("continued after revoke");
+    }
+
+    static void primary(Runnable op, String expected, int suppressed) {
+        try { op.run(); } catch (RuntimeException e) {
+            if (!expected.equals(e.getMessage()) || e.getSuppressed().length != suppressed
+                    || (suppressed != 0 && !"observer_unbind_unconfirmed".equals(
+                        e.getSuppressed()[0].getMessage()))) throw new AssertionError(e);
+            return;
+        }
+        throw new AssertionError("unexpected acceptance");
+    }
+
     public static void main(String[] args) throws Exception {
         String mode = args[0];
         ObserverBindingCase app = new ObserverBindingCase(mode);
         SystemClock.now = 1;
+        Build.VERSION.SDK_INT = 34;
         Looper.main = mode.equals("main");
         long end = mode.equals("expired") ? 1 :
-                mode.equals("timeout") || mode.equals("no-callback") ? 150000000L : 3000000000L;
+                mode.equals("timeout") || mode.equals("no-callback") || mode.equals("fail-timer")
+                        ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
+        case "pm-close": case "pm-death": case "pm-disconnect": case "pm-destroy": case "open-close":
+            app.interruptedRead(a,end);
+            break;
+        case "early-batch": {
+            ObserverService.Binding owner = ObserverService.bindInventory(app,end);
+            Looper.hook = () -> SystemClock.now += 112000000L;
+            denied(() -> owner.read(a,40000000L));
+            if (PackageManager.queries != 0 || Os.opens != 0) throw new AssertionError("budget restarted");
+            break;
+        }
+        case "run-limit": case "batch-limit": {
+            ObserverService.Binding owner = ObserverService.bindInventory(app,end);
+            boolean batch = mode.equals("batch-limit");
+            PackageManager.hook = () -> SystemClock.now = batch ? 112000000L : end;
+            denied(() -> owner.read(a,batch ? 40000000L : 1000000000L));
+            if (PackageManager.queries != 1 || Os.opens != 0) throw new AssertionError("late work");
+            break;
+        }
+        case "security": case "security-callback": case "security-null": case "fail-security":
+            primary(() -> ObserverService.bindInventory(app,end),"bind",mode.startsWith("fail-")?1:0);
+            break;
+        case "fail-bind":
+            primary(() -> ObserverService.bindInventory(app,end),"handoff_unconfirmed",1);
+            break;
+        case "fail-read": {
+            ObserverService.Binding owner = ObserverService.bindInventory(app,end);
+            primary(() -> owner.read("invalid",1000),"helper_inventory_unconfirmed",1);
+            break;
+        }
+        case "fail-timer": {
+            ObserverService.Binding owner = ObserverService.bindInventory(app,end);
+            if (!app.released.await(2,TimeUnit.SECONDS)) throw new AssertionError();
+            long limit = System.nanoTime()+TimeUnit.SECONDS.toNanos(1);
+            while ("unconfirmed".equals(owner.releaseStatus()) && System.nanoTime()<limit) Thread.yield();
+            if (!"unbind_failed".equals(owner.releaseStatus()) || owner.cleanupFailure()==null)
+                throw new AssertionError("lost asynchronous error");
+            break;
+        }
         case "healthy": case "busy": case "destroy": case "withdraw": case "timeout": case "duplicate":
             try (ObserverService.Binding owner = ObserverService.bindInventory(app,end)) {
                 if (!a.equals(owner.read(a,1000).get("challenge"))) throw new AssertionError();
@@ -63,6 +153,7 @@ public final class ObserverBindingCase extends Context {
                     throw new AssertionError("no watchdog release");
                 if (mode.equals("healthy") || mode.equals("busy")) {
                     if (!b.equals(owner.read(b,1000).get("challenge"))) throw new AssertionError();
+                    if (PackageManager.queries!=12 || Os.opens!=6 || Os.closes!=6) throw new AssertionError();
                     denied(() -> owner.read(a,1000));
                 } else denied(() -> owner.read(mode.equals("duplicate") ? a : b,1000));
             }
