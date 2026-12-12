@@ -163,6 +163,36 @@ public final class ObserverBindingCase extends Context {
                         ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
+        case "bootstrap": case "bootstrap-copy": case "bootstrap-stale":
+        case "bootstrap-revoke": case "bootstrap-repeat": {
+            Binder.mode = mode;
+            try (ObserverService.Binding owner = ObserverService.bindInventory(app,end)) {
+                java.util.Map<String,Object> one = owner.read(a,10000);
+                java.util.Map<String,Object> two = owner.read(b,10000);
+                if (mode.equals("bootstrap-copy")) {
+                    denied(() -> owner.takeRunnerArguments(new java.util.HashMap<>(one),two));
+                    break;
+                }
+                if (mode.equals("bootstrap-stale")) {
+                    SystemClock.now=end;
+                    denied(() -> owner.takeRunnerArguments(one,two));
+                    break;
+                }
+                Bundle argsForRunner=owner.takeRunnerArguments(one,two);
+                if (mode.equals("bootstrap-repeat")) denied(() -> owner.takeRunnerArguments(one,two));
+                if (mode.equals("bootstrap-revoke")) owner.close();
+                Binder.uid=42;
+                if (!mode.equals("bootstrap")) {
+                    denied(() -> RunnerSource.enter(new android.app.Instrumentation(),new Object(),argsForRunner));
+                    break;
+                }
+                try (RunnerSource runner=RunnerSource.enter(new android.app.Instrumentation(),
+                        new Object(),argsForRunner)) {
+                    if (Binder.frames!=1 || Binder.listener==null) throw new AssertionError("no ENTER");
+                }
+            }
+            break;
+        }
         case "intent-expiry": case "intent-late": case "fail-bound-expiry": {
             long deadline = 180000001L;
             boolean sent = mode.equals("fail-bound-expiry");

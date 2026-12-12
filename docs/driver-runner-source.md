@@ -131,6 +131,14 @@ operation, construct exactly one ObserverInbox per redemption, supply the
 two distinct inventory challenges, compare both results independently and
 close the inbox on revocation, timeout or any uncertain operation.
 
+The local Binding.takeRunnerArguments(first, second) consumes the two exact,
+ordered, immutable results from that Binding, under its retirement lock.
+It gives the in-process owner the original inbox Bundle once, not a copy
+from another binding. The maps correlate reads only; neither they nor this
+Bundle authorize dispatch. A repeat or mismatch retires the inbox. The JVM
+test passes this Bundle to RunnerSource.enter using synthetic Android APIs;
+that is not an OS launch, a trusted bootstrap or a physical observation.
+
 The inbox produces one in-memory Bundle for that launch only. It contains
 a Binder and a local elapsed-realtime deadline, not a grant. Never serialize
 it or substitute shell arguments. No exported component, lookup service,

@@ -27,6 +27,31 @@ _DOMAIN = ('workbench.protected-session/1','ANDROID-UI-V1-20261201',
            'issue-7','rev1','local-mac','com.pengyou.cloneapp',0)
 _INTENT = ('workbench.protected-session/2', *_DOMAIN[1:])
 _RELEASE = ('workbench.station-release/1', *_DOMAIN[1:])
+_dispatch = threading.local()
+
+
+def _custody_call(operation, fn, lease, body, limit, *args):
+    # Only the embedded launcher crosses this synchronous boundary. Neither
+    # the signed byte string nor an inherited descriptor is a live lease.
+    _require(not hasattr(_dispatch,'current'))
+    try:
+        _dispatch.current=(operation,lease,body,limit)
+        return fn(body,*args,limit)
+    finally:
+        del _dispatch.current
+
+
+def _check_dispatch(operation, body, limit, claim):
+    from .device_lease import DeviceLease
+    current=getattr(_dispatch,'current',None)
+    _require(current is not None and current[0]==operation and current[2] is body
+             and current[3]==limit and type(current[1]) is DeviceLease)
+    lease=current[1]
+    with lease._claim_lock(limit,time.monotonic):
+        _require(lease.acquired and not lease.finished and lease.key==claim[8]
+                 and lease.verification_key==claim[13]
+                 and claim[17]==['workbench.held-lease/1',*lease.bind_station()]
+                 and time.monotonic()<limit)
 
 
 def _encode(value):
@@ -217,7 +242,7 @@ class _Deployment:
             lease.check_station()
             remaining()
         _require(self.issued.acquire(blocking=False))
-        signature=self.host.authorize(body,limit)
+        signature=_custody_call('issue',self.host.authorize,lease,body,limit)
         remaining()
         _verify(self.public,body,signature,remaining)
         with lease._claim_lock(limit,time.monotonic):
@@ -225,7 +250,7 @@ class _Deployment:
             remaining()
             # Only the same launcher can exchange this exact signed intent
             # for its own ticket. Never accept a caller-supplied ticket.
-            ticket=self.host.activate(body,signature,limit)
+            ticket=_custody_call('redeem',self.host.activate,lease,body,limit,signature)
             lease.check_station()
             remaining()
             _require(ticket is not None)

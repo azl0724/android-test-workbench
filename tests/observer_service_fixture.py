@@ -13,7 +13,8 @@ SERVICE_API = {
     'content.pm.SigningInfo': '''public class SigningInfo {
         public boolean hasMultipleSigners(){return false;}
         public boolean hasPastSigningCertificates(){return false;}
-        public Signature[] getApkContentsSigners(){return new Signature[]{new Signature()};}
+        private static final Signature signer=new Signature();
+        public Signature[] getApkContentsSigners(){return new Signature[]{signer};}
         public Signature[] getSigningCertificateHistory(){return getApkContentsSigners();}
     }''',
     'content.pm.PackageInfo': '''public class PackageInfo {
@@ -29,11 +30,18 @@ SERVICE_API = {
         public static final int GET_SIGNING_CERTIFICATES=1;
         public static int queries;
         public static Runnable hook;
-        public int getPackageUid(String name,int flags){throw new AssertionError();}
-        public String[] getPackagesForUid(int uid){throw new AssertionError();}
+        public int getPackageUid(String name,int flags){
+            if (!name.equals("io.appium.uiautomator2.server")) throw new AssertionError();
+            return 42;
+        }
+        public String[] getPackagesForUid(int uid){
+            return new String[]{uid==42?"io.appium.uiautomator2.server":
+                    uid==43?"workbench.diagnostics.observer":"other"};
+        }
         public PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException {
             if(++queries==1 && hook!=null)hook.run();
             PackageInfo p=new PackageInfo();
+            if (name.equals("workbench.diagnostics.observer")) p.applicationInfo.uid=43;
             p.packageName=p.applicationInfo.packageName=name;
             p.applicationInfo.sourceDir="/data/app/~~fixture/"+name+"-fixture/base.apk";
             return p;

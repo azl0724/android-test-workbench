@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import java.util.Map;
@@ -95,6 +96,8 @@ public final class ObserverService extends Service {
         private volatile boolean closed;
         private final ReleaseReceipt receipt = new ReleaseReceipt();
         private int batches;
+        private Map<String,Object> firstBatch, secondBatch;
+        private boolean issued;
 
         private Binding(Context app, long end) {
             this.app = app;
@@ -167,9 +170,33 @@ public final class ObserverService extends Service {
                 Map<String,Object> batch = source.inventoryUntil(second, challenge, cutoff, () -> !closed);
                 synchronized (this) {
                     require(!closed && now() < cutoff);
+                    if (second) secondBatch = batch;
+                    else firstBatch = batch;
                     batches++;
                     reading = false;
                     return batch;
+                }
+            } catch (RuntimeException failure) {
+                throw failed(failure);
+            } catch (Error failure) {
+                throw failed(failure);
+            }
+        }
+
+        // Local continuation only. The exact immutable batches correlate the
+        // owner's independent checks; they are not proof of authorization.
+        // No Binder method, Intent, external recipient or launch is exposed.
+        Bundle takeRunnerArguments(Map<String,Object> first, Map<String,Object> second) {
+            try {
+                synchronized (this) {
+                    require(!closed && !reading && !issued && batches == 2 && inbox != null
+                            && first == firstBatch && second == secondBatch
+                            && first != null && second != null && first != second && now() < end);
+                    issued = true;
+                    firstBatch = secondBatch = null;
+                    Bundle arguments = inbox.issue();
+                    require(!closed && now() < end);
+                    return arguments;
                 }
             } catch (RuntimeException failure) {
                 throw failed(failure);
@@ -212,6 +239,7 @@ public final class ObserverService extends Service {
                 closed = true;
                 source = inbox;
                 inbox = null;
+                firstBatch = secondBatch = null;
                 release = registered;
             }
             timer.shutdown();

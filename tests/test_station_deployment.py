@@ -200,6 +200,61 @@ class DeploymentTests(unittest.TestCase):
                 prepare(self.profile).station.reserve(second,end)
         self.assertEqual(host.activated,['run'])
 
+    def test_launcher_custody_one_use_and_revocation(self):
+        from workbench.station_runtime import ManagedStation, IssuedTicket
+        for mode in ('healthy','stale-image','stale-enrollment','revoked-during-redeem'):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                station=Station('healthy')
+                issuer=enroll(stack,self.home,station)
+                runtime=ManagedStation(issuer)
+                original=issuer.imported.side_effect
+                issuer.imported.side_effect=lambda name: runtime if name==deploy._NAME else original(name)
+                plan=prepare(self.profile).station
+                issuer.account.return_value=self.home/mode
+                lease=stack.enter_context(DeviceLease('synthetic',self.home/mode))
+                end=time.monotonic()+5
+                if mode.startswith('stale'):
+                    if mode=='stale-image':issuer.image.return_value='c'*64
+                    else:station.grant='changed'
+                    with self.assertRaises(ValueError):plan.reserve(lease,end)
+                    self.assertFalse(issuer.messages or issuer.activated)
+                    continue
+                activate=issuer.activate
+                def redeem(body,proof,limit):
+                    raw=activate(body,proof,limit)
+                    if mode=='revoked-during-redeem':
+                        self.assertTrue(plan.revoke_reservation(lease.key,lease.verification_key,end))
+                    return raw
+                issuer.activate=redeem
+                if mode=='healthy':
+                    # Test the signed state, not just rejection after consumption.
+                    exchange=runtime.activate
+                    def check_exchange(body,proof,limit):
+                        for args in ((body,b'other',limit),(body,proof,limit+10),(b'other',proof,limit)):
+                            with self.assertRaises(ValueError):exchange(*args)
+                        self.assertFalse(issuer.activated)
+                        return exchange(body,proof,limit)
+                    runtime.activate=check_exchange
+                    ticket=plan.reserve(lease,end)
+                    runtime.activate=exchange
+                    self.assertIsInstance(ticket,IssuedTicket)
+                    with ticket.generation.sending(end):pass
+                    with self.assertRaises(ValueError):
+                        runtime.revoke_reservation(lease.key,'other',plan.nonce,end)
+                    self.assertEqual(issuer.revoked,[])
+                    self.assertTrue(plan.revoke_reservation(lease.key,lease.verification_key,end))
+                else:
+                    with self.assertRaises(ValueError):plan.reserve(lease,end)
+                self.assertEqual(len(issuer.revoked),1)
+                with self.assertRaisesRegex(ValueError,'guest_service_changed'):
+                    with station.generation.sending(end):self.fail('live after revoke')
+                body=deploy._encode(issuer.messages[0])
+                for request,proof in ((body,b'other'),(b'other',issuer.signature),(body,issuer.signature)):
+                    with self.assertRaises(ValueError):runtime.activate(request,proof,end)
+                with self.assertRaises(ValueError):runtime.authorize(body,runtime.deadline)
+                self.assertFalse(hasattr(deploy._dispatch,'current'))
+                self.assertEqual((len(issuer.messages),issuer.activated),(1,['run']))
+
     def test_operator_namespace_not_home(self):
         host=enroll(self.enterContext(ExitStack()),self.home,self.station)
         with patch.dict(os.environ,HOME=str(self.home/'other')):

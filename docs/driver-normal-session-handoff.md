@@ -27,6 +27,18 @@ and WBCustodyRevoke. They use the CPython method ABI in station_opener.c
 and the enrollment/authorize/activate/revoke_reservation contracts below.
 These are required link inputs, not evidence of an existing issuer.
 
+The embedded launcher confines issue and redemption to the synchronous
+reserve call on the thread holding the original DeviceLease. The dispatch
+frame is process-local, is removed on unwind and is not a credential.
+Before asking for a signature ManagedStation rechecks the mapped release,
+resource enrollment, exact intent bytes and live lease descriptors. It
+verifies the issuer signature before admitting a single exchange; reserve
+still verifies the signature independently. A reservation revocation
+invalidates the returned ticket generation locally even if the issuer's
+reply is lost. A racing, late redemption cannot publish a usable ticket.
+The host never signs an intent, imports a key or infers Android authority
+from a local reservation.
+
 After redemption, IssuedTicket carries the signed resource digest, lease
 generation and run deadline. Its one selection attempt must go through
 the sealed owner's wire guard (lease, service, then ticket generation).
