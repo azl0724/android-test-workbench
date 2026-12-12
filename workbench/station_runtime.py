@@ -92,10 +92,10 @@ class OwnedTicket:
                 and time.monotonic()<end)
 
     def require_observers(self):
-        # Wrapper methods exist even when the independent ticket lacks
-        # either source. Check the actual ticket, not this adapter.
-        require(callable(getattr(self.raw,'observe_android',None)) and
-                callable(getattr(self.raw,'observe_peer_exit',None)))
+        # The adapter always has these methods. Require the actual ticket's
+        # observation and ownership hooks before spending the launch attempt.
+        for name in ('observe_android','observe_peer_exit','peer_instance','owns_peer'):
+            require(callable(getattr(self.raw,name,None)))
 
     def ready(self,end):
         self.check(end)

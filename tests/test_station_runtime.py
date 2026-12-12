@@ -14,7 +14,7 @@ from workbench.station_runtime import ManagedStation, OwnedTicket
 
 class ManagedTests(unittest.TestCase):
     def test_observers_required_at_ready_and_dispatch(self):
-        for missing in ('observe_android','observe_peer_exit',None):
+        for missing in ('observe_android','observe_peer_exit','peer_instance','owns_peer',None):
             with self.subTest(missing=missing):
                 raw=Mock(generation=ServiceGeneration())
                 raw.ready.return_value=raw.bind.return_value=raw.current.return_value=True
@@ -38,6 +38,34 @@ class ManagedTests(unittest.TestCase):
                     else:
                         self.assertIs(ticket.launch_peer(ep,7,'key',end),raw.launch_peer.return_value)
                         raw.launch_peer.assert_called_once()
+                        handle=raw.launch_peer.return_value
+                        raw.peer_instance.return_value=(handle,'generation','digest')
+                        raw.owns_peer.return_value=True
+                        raw.observe_peer_exit.return_value=(handle,'generation','session')
+                        self.assertIs(ticket.peer_instance(ep,7,'key',end)[0],handle)
+                        self.assertTrue(ticket.owns_peer(handle,'generation',ep,7,None,end))
+                        self.assertFalse(ticket.owns_peer(object(),'generation',ep,7,None,end))
+                        self.assertIs(ticket.observe_peer_exit(end)[0],handle)
+
+    def test_ownership_hook_disappears_during_last_current_check(self):
+        for missing in ('peer_instance','owns_peer'):
+            with self.subTest(missing=missing):
+                raw=Mock(generation=ServiceGeneration())
+                raw.ready.return_value=raw.bind.return_value=raw.current.return_value=True
+                ticket=OwnedTicket(raw,'key')
+                end=time.monotonic()+3
+                ep=_Endpoint(None,None,None,ServiceGeneration(),('sealed-unix',1),True)
+                a,b=socket.socketpair()
+                with a,b:
+                    self.assertTrue(ticket.ready(end))
+                    self.assertTrue(ticket.bind(ep,a,7,end))
+                    def withdraw(*args):
+                        setattr(raw,missing,None)
+                        return True
+                    raw.current.side_effect=withdraw
+                    with self.assertRaises(ValueError):ticket.launch_peer(ep,7,'key',end)
+                    raw.launch_peer.assert_not_called()
+                    self.assertFalse(ticket.launched)
 
     def test_late_current_never_starts(self):
         raw=Mock(generation=ServiceGeneration())
