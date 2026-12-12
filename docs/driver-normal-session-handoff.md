@@ -66,6 +66,28 @@ A lost, late, cancelled or mismatched reply spends the attempt without
 publishing the ticket. Cancellation remains by original intent, even if
 the issuer already consumed it. Object identity is not a signature.
 
+Compile the local custody client with
+`python3.12 -I -S scripts/build_exchange_object.py DEST`. Its arm64
+`exchange.o` implements the static exchange symbol; it is not a signer.
+The sealed `workbench/station_exchange.py` requires the independently
+reviewed station scope's local Unix socket path, effective uid and Apple
+anchored peer CDHash in its build-only `_PEERS` table (empty publicly).
+The client checks LOCAL_PEERTOKEN against that exact code requirement
+before sending any claim. A path alone grants nothing. No listener is
+created. The separate owner must authenticate the client and independently
+authorize the intent, serialize cancellation against reserve/redeem and
+honor the original deadline even after the connection is lost.
+
+One AF_UNIX stream per operation. Big endian request: WBC1, operation u8
+(reserve 0, redeem 1, cancel 2), Mac monotonic deadline ns u64, intent and
+proof lengths u16 each, exact intent then original proof (redeem only).
+The only accepted reply is WBA1, matching operation u8, signature length
+u16 (1..1024), exact detached signature and EOF. No object or FD transfer.
+The native slot and decision server still verify issuer bytes and control
+publication. The local dormant identity supports cancellation; it does
+not implement device custody. Without an independent transport/Observer
+owner the existing readiness check fails before any device work.
+
 The private build target is
 `python3.12 -I -S scripts/build_station_host.py --link-exchange INPUTS DEST`.
 It links, but does not run, install or approve, an unsigned non-executable
@@ -87,9 +109,9 @@ still require the original approval and runtime preflight.
 The older separately controlled build with WB_PRIVATE_ENROLLMENT requires a private
 station_enrollment_private.h defining WB_RESOURCE_DIGEST, WB_GRANT,
 WB_ISSUER_PEM and WB_AUTHENTICATED_EXCHANGE (a fixed function name). The
-public builder does not set this flag. The function must be bound at build
-time to the independently authenticated issuer; no such binding is in
-the public tree. Static values alone are insufficient. The exchange receives
+public builder does not set this flag. Neither build route supplies the
+independent issuer's service or any deployed endpoint identity.
+Static values alone are insufficient. The exchange receives
 (operation, exact intent, reservation signature or NULL, dormant ticket or
 NULL, absolute host deadline). Reserve returns the existing pair, redeem
 receives both objects, and cancel needs neither. Redeem and cancel return

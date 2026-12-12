@@ -25,7 +25,7 @@ probes.py qt_adb_release.py reader_config.py reader_scratch.py recovery_helpers.
 recovery_identity.py recovery_listener.py report.py resource_nomination.py
 resource_receipt.py retained_identity.py router_witness.py rules.py
 run_helper_builds.py run_provider_channel.py run_resource.py run_selection_watch.py
-sealed_listener.py station_deployment.py station_receipt.py station_runtime.py station_worker.py transport_selection.py
+sealed_listener.py station_deployment.py station_exchange.py station_receipt.py station_runtime.py station_worker.py transport_selection.py
 ui_android.py ui_elements.py ui_http.py ui_http_evidence.py ui_observation.py
 ui_profile.py ui_scroll.py ui_viewport.py
 """.split()
