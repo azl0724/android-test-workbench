@@ -119,9 +119,22 @@ class InventoryTests(unittest.TestCase):
         delete = (java/'io/appium/uiautomator2/handler/DeleteSession.java').read_text()
         start = delete.index('RunnerSource scope = RunnerSource.deleting')
         cleanup = delete[start:delete.index('return response;', start)]
+        def methods(path, start, end):
+            text = (java/'io/appium/uiautomator2'/path).read_text()
+            return text[text.index(start):text.index(end,text.index(start))]
+        orientation = methods('utils/ActivityOrientationListener.java','public void start()', '@Override')
+        notification = methods('model/NotificationListener.java','public void start()', '@Override')
+        shutdown = methods('server/ServerInstrumentation.java','public void stop()', 'public void start()')
+        reset = methods('model/settings/Settings.java','public static void resetForNewSession()', '@Override')
+        manager = 'utils/actions_scheduler/ScheduledActionsManager.java'
+        getter = methods(manager,'public static synchronized ScheduledActionsManager getInstance()', 'private final Map')
+        clear = methods(manager,'public ScheduledActionsManager clear()', 'private ScheduledActionStepResultModel')
         boundary = self.out/'CreateBoundary.java'
         boundary.write_text((ROOT/'tests/CreateBoundary.java.in').read_text().replace(
-            '/* HANDLER */', statements).replace('/* DELETE */', cleanup))
+            '/* HANDLER */', statements).replace('/* DELETE */', cleanup)
+            .replace('/* ORIENTATION */',orientation).replace('/* NOTIFICATION */',notification)
+            .replace('/* SHUTDOWN */',shutdown).replace('/* RESET */',reset)
+            .replace('/* MANAGER */',getter+clear))
         run('javac','--release','8','-cp',self.out,'-d',self.out,*self.watch_sources(ipc=True),
             self.reader_source(),ROOT/'tests/InventoryPairCase.java',SRC/'OwnedPeerWatch.java',
             *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
@@ -132,6 +145,9 @@ class InventoryTests(unittest.TestCase):
                      'duplicate-before','duplicate-after','closed-before','closed-after',
                      'expire-single','expire-before','expire-after','expire-changed',
                      'expire-post','expire-stale','expire-replaced','expire-clear','expire-delayed',
+                     'expire-lock','expire-lock-before','expire-lock-after','expire-lock-close',
+                     'expire-handler','expire-listener','expire-server','partial-o','partial-n',
+                     'partial-o-post','partial-n-post','existing-o','existing-n',
                      'session','no-death','reissue','missing','expired-entered','wrong-token',
                      'wrong-proof','trailing','lost','late','reply-fd','wrong-ack','flags-all',*flags):
             with self.subTest(case=case):

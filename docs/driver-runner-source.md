@@ -15,7 +15,7 @@ PYTHONPATH=tests python3 -m unittest -v test_runner_source
 ```
 
 Use a fresh private directory outside the checkout. The script verifies
-before/after hashes of the three patched files, builds the new producer
+before/after hashes of the seven patched files, builds the new producer
 DEX and separately compiles the observer inbox with the existing companion
 into observed/classes.dex. No Gradle wrapper download, APK production, signing or device I/O.
 Do not load the DEX into stock APKs. The overlay needs a separate test build
@@ -45,6 +45,13 @@ Only the runner end is in the APK pair. The observer DEX is not an app.
   Never extend the evidence deadline, retry a command or emit DELETE for
   compensation. Secondary errors remain suppressed on the creation error.
   Even a queued stop leaves the outcome unconfirmed and isolated.
+* The detached settings reset defers notification startup to NewSession.
+  Each listener tags the inactive-to-active transition with its scope under
+  its own monitor, before registration can fail. Retirement checks that tag
+  inside the same monitor; a pre-existing or restarted listener is not ours.
+  This is logical deactivation, not proof of OS unregister or process exit.
+  The action manager lookup and Handler construction precede the last
+  dispatch checks. Delayed shutdown checks again inside the server lock.
 * RunnerLink consumes ENTERED, CREATED and DELETE_SCHEDULED in order before
   the local deadline. Failure loses the attempt; no retries or late collection.
 * Required next: an independently admitted, revocable, single-use transaction

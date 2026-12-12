@@ -13,9 +13,21 @@ PINS = {
     "androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java": (
         "94f55733d2de0f12d21a40543f76ba586500ad29e3e689f615d74da7e5deec51",
         "58af9dd5a9bf04ae9e70ad24c72d5d18fe0be912c8509dbcb504aa06582107ee"),
+    "main/java/io/appium/uiautomator2/model/settings/Settings.java": (
+        "cbf74b952c3dbf083c4e479dbeb1b0c1f4fcf5cd7b81d609db149cf902a2584f",
+        "81363fdbc909bf10c9e86c3a6b4cbbb5e412737afbe083abfdfa64a5721580ba"),
+    "main/java/io/appium/uiautomator2/model/NotificationListener.java": (
+        "2e277d0094712a15b80c5bbd4a9efa4755bd2093468a2b83a6dfbab7b91d6aec",
+        "f768352779f1106bcf504de66b6709051e57302191105770a6d4e9332b5d71ad"),
+    "main/java/io/appium/uiautomator2/utils/ActivityOrientationListener.java": (
+        "ed0a99ccad77106c2b0e17b76f8223a530c0eeeab0c474a09908c300ed1f90bd",
+        "1965f9adf6bca4a63ffa10f09a0b9fd207fb2bb0c22088594bdcb169258cd6fd"),
+    "main/java/io/appium/uiautomator2/server/ServerInstrumentation.java": (
+        "40cc0322ad98112e54930366a1e338e5b34d1c66a40d2dc7351cb139bac0b6a5",
+        "8afa1bac277a04735da59043ef0a3eeb0a4179996138195e3a83e59552a636ff"),
     HANDLERS + "NewSession.java": (
         "36da8bcd539d5ba30c94aaf1c911b380eae67c9549a9a4bcdbc7d531a7e97a5a",
-        "6e3136f56698812a025c24dc6ed10eb997dc421383cdf38958a7e4dfa750b5cb"),
+        "c3816032660e474e4830825a60c5281c9ac6832cb812b93646fe47f66120c340"),
     HANDLERS + "DeleteSession.java": (
         "0ef2af385bc368fc769ace67517df4aff49b48a3e41ca94aa1ecaae6014fe5ab",
         "cc7c480eaa0db7070bcd41c3123676554b2af00b2a8df50a9c59be69659dbd9c"),

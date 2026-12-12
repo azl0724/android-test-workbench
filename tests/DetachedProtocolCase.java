@@ -41,6 +41,9 @@ public class DetachedProtocolCase {
         boolean accepted = false;
         boolean concurrent = mode.startsWith("duplicate-");
         boolean expiry = mode.startsWith("expire-");
+        boolean partial = mode.startsWith("partial-");
+        boolean existing = mode.startsWith("existing-");
+        boolean failed = false;
         boolean healthy = mode.equals("healthy") || mode.startsWith("flags-") || concurrent;
         try {
             if (mode.equals("reissue")) owner.issue();
@@ -49,6 +52,9 @@ public class DetachedProtocolCase {
             try (RunnerSource scope = RunnerSource.enter(runner, server,
                     mode.equals("missing") ? new Bundle() : launch)) {
                 if (mode.equals("revoked")) owner.close();
+                CreateBoundary.revoke = scope::close;
+                if (mode.equals("existing-o")) CreateBoundary.ActivityOrientationListener.instance.start();
+                if (mode.equals("existing-n")) CreateBoundary.NotificationListener.instance.start();
                 if (mode.equals("expired-entered")) SystemClock.now = 10000;
                 Runnable overlap = () -> {
                     compete(runner, server);
@@ -58,8 +64,15 @@ public class DetachedProtocolCase {
                 if (mode.endsWith("-after")) Binder.afterGrant = overlap;
                 try {
                     CreateBoundary.create(runner,server);
-                    if (expiry) throw new AssertionError("false success");
+                    if (expiry || partial || existing) throw new AssertionError("false success");
                 } catch (IllegalStateException failure) {
+                    failed = true;
+                    if (partial) {
+                        if (!"registration".equals(failure.getMessage())
+                                || failure.getSuppressed().length != (mode.endsWith("-post") ? 1 : 0))
+                            throw new AssertionError("wrong primary/secondary", failure);
+                        if (CreateBoundary.pending != null) CreateBoundary.pending.run();
+                    }
                     if (expiry) {
                         if (!"runner_observation_lost".equals(failure.getMessage()))
                             throw new AssertionError("primary lost",failure);
@@ -94,16 +107,35 @@ public class DetachedProtocolCase {
         if (accepted != healthy) throw new AssertionError(mode);
         if ((mode.endsWith("-before") || mode.endsWith("-after")) && collisions != 1)
             throw new AssertionError("missing overlap");
-        if (healthy && (CreateBoundary.clears != 1 || CreateBoundary.stops != 2
+        if (healthy && (CreateBoundary.clears != 1 || CreateBoundary.inactive() != 2
                 || CreateBoundary.scheduled != 1)) throw new AssertionError("cleanup lost");
+        if (existing || partial) {
+            if (!failed || Binder.frames != 1 || Binder.admissions != 1) throw new AssertionError();
+            if (existing) {
+                if (CreateBoundary.inactive() != 0 || CreateBoundary.listeners != 1
+                        || CreateBoundary.assignments != 0 || CreateBoundary.resets != 0
+                        || CreateBoundary.scheduled != 0) throw new AssertionError("external listener");
+            } else {
+                String order = mode.startsWith("partial-o") ? "O" : "NO";
+                if (!order.equals(CreateBoundary.order) || CreateBoundary.inactive() != order.length()
+                        || CreateBoundary.scheduled != 1 || CreateBoundary.clears != 1
+                        || CreateBoundary.shutdowns != (mode.endsWith("-post") ? 0 : 1))
+                    throw new AssertionError("partial rollback");
+            }
+            return;
+        }
         if (expiry) {
-            int cleanup = mode.equals("expire-changed") || mode.equals("expire-stale") ? 0 : 1;
+            boolean locked = mode.startsWith("expire-lock");
+            int clear = locked || mode.equals("expire-changed") || mode.equals("expire-stale") ? 0 : 1;
+            int stopped = mode.equals("expire-listener") ? 0 : clear*2;
+            int queued = stopped == 0 || mode.equals("expire-handler") ? 0 : 1;
             int shutdown = mode.equals("expire-replaced") || mode.equals("expire-post")
-                    || mode.equals("expire-delayed") ? 0 : cleanup;
-            if (Binder.frames != 1 || Binder.admissions != 1 || CreateBoundary.clears != cleanup
-                    || CreateBoundary.stops != cleanup*2 || CreateBoundary.scheduled != cleanup
+                    || mode.equals("expire-delayed") || mode.equals("expire-server") ? 0 : queued;
+            if (!failed || locked != CreateBoundary.crossed || Binder.frames != 1 || Binder.admissions != 1
+                    || CreateBoundary.clears != clear
+                    || CreateBoundary.inactive() != stopped || CreateBoundary.scheduled != queued
                     || CreateBoundary.shutdowns != shutdown)
-                throw new AssertionError("cleanup "+CreateBoundary.stops+"/"+CreateBoundary.scheduled);
+                throw new AssertionError("cleanup "+CreateBoundary.inactive()+"/"+CreateBoundary.scheduled);
         }
         int count = healthy || expiry || mode.equals("instance") || mode.equals("session")
                 || mode.equals("no-death") ? 1 : 0;

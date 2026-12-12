@@ -44,6 +44,10 @@ final class RunnerLedger {
         state = State.CREATING;
     }
 
+    synchronized boolean creating(Object runner, Object owner) {
+        return state == State.CREATING && !evidenceLost && runner == instrumentation && owner == server;
+    }
+
     synchronized void allocated(Object instance, String actual, String returned) {
         check(state == State.CREATING && instance != null && actual != null
                 && !actual.isEmpty() && actual.equals(returned));
@@ -63,6 +67,11 @@ final class RunnerLedger {
         if (state != State.PUBLISHING || evidenceLost || next != 2)
             throw new IllegalStateException("runner_observation_lost");
         state = State.LIVE;
+    }
+
+    synchronized boolean starting(Object runner, Object owner, Object instance, String requested) {
+        return state == State.ALLOCATED && !evidenceLost && runner == instrumentation
+                && owner == server && instance == session && id.equals(requested);
     }
 
     // One local compensation, never a DELETE event or a second session grant.
