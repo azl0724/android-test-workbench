@@ -155,6 +155,12 @@ class ObservedHomeTests(unittest.TestCase):
         for mode in ('nav-log-nosync','nav-log-sync'):
             with self.subTest(mode=mode),ExitStack() as stack:self.exercise(stack,'run',mode)
 
+    @unittest.skipUnless(sys.platform=='darwin' and os.getenv('WB_HOST_DRIVER_RUNTIME') and
+                         os.getenv('WB_HOST_DRIVER_CANDIDATE') and shutil.which('node'),'pinned Darwin runtime')
+    def test_managed_station_ticket(self):
+        for command in ('run','retest'):
+            with self.subTest(command=command),ExitStack() as stack:self.exercise(stack,command,'managed-station')
+
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
         if mode=='diagnostic-closed':
@@ -245,6 +251,17 @@ class ObservedHomeTests(unittest.TestCase):
         if mode=='nav-log-part':guest.mode='nav-partial-back'
         station=Ticket(mode)
         host=enroll(stack,f.root,station)
+        if mode=='managed-station':
+            from workbench.station_runtime import ManagedStation
+            from workbench import station_deployment as dep
+            managed=ManagedStation(host)
+            existing=host.imported.side_effect
+            host.imported.side_effect=lambda name: managed if name==dep._NAME else existing(name)
+            def inventory(endpoint,sock,tid,key,end):
+                self.assertIs(endpoint,station.endpoint)
+                self.assertEqual((sock.family,tid,key),(socket.AF_UNIX,7,station.key))
+                return station.installed(end)
+            station.installed_on=inventory
 
         @contextmanager
         def selection(serial,live,end):

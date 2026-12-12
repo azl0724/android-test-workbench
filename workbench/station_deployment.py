@@ -130,14 +130,15 @@ def deployment_preflight():
     else:
         envelope='present_unverified'
     station=_NAME in sys.builtin_module_names
+    custody=station and _builtin(_NAME).custodian_linked() is True
     policy=bool(_RELEASE_POLICY)
     status='blocked'
-    if envelope=='present_unverified' and station and policy:
+    if envelope=='present_unverified' and custody and policy:
         try:_enrollment()
         except Exception:pass
         else:status='enrollment_verified'
     return dict(release_envelope=envelope if status=='blocked' else 'verified',
-                release_policy=policy,station_builtin=station,status=status)
+                release_policy=policy,station_builtin=station,custodian_linked=custody,status=status)
 
 
 def load(profile):

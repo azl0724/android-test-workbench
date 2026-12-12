@@ -52,9 +52,13 @@ from workbench.cli import main, parser
 
 if sys.argv[1:] == ['--check-build']:
     import subprocess
-    from workbench.station_deployment import _builtin, _RELEASE_NAME
+    from workbench.station_deployment import _builtin, _RELEASE_NAME, _NAME
     if not callable(_builtin(_RELEASE_NAME).approval):
         stop('station_release_reader_identity')
+    station=_builtin(_NAME)
+    if not all(callable(getattr(station,n,None)) for n in
+               ('enrollment','authorize','activate','revoke_reservation','custodian_linked')):
+        stop('station_builtin_identity')
     check = subprocess.run([WORKER, '-I', '-S', '-B', '-c',
         'import sys;sys.exit(int(any(x in sys.builtin_module_names for x in '
         '("_workbench_station_v1","_workbench_release_v1","workbench._mac_attended"))))'],
@@ -67,7 +71,7 @@ if sys.argv[1:] == ['--check-build']:
                            stdout=subprocess.PIPE)
     if probe.returncode or b'--route-a-candidate' not in probe.stdout:
         stop('station_builder_identity')
-    print('isolated host; attended built-in; separate worker; no activation')
+    print('isolated host; attended, release and station built-in; separate worker; no activation')
 elif sys.argv[1:]==['--check-deployment']:
     import json
     from workbench.station_deployment import deployment_preflight

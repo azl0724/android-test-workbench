@@ -6,7 +6,8 @@ The Mac host now links the read-only release-material reader
 `DEST/workbench-host --check-deployment` checks the installation without
 reserving a lease, requesting presence, selecting a transport or starting Appium.
 Exit 0 means release and enrollment verified, **not** a live session grant.
-The public build still has empty release policy and no station provider.
+The public build has both built-ins, an empty release policy and no linked
+resource custodian. A built-in symbol is not a deployment authorization.
 
 The release custodian supplies detached *public* material beside the final
 executable, in the fixed regular file `station-release.v1`. Binary layout:
@@ -16,9 +17,24 @@ then the detached signature bytes. No trailing bytes or indirect links.
 The reader has no caller-selected path, signing API or private key. Presence
 alone never changes policy. The existing independent release signature,
 compiled policy, mapped executable and separate resource verifier still have
-to match. The resource custodian separately supplies the reviewed static
-`_workbench_station_v1` enrollment/authorize/activate/revoke implementation
-and a controlled first transport. Neither can be derived from this envelope.
+to match. The project supplies the process-bound station runtime. The original
+resource custodian separately supplies its reviewed, statically linked
+`WBOpenManagedStation(void)` handoff and a controlled first transport.
+Neither can be derived from this envelope. The public build intentionally
+exposes no compiler option, plugin search, FD or URL to inject that handoff.
+A private reviewed distribution defines `WB_MANAGED_CUSTODIAN` and links
+that strong symbol. Its new reference must be the existing independent
+provider, not a general signer. There is no public enrollment.
+
+The runtime binds one challenge, signature, process and activation. Under
+the existing coordinator/lease, its ticket accepts only a sealed endpoint,
+the selected Unix socket and positive transport ID. Authority inventory
+calls use `installed_on(endpoint, selection, transport_id, lease_key, deadline)`
+on the genuine ticket, rechecking before and after; there is no ambient
+inventory fallback. The separate pinned byte measurement remains mandatory.
+Peer startup is single use even on lost reply. Instance/exit observations
+must name that returned object; cleanup is addressed to this ticket only.
+No stop-by-PID, discovery, transport opener or Android permission is added.
 
 Route A is the stock driver and remains blocked on its global policy conflict.
 Route B with both scope files uses `ScopedLegacyDevice` and `owned_session`; a bare
@@ -109,14 +125,14 @@ selection monitor. Both use the separate build-time worker, checking its
 digest on the embedded path. The build check verifies neither station nor
 attended built-ins are registered in that interpreter and runs the isolated
 builder's argument parser. The Mac test also runs both official commands
-under a deliberately occupied synthetic lease and checks changed payloads
+without a linked custodian (stops before accessing operator state) and checks changed payloads
 and extra import artifacts stop before execution. No handset result follows.
 
 This private scratch layout is a build/test boundary, not protection against
 a writer replacing a dependency after checking. A production distribution
 needs a separately authenticated, immutable code installation including
 framework, worker, libraries and payload. The public builder deliberately
-does not link the independent station object or populate enrollment. A
+does not link the independent custodian or populate enrollment. A
 digest of this review executable is **not** an enrollment: inserting it
 into the payload and rebuilding changes the image. For a real release the
 final launcher pin must be covered separately by the custodian's verified
@@ -153,11 +169,11 @@ raw bytes; arrays use `station_deployment._encode` (compact ASCII JSON).
   its independent enrollment and require distinct public keys (DER, not
   just different PEM formatting). Release approval grants no activation.
   The public builder supplies the release reader, not the policy, signed
-  envelope or independent station implementation. The verifier test
+  envelope or independent custody provider. The verifier test
   signs the digest of a scratch build with synthetic keys outside that
   executable; this does not exercise private issuance or enroll the host.
 
-The proposed native ABI is a statically registered CPython built-in
+The station ABI is a statically registered CPython built-in
 `_workbench_station_v1`, not a Python module search or a new listener.
 The loader requires isolated mode and checks the executable against the
 kernel-mapped vnode and the approved image before initialization. Only

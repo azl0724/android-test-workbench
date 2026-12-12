@@ -152,6 +152,7 @@ class DeploymentTests(unittest.TestCase):
 
     def test_preflight_validates_release_and_separate_station_without_activation(self):
         host=enroll(self.enterContext(ExitStack()),self.home,self.station)
+        host.custodian_linked=lambda:True
         with patch.object(sys,'builtin_module_names',sys.builtin_module_names+(deploy._NAME,)):
             self.assertEqual(deploy.deployment_preflight()['status'],'enrollment_verified')
             host.proof=(*host.proof[:3],host.proof[-1][:-1])

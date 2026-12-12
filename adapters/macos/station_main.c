@@ -8,10 +8,7 @@
 
 PyMODINIT_FUNC PyInit__mac_attended(void);
 PyMODINIT_FUNC PyInit__workbench_release_v1(void);
-#ifdef WB_LINKED_STATION
-/* A private build must supply a reviewed static object, never dlopen. */
 PyMODINIT_FUNC PyInit__workbench_station_v1(void);
-#endif
 
 static void checked(PyStatus status) {
     if (PyStatus_Exception(status)) Py_ExitStatusException(status);
@@ -27,9 +24,7 @@ int main(int argc, char **argv) {
     checked(Py_PreInitialize(&pre));
     if (PyImport_AppendInittab("workbench._mac_attended", PyInit__mac_attended)) return 2;
     if (PyImport_AppendInittab("_workbench_release_v1", PyInit__workbench_release_v1)) return 2;
-#ifdef WB_LINKED_STATION
     if (PyImport_AppendInittab("_workbench_station_v1", PyInit__workbench_station_v1)) return 2;
-#endif
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     config.parse_argv = 0;

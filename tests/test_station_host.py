@@ -61,7 +61,7 @@ class StationHostTests(unittest.TestCase):
             def preflight(envelope):
                 r=invoke('--check-deployment')
                 self.assertEqual(json.loads(r.stdout),dict(release_envelope=envelope,
-                    release_policy=False,station_builtin=False,status='blocked'))
+                    release_policy=False,station_builtin=True,custodian_linked=False,status='blocked'))
             # Actual compiled reader in the isolated process, not a plugin.
             proof=host/'station-release.v1'
             preflight('missing')
@@ -102,7 +102,8 @@ class StationHostTests(unittest.TestCase):
                     self.assertIn('退出码 2',process.stdout.decode('utf-8'))
                     result,=output.glob('*/report.json')
                     report=json.loads(result.read_bytes())
-                    self.assertEqual((report['mode'],report['errors']),(cmd,['device_busy']))
+                    self.assertEqual((report['mode'],report['errors']),(cmd,['station_custodian_not_linked']))
+                    self.assertFalse(any(output.glob('*-driver-private')))
             files=host/'payload/workbench'
             shadow=files/'__pycache__'
             shadow.mkdir()

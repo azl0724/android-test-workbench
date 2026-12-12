@@ -225,6 +225,13 @@ def execute(args, device_factory=AndroidDevice):
             if issue is not None and issue['kind'] != 'business_assertion':
                 raise ValueError('driver_fault_evidence_unavailable')
             from .driver_entry import ScopedLegacyDevice
+            # This public embedded host has a station module but no custodian.
+            # Fail before consulting real operator state; a provisioned host
+            # still traverses all original resource and exclusive lease gates.
+            if '_workbench_station_v1' in sys.builtin_module_names:
+                from .station_deployment import _builtin, _NAME
+                if _builtin(_NAME).custodian_linked() is not True:
+                    raise ValueError('station_custodian_not_linked')
             def device_factory(package, serial=None):
                 device = ScopedLegacyDevice(package,args.device_profile,args.task_config,
                                             root.with_name(root.name+'-driver-private'))
