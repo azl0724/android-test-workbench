@@ -1,0 +1,85 @@
+package workbench.runner;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.os.Binder;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.Process;
+import android.os.RemoteException;
+import android.os.SystemClock;
+import android.os.UserHandle;
+
+/** Detached test pair only. A signer match is an extra veto, never a grant. */
+final class PeerWire {
+    static final String KEY = "workbench.runner.once.v1";
+    static final String SERVER = "io.appium.uiautomator2.server";
+    static final String OBSERVER = "workbench.diagnostics.observer";
+    static final int HELLO = 0x574201, PROVE = 0x574202, EVENT = 0x574203;
+    static long now() { return SystemClock.elapsedRealtimeNanos(); }
+    static void require(boolean ok) {
+        if (!ok) throw new IllegalStateException("handoff_unconfirmed");
+    }
+
+    private static Signature signer(PackageManager pm, String name, int uid, long end)
+            throws PackageManager.NameNotFoundException {
+        require(now() < end);
+        String[] packages = pm.getPackagesForUid(uid);
+        require(packages != null && packages.length == 1 && name.equals(packages[0]) && now() < end);
+        PackageInfo info = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES);
+        require(info.applicationInfo.uid == uid && info.sharedUserId == null &&
+                info.signingInfo != null && !info.signingInfo.hasMultipleSigners()
+                && !info.signingInfo.hasPastSigningCertificates());
+        Signature[] certs = info.signingInfo.getApkContentsSigners();
+        require(certs != null && certs.length == 1 && certs[0] != null);
+        return certs[0];
+    }
+
+    static void caller(Context context, String local, String remote, long end) {
+        require(Build.VERSION.SDK_INT >= 29 && now() < end
+                && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0)));
+        int uid = Binder.getCallingUidOrThrow();
+        require(uid != Process.myUid() && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(uid)));
+        try {
+            PackageManager pm = context.getPackageManager();
+            require(signer(pm, local, Process.myUid(), end).equals(signer(pm, remote, uid, end))
+                    && now() < end);
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            throw new IllegalStateException("handoff_identity_unconfirmed");
+        }
+    }
+
+    static void send(IBinder remote, int code, IBinder token, long end, IBinder proof,
+                     RunnerLedger.Sample sample) {
+        require(remote != null && !(remote instanceof Binder) && now() < end);
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(KEY);
+            data.writeStrongBinder(token);
+            data.writeLong(end);
+            if (code != HELLO) data.writeStrongBinder(proof);
+            if (sample != null) {
+                data.writeInt(sample.fact.ordinal());
+                data.writeLong(sample.at);
+                data.writeString(sample.session);
+            }
+            if (code == HELLO || code == PROVE) {
+                // No blocking call to an unverified launch argument. The only
+                // proof is a separate inbound kernel-identified transaction.
+                require(now() < end && remote.transact(code, data, null, IBinder.FLAG_ONEWAY));
+                return;
+            }
+            require(code == EVENT && now() < end && remote.transact(code, data, reply, 0));
+            reply.readException();
+            require(reply.readInt() == code && reply.dataAvail() == 0 && now() < end);
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("handoff_transport_lost");
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+}

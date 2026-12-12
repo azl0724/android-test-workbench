@@ -1,4 +1,4 @@
-"""Prepare detached 10.7.6 sources and compile the producer only, never APKs."""
+"""Prepare detached 10.7.6 sources and compile separate peer DEX files, never APKs."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -12,7 +12,7 @@ HANDLERS = "main/java/io/appium/uiautomator2/handler/"
 PINS = {
     "androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java": (
         "94f55733d2de0f12d21a40543f76ba586500ad29e3e689f615d74da7e5deec51",
-        "efe37a5f13cf089723664c7dbfdd9f311d13103ae28d5e820e25e0ff1f658208"),
+        "58af9dd5a9bf04ae9e70ad24c72d5d18fe0be912c8509dbcb504aa06582107ee"),
     HANDLERS + "NewSession.java": (
         "36da8bcd539d5ba30c94aaf1c911b380eae67c9549a9a4bcdbc7d531a7e97a5a",
         "023980316f9932b21d7e92b1c57e2cd1b7503c5f7a7942c5da94a7e1f9a39aeb"),
@@ -43,7 +43,7 @@ def prepare(out):
                 raise ValueError("upstream_boundary_changed:" + path)
     dest = src / 'main/java/workbench/runner'
     dest.mkdir(parents=True)
-    for name in ('RunnerLedger.java', 'RunnerSource.java'):
+    for name in ('RunnerLedger.java', 'RunnerSource.java', 'PeerWire.java', 'RunnerLink.java'):
         shutil.copyfile(SOURCE / name, dest / name)
     return dest
 
@@ -69,8 +69,14 @@ def compile_observer(out, sdk):
     subprocess.run(['javac','--release','8','-proc:none','-cp',android,'-d',dest,
                     base/'HelperSample.java',base/'FixedHelperInventory.java',base/'OwnedPeerWatch.java',
                     base/'companion/InventoryPair.java',base/'companion/ObservationAttempt.java',
-                    SOURCE/'ObserverCorrelation.java'],check=True,timeout=60)
-    return digest(dest/'workbench/runner/ObserverCorrelation.class')
+                    SOURCE/'ObserverCorrelation.java', SOURCE/'ObserverInbox.java',
+                    SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
+                    SOURCE/'HandoffState.java'],check=True,timeout=60)
+    observed = out/'observed'
+    observed.mkdir()
+    subprocess.run([sdk/'build-tools/34.0.0/d8','--lib',android,'--min-api','29',
+                    '--output',observed,*sorted(dest.rglob('*.class'))],check=True,timeout=60)
+    return digest(observed/'classes.dex')
 
 
 if __name__ == '__main__':
@@ -79,4 +85,4 @@ if __name__ == '__main__':
     parser.add_argument('output',type=Path)
     args = parser.parse_args()
     print('producer-only dex sha256:',compile_producer(args.output,args.sdk))
-    print('observer veto class sha256:',compile_observer(args.output,args.sdk))
+    print('observer dex sha256:',compile_observer(args.output,args.sdk))

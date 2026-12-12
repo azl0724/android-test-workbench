@@ -15,20 +15,17 @@ PYTHONPATH=tests python3 -m unittest -v test_runner_source
 ```
 
 Use a fresh private directory outside the checkout. The script verifies
-before/after hashes of the three patched files, builds **only** the new
-producer DEX and separately compiles the observer veto against the existing
-companion. No Gradle wrapper download, APK production, signing or device I/O.
+before/after hashes of the three patched files, builds the new producer
+DEX and separately compiles the observer inbox with the existing companion
+into observed/classes.dex. No Gradle wrapper download, APK production, signing or device I/O.
 Do not load the DEX into stock APKs. The overlay needs a separate test build
 of **both** server and instrumentation, with separate review and new pins.
 The original manifest and server have effects outside this review; the
 overlay is not a deployment or approval path.
 
-The upstream compile tasks are `:app:compileServerDebugJavaWithJavac` and
-`:app:compileServerDebugAndroidTestJavaWithJavac`. The wrapper requests Gradle
-8.13. The local offline compile attempt with installed Gradle 9.6.1 stopped
-at missing Android application plugin 8.13.1, before handler compilation.
-Supply reviewed Gradle 8.13 and offline dependencies from the pinned catalog
-before testing integration. No substitutions of other plugin versions.
+The unsigned review build uses Gradle 8.13 and Android application plugin
+8.13.1 with an isolated offline cache, disabled signing and no device tasks.
+Only the runner end is in the APK pair. The observer DEX is not an app.
 
 ## Evidence boundary
 
@@ -39,10 +36,8 @@ before testing integration. No substitutions of other plugin versions.
   object and matching response ID. DeleteSession checks that object and ID
   before cleanup. It records a queued stop only when postDelayed succeeded.
   Neither event attests that the response bytes reached the client.
-* RunnerSource.take is local only. A reviewed sender in the runner process
-  must consume ENTERED, CREATED and DELETE_SCHEDULED in order before the
-  local deadline. Failure loses the attempt; no retries or late collection.
-  No channel, signer, authority or process-wide listener is configured.
+* RunnerLink consumes ENTERED, CREATED and DELETE_SCHEDULED in order before
+  the local deadline. Failure loses the attempt; no retries or late collection.
 * Required next: an independently admitted, revocable, single-use transaction
   bound to this resource, ticket, held lease, selected transport generation
   and launch. Bind the exact remote token to the attempt before accepting
@@ -60,6 +55,41 @@ before testing integration. No substitutions of other plugin versions.
   outer DELETE and separate owned terminal observations for both helpers;
   missing evidence retains quarantine. No approved live sender is asserted.
 
-JVM tests cover object/session substitution, replay, ordering, expiry,
-failed scheduling and missing death; they do not observe a Binder transaction,
-HTTP delivery, device lifecycle or production authority.
+## Private Android handoff (not activated)
+
+Only the independently approved deployment owner may redeem a signed launch
+under the station's resource, held lease, selected generation and attempt.
+No station activation or transport is implied by this code. A reviewed local
+owner in the observing process must hold that redemption for the entire
+operation, construct exactly one ObserverInbox per redemption, supply the
+two distinct inventory challenges, compare both results independently and
+close the inbox on revocation, timeout or any uncertain operation.
+
+The inbox produces one in-memory Bundle for that launch only. It contains
+a Binder and a local elapsed-realtime deadline, not a grant. Never serialize
+it or substitute shell arguments. No exported component, lookup service,
+permission or signing change is added. Context.startInstrumentation is not
+called: it may kill an existing target. No authorized Android issuer/launcher
+or verified live delivery of the Bundle has been established.
+
+The test design requires API 29+, user 0, two distinct exclusive UIDs for
+io.appium.uiautomator2.server and workbench.diagnostics.observer, visibility
+of both packages, and the same current single signer without rotation. These
+are extra vetoes, not proof of approval, signing provenance or APK identity.
+The observer name is a build constraint, not an assertion of installation.
+The station must independently pin the exact reviewed builds.
+
+An untrusted launch endpoint sees only HELLO with a fresh proof callback
+and its own deadline. Both directions check the kernel calling UID and
+PackageManager. PROVE must return the same inbox and a fresh per-attempt
+Binder, echoed by all synchronous events. Each event must also carry the
+same runner lifetime object. No producer fact is sent before the reverse
+call succeeds. The local owner alone supplies independent inner replies;
+there is no Binder opcode for these, finishing, issuing or approving.
+State commits recheck the local deadline and revocation after external work.
+Synchronous Binder calls have no guaranteed return time. The owner must
+enforce an independent watchdog; an incomplete call never proves cleanup.
+
+JVM tests exercise the actual Java handlers with synthetic Parcel, UID,
+PackageManager, clock and inventory boundaries. They do not establish kernel
+Binder behavior, package visibility, launch compatibility or device results.

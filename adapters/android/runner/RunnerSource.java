@@ -2,26 +2,39 @@ package workbench.runner;
 
 import android.app.Instrumentation;
 import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBinder;
 import android.os.SystemClock;
 
-/** Detached test source only. No service, receiver, signing or transport API. */
+/** Detached test source only. No service, receiver or signing API. */
 public final class RunnerSource implements AutoCloseable {
     private static RunnerSource current;
     private static boolean spent;
     private final RunnerLedger ledger;
+    private final RunnerLink link;
     // Minted here in the actual runner process, never obtained from arguments.
     private final Binder lifetime = new Binder();
 
-    private RunnerSource(Instrumentation runner, Object server) {
+    private RunnerSource(Instrumentation runner, Object server, RunnerLink link) {
+        this.link = link;
         ledger = new RunnerLedger(runner, server, SystemClock.elapsedRealtimeNanos());
     }
 
-    public static synchronized RunnerSource enter(Instrumentation runner, Object server) {
-        if (spent) throw new IllegalStateException("runner_entry_spent");
-        spent = true;
-        current = new RunnerSource(runner, server);
-        return current;
+    public static RunnerSource enter(Instrumentation runner, Object server, Bundle args) {
+        synchronized (RunnerSource.class) {
+            if (spent) throw new IllegalStateException("runner_entry_spent");
+            spent = true;
+        }
+        RunnerLink link = new RunnerLink(runner, args);
+        RunnerSource scope = new RunnerSource(runner, server, link);
+        synchronized (RunnerSource.class) { current = scope; }
+        try {
+            link.publish(RunnerLedger.Fact.ENTERED);
+            return scope;
+        } catch (RuntimeException failure) {
+            scope.close();
+            throw failure;
+        }
     }
 
     private static RunnerSource active() {
@@ -36,6 +49,7 @@ public final class RunnerSource implements AutoCloseable {
 
     public void created(Object session, String actual, String returned) {
         ledger.created(session, actual, returned, SystemClock.elapsedRealtimeNanos());
+        link.publish(RunnerLedger.Fact.CREATED);
     }
 
     public static synchronized RunnerSource deleting(Instrumentation runner, Object server,
@@ -46,6 +60,7 @@ public final class RunnerSource implements AutoCloseable {
 
     public void deleteScheduled(boolean posted) {
         ledger.scheduled(posted, SystemClock.elapsedRealtimeNanos());
+        link.publish(RunnerLedger.Fact.DELETE_SCHEDULED);
     }
 
     // Package-private local consumption. Not a credential or an IPC endpoint.

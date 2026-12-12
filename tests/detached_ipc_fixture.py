@@ -1,0 +1,113 @@
+"""Synchronous host model of parcel order and object round trips, not Android security."""
+API = {
+    'app.Instrumentation': '''public class Instrumentation {
+        public android.content.Context getTargetContext(){return new android.content.Context();}
+    }''',
+    'content.pm.PackageManager': '''public class PackageManager {
+        public static class NameNotFoundException extends Exception {}
+        public static final int GET_SIGNING_CERTIFICATES=1;
+        public int getPackageUid(String name,int flags){return 42;}
+        public String[] getPackagesForUid(int uid){
+            return new String[]{uid==42?"io.appium.uiautomator2.server":
+                    uid==43?"workbench.diagnostics.observer":"unknown"};
+        }
+        public PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException {
+            PackageInfo info=new PackageInfo();
+            info.applicationInfo.uid=name.equals("io.appium.uiautomator2.server")?42:43;
+            return info;
+        }
+    }''',
+    'content.pm.PackageInfo': '''public class PackageInfo {
+        public String sharedUserId;
+        public static class App {public int uid;}
+        public App applicationInfo=new App();
+        public SigningInfo signingInfo=new SigningInfo();
+    }''',
+    'content.pm.Signature': 'public class Signature {}',
+    'content.pm.SigningInfo': '''public class SigningInfo {
+        private static final Signature one=new Signature();
+        public boolean hasMultipleSigners(){return false;}
+        public boolean hasPastSigningCertificates(){return false;}
+        public Signature[] getApkContentsSigners(){
+            return new Signature[]{android.os.Binder.mode.equals("certificate")?new Signature():one};
+        }
+    }''',
+    'os.Process': '''public class Process {
+        public static int myPid(){return 1;}
+        public static int myUid(){return Binder.uid;}
+        public static UserHandle myUserHandle(){return UserHandle.getUserHandleForUid(0);}
+    }''',
+    'os.Bundle': '''public class Bundle {
+        IBinder binder; long end;
+        public void putBinder(String k,IBinder value){binder=value;}
+        public void putLong(String k,long value){end=value;}
+        public IBinder getBinder(String k){return Binder.proxy(binder);}
+        public long getLong(String k,long fallback){return end;}
+    }''',
+    'os.RemoteException': 'public class RemoteException extends Exception {}',
+    'os.IBinder': '''public interface IBinder {
+        int FLAG_ONEWAY=1;
+        interface DeathRecipient {void binderDied();}
+        boolean isBinderAlive();
+        void linkToDeath(DeathRecipient r,int flags);
+        boolean unlinkToDeath(DeathRecipient r,int flags);
+        boolean transact(int code,Parcel data,Parcel reply,int flags) throws RemoteException;
+    }''',
+    'os.Parcel': '''public class Parcel {
+        java.util.LinkedList<Object> q=new java.util.LinkedList<>();
+        public static Parcel obtain(){return new Parcel();}
+        public void recycle(){q.clear();}
+        public void writeInterfaceToken(String k){q.add(k);}
+        public void enforceInterface(String k){if(!k.equals(q.remove()))throw new AssertionError();}
+        public void writeStrongBinder(IBinder b){q.add(b);}
+        public IBinder readStrongBinder(){return Binder.proxy((IBinder)q.remove());}
+        public void writeLong(long x){q.add(x);}
+        public long readLong(){return (Long)q.remove();}
+        public void writeInt(int x){q.add(x);}
+        public int readInt(){return (Integer)q.remove();}
+        public void writeString(String s){q.add(s);}
+        public String readString(){return (String)q.remove();}
+        public void writeNoException(){}
+        public void readException(){}
+        public int dataAvail(){return q.size();}
+    }''',
+    'os.Binder': '''public class Binder implements IBinder {
+        public static int uid=43, caller, frames;
+        public static String mode;
+        public static DeathRecipient listener;
+        public static boolean dead;
+        public static int getCallingUidOrThrow(){return caller;}
+        public static int getCallingPid(){return 2;}
+        final int owner=uid;
+        final Remote remote=new Remote(this);
+        static IBinder proxy(IBinder b){
+            if(b==null)return null;
+            Binder local=b instanceof Binder?(Binder)b:((Remote)b).target;
+            return uid==local.owner?local:local.remote;
+        }
+        public boolean isBinderAlive(){return true;}
+        public void linkToDeath(DeathRecipient r,int f){throw new AssertionError();}
+        public boolean unlinkToDeath(DeathRecipient r,int f){throw new AssertionError();}
+        protected boolean onTransact(int code,Parcel data,Parcel reply,int flags){return false;}
+        public boolean transact(int c,Parcel d,Parcel r,int f){throw new AssertionError();}
+        static class Remote implements IBinder {
+            final Binder target;
+            Remote(Binder target){this.target=target;}
+            public boolean isBinderAlive(){return !dead;}
+            public void linkToDeath(DeathRecipient r,int f){listener=r;}
+            public boolean unlinkToDeath(DeathRecipient r,int f){listener=null;return true;}
+            public boolean transact(int c,Parcel d,Parcel r,int f){
+                int old=uid, prior=caller;
+                if(f==0){
+                    frames++;
+                    if(mode.equals("instance") && frames==2)d.q.set(1,new Binder());
+                    if(mode.equals("invitation"))d.q.set(3,new Binder());
+                }
+                caller=mode.equals("uid") && uid==43?99:uid;
+                uid=target.owner;
+                try{return target.onTransact(c,d,r,f);}
+                finally{uid=old;caller=prior;}
+            }
+        }
+    }''',
+}

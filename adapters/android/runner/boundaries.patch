@@ -20,7 +20,7 @@
 -        if (shutdownLatch != null) {
 -            shutdownLatch.await();
 +        ServerInstrumentation server = ServerInstrumentation.getInstance();
-+        try (RunnerSource scope = RunnerSource.enter(getInstrumentation(), server)) {
++        try (RunnerSource scope = RunnerSource.enter(getInstrumentation(), server, androidx.test.platform.app.InstrumentationRegistry.getArguments())) {
 +            server.start();
 +            CountDownLatch shutdownLatch = server.getShutdownLatch();
 +            if (shutdownLatch != null) {
