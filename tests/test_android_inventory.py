@@ -123,7 +123,9 @@ class InventoryTests(unittest.TestCase):
                      'destroy','withdraw','duplicate','timeout','late','busy','extras','null',
                      'pm-close','pm-disconnect','pm-death','pm-destroy','open-close',
                      'batch-limit','early-batch','run-limit','security','security-callback','security-null',
-                     'fail-bind','fail-read','fail-timer','fail-security'):
+                     'fail-bind','fail-read','fail-timer','fail-security',
+                     'pending-null','pending-death','pending-disconnect',
+                     'pending-null-fail','pending-death-fail','pending-disconnect-fail'):
             with self.subTest(case=case):
                 run('java','-cp',self.out,'workbench.runner.ObserverBindingCase',case)
 

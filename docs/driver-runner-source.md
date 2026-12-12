@@ -62,6 +62,11 @@ must still close. A closed binding is not proof of release. The local owner
 checks releaseStatus() (unconfirmed, unbound or unbind_failed) and retains
 cleanupFailure() locally for asynchronous errors. Synchronous teardown
 errors are suppressed on the primary failure, not substituted for it.
+If a callback still owns cleanup when binding fails, the primary exception's
+getSuppressed() includes a local ObserverService.ReleaseReceipt. Retain this
+attempt-specific object and check releaseStatus() and cleanupFailure() on it
+without waiting or retrying unbind. Only unbound confirms release; this is
+neither a transferable credential nor a durable record across process death.
 
 The repository has no authenticated Android process bootstrap carrying
 the redeemed station ticket into this package. The Mac installed_on

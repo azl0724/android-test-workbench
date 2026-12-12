@@ -71,6 +71,19 @@ public final class ObserverService extends Service {
         }
     }
 
+    // Per attempt, without a reference back to the Context, Binding or inbox.
+    static final class ReleaseReceipt extends Exception {
+        private volatile String status = "unconfirmed";
+        private volatile RuntimeException failure;
+
+        private ReleaseReceipt() {
+            super("observer_unbind_pending_at_failure", null, false, false);
+        }
+
+        String releaseStatus() { return status; }
+        RuntimeException cleanupFailure() { return failure; }
+    }
+
     static final class Binding implements ServiceConnection, AutoCloseable {
         private final Context app;
         private final long end;
@@ -80,8 +93,7 @@ public final class ObserverService extends Service {
         private ObserverInbox inbox;
         private boolean registered, reading;
         private volatile boolean closed;
-        private volatile String releaseStatus = "unconfirmed";
-        private volatile RuntimeException cleanupFailure;
+        private final ReleaseReceipt receipt = new ReleaseReceipt();
         private int batches;
 
         private Binding(Context app, long end) {
@@ -163,28 +175,30 @@ public final class ObserverService extends Service {
             }
         }
 
-        String releaseStatus() { return releaseStatus; }
-        RuntimeException cleanupFailure() { return cleanupFailure; }
+        String releaseStatus() { return receipt.releaseStatus(); }
+        RuntimeException cleanupFailure() { return receipt.cleanupFailure(); }
 
         private void release() {
             try {
                 app.unbindService(this);
-                releaseStatus = "unbound";
+                receipt.status = "unbound";
             } catch (RuntimeException lost) {
-                cleanupFailure = new IllegalStateException("observer_unbind_unconfirmed", lost);
-                releaseStatus = "unbind_failed";
+                receipt.failure = new IllegalStateException("observer_unbind_unconfirmed", lost);
+                receipt.status = "unbind_failed";
             }
         }
 
         private <T extends Throwable> T failed(T primary) {
             retire();
-            RuntimeException secondary = cleanupFailure;
+            // A callback may own teardown even when connect never returned a Binding.
+            // Read status first so a racing completion is visible via either path.
+            Throwable secondary = "unconfirmed".equals(releaseStatus()) ? receipt : cleanupFailure();
             if (secondary != null && primary != secondary) primary.addSuppressed(secondary);
             return primary;
         }
 
         @Override public void close() {
-            if (retire() && cleanupFailure != null) throw cleanupFailure;
+            if (retire() && cleanupFailure() != null) throw cleanupFailure();
         }
 
         private boolean retire() {

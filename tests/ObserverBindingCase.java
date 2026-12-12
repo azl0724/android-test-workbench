@@ -11,6 +11,8 @@ import java.util.concurrent.*;
 public final class ObserverBindingCase extends Context {
     private final ObserverService service = new ObserverService();
     private final CountDownLatch released = new CountDownLatch(1);
+    private final CountDownLatch registered = new CountDownLatch(1);
+    private final CountDownLatch resumeRelease = new CountDownLatch(1);
     private final String mode;
     private int binds, releases;
     private ServiceConnection first;
@@ -26,6 +28,10 @@ public final class ObserverBindingCase extends Context {
                 !new ComponentName(this,ObserverService.class).equals(i.getComponent()))
             throw new AssertionError();
         if (++binds == 1) first = c;
+        if (mode.startsWith("pending-")) {
+            registered.countDown();
+            return true;
+        }
         if (mode.equals("security") || mode.equals("fail-security")) throw new SecurityException("bind");
         if (mode.equals("fail-bind")) return false;
         if (mode.equals("security-null")) {
@@ -46,7 +52,55 @@ public final class ObserverBindingCase extends Context {
     @Override public synchronized void unbindService(ServiceConnection c) {
         releases++;
         if (c == first) released.countDown();
+        if (mode.startsWith("pending-")) {
+            try {
+                if (!resumeRelease.await(3,TimeUnit.SECONDS)) throw new AssertionError("stuck");
+            } catch (InterruptedException e) { throw new AssertionError(e); }
+            if (mode.endsWith("-fail")) throw new IllegalArgumentException("late unbind");
+        }
         if (mode.startsWith("fail-")) throw new IllegalArgumentException("unbind");
+    }
+
+    private void pendingRelease() throws Exception {
+        FutureTask<IllegalStateException> bind = new FutureTask<>(() -> {
+            try { ObserverService.bindInventory(this,180000001L); }
+            catch (IllegalStateException primary) { return primary; }
+            throw new AssertionError("unexpected binding");
+        });
+        Thread caller = new Thread(bind);
+        caller.start();
+        if (!registered.await(2,TimeUnit.SECONDS)) throw new AssertionError();
+        long limit = System.nanoTime()+TimeUnit.SECONDS.toNanos(1);
+        while (caller.getState()!=Thread.State.TIMED_WAITING && caller.isAlive()
+                && System.nanoTime()<limit) Thread.yield();
+        if (caller.getState()!=Thread.State.TIMED_WAITING) throw new AssertionError("not waiting");
+        FutureTask<Void> callback = new FutureTask<>(() -> {
+            if (mode.startsWith("pending-null")) first.onNullBinding(null);
+            else if (mode.startsWith("pending-death")) first.onBindingDied(null);
+            else first.onServiceDisconnected(null);
+            return null;
+        });
+        new Thread(callback).start();
+        ObserverService.ReleaseReceipt receipt;
+        try {
+            if (!released.await(1,TimeUnit.SECONDS)) throw new AssertionError();
+            IllegalStateException primary = bind.get(1,TimeUnit.SECONDS);
+            if (!"handoff_unconfirmed".equals(primary.getMessage())
+                    || primary.getSuppressed().length != 1) throw new AssertionError(primary);
+            receipt = (ObserverService.ReleaseReceipt) primary.getSuppressed()[0];
+            if (!"unconfirmed".equals(receipt.releaseStatus()) || receipt.cleanupFailure()!=null)
+                throw new AssertionError("premature verdict");
+        } finally { resumeRelease.countDown(); }
+        callback.get(1,TimeUnit.SECONDS);
+        first.onBindingDied(null);
+        if (mode.endsWith("-fail")) {
+            if (!"unbind_failed".equals(receipt.releaseStatus()) || receipt.cleanupFailure()==null
+                    || !"observer_unbind_unconfirmed".equals(receipt.cleanupFailure().getMessage())
+                    || !"late unbind".equals(receipt.cleanupFailure().getCause().getMessage()))
+                throw new AssertionError("lost late failure");
+        } else if (!"unbound".equals(receipt.releaseStatus()) || receipt.cleanupFailure()!=null)
+            throw new AssertionError("lost late success");
+        if (PackageManager.queries!=0 || Os.opens!=0 || releases!=1) throw new AssertionError();
     }
 
     static void denied(Runnable action) {
@@ -105,6 +159,10 @@ public final class ObserverBindingCase extends Context {
                         ? 150000000L : mode.equals("run-limit") ? 250000000L : 2000000000L;
         String a = String.join("",Collections.nCopies(64,"a")), b = a.replace('a','b');
         switch (mode) {
+        case "pending-null": case "pending-death": case "pending-disconnect":
+        case "pending-null-fail": case "pending-death-fail": case "pending-disconnect-fail":
+            app.pendingRelease();
+            break;
         case "pm-close": case "pm-death": case "pm-disconnect": case "pm-destroy": case "open-close":
             app.interruptedRead(a,end);
             break;
