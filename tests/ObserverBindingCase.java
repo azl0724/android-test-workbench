@@ -227,12 +227,28 @@ public final class ObserverBindingCase extends Context {
             }
             break;
         }
+        case "recipient-missing": case "recipient-target": case "recipient-class":
+        case "recipient-uid": case "recipient-signer": case "recipient-mismatch":
+        case "recipient-drift": case "recipient-expired": case "recipient-retired":
         case "bootstrap": case "bootstrap-copy": case "bootstrap-stale":
         case "bootstrap-revoke": case "bootstrap-repeat": {
             Binder.mode = mode;
             try (ObserverService.Binding owner = ObserverService.bindInventory(app,end)) {
                 java.util.Map<String,Object> one = owner.read(a,10000);
                 java.util.Map<String,Object> two = owner.read(b,10000);
+                if (mode.startsWith("recipient-")) {
+                    PackageManager.mode=mode;
+                    if (mode.equals("recipient-retired")) PackageManager.during=owner::close;
+                    if (mode.equals("recipient-expired")) PackageManager.finalRead=() -> SystemClock.now=end;
+                    denied(() -> owner.takeRunnerArguments(one,two));
+                    int queries=PackageManager.queries;
+                    denied(() -> owner.takeRunnerArguments(one,two));
+                    if (queries!=PackageManager.queries || Binder.frames!=0 || app.releases!=1
+                            || (mode.equals("recipient-retired") && queries!=13)
+                            || (mode.equals("recipient-expired") && PackageManager.registrations!=1))
+                        throw new AssertionError("invalid handoff");
+                    break;
+                }
                 if (mode.equals("bootstrap-copy")) {
                     denied(() -> owner.takeRunnerArguments(new java.util.HashMap<>(one),two));
                     break;
@@ -243,6 +259,7 @@ public final class ObserverBindingCase extends Context {
                     break;
                 }
                 Bundle argsForRunner=owner.takeRunnerArguments(one,two);
+                if (PackageManager.registrations!=1) throw new AssertionError("registration skipped");
                 if (mode.equals("bootstrap-repeat")) denied(() -> owner.takeRunnerArguments(one,two));
                 if (mode.equals("bootstrap-revoke")) owner.close();
                 Binder.uid=42;

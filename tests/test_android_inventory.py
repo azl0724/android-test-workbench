@@ -119,7 +119,8 @@ class InventoryTests(unittest.TestCase):
             *self.watch_sources(ipc=True,extra=SERVICE_API),
             SRC/'FixedHelperInventory.java',SRC/'OwnedPeerWatch.java',
             *sorted((SRC/'companion').glob('*.java')),*sorted((SRC/'runner').glob('*.java')),
-            SRC/'observer/ObserverService.java',ROOT/'tests/ObserverBindingCase.java')
+            SRC/'observer/ObserverService.java',SRC/'observer/RunnerRecipient.java',
+            ROOT/'tests/ObserverBindingCase.java')
         for case in ('healthy','expired','main','package','foreign','denied','no-callback',
                      'destroy','withdraw','duplicate','timeout','late','busy','extras','null',
                      'pm-close','pm-disconnect','pm-death','pm-destroy','open-close',
@@ -127,6 +128,8 @@ class InventoryTests(unittest.TestCase):
                      'fail-bind','fail-read','fail-timer','fail-security',
                      'intent-expiry','intent-late','fail-bound-expiry',
                      'bootstrap','bootstrap-copy','bootstrap-stale','bootstrap-revoke','bootstrap-repeat',
+                     'recipient-missing','recipient-target','recipient-class','recipient-uid',
+                     'recipient-signer','recipient-mismatch','recipient-drift','recipient-expired','recipient-retired',
                      'owned-cycle','owned-other','owned-session','owned-revoke','owned-no-death','owned-no-reply',
                      'finish-before','finish-at','finish-after','finish-slow','finish-error',
                      'pending-null','pending-death','pending-disconnect',

@@ -56,6 +56,7 @@ class ObserverApkTests(unittest.TestCase):
         classes = {line.split()[-1] for line in lines if line.startswith('C ')}
         self.assertTrue({'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
                          'workbench.runner.ObserverInbox','workbench.runner.ObserverCorrelation',
+                         'workbench.diagnostics.RunnerRecipient',
                          'workbench.diagnostics.ObservationAttempt','workbench.diagnostics.OwnedPeerWatch'}
                         <= classes)
         self.assertFalse(classes & {'workbench.runner.RunnerSource','workbench.runner.RunnerLink'})

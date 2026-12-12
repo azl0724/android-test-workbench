@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
 import java.util.Map;
+import workbench.diagnostics.RunnerRecipient;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -195,6 +196,11 @@ public final class ObserverService extends Service {
                             && first != null && second != null && first != second && now() < end);
                     issued = true;
                     firstBatch = secondBatch = null;
+                }
+                // Reserve once, but never block revocation on PackageManager.
+                RunnerRecipient.check(app, second, end, () -> !closed);
+                synchronized (this) {
+                    require(!closed && inbox != null && now() < end);
                     Bundle arguments = inbox.issue();
                     require(!closed && now() < end);
                     launch = arguments;

@@ -8,7 +8,7 @@ SERVICE_API = {
         public boolean enabled=true;
     }''',
     'content.pm.Signature': '''public class Signature {
-        public byte[] toByteArray(){return new byte[]{1};}
+        public byte[] toByteArray(){return new byte[]{(byte)(PackageManager.mode.equals("recipient-drift")?2:1)};}
     }''',
     'content.pm.SigningInfo': '''public class SigningInfo {
         public boolean hasMultipleSigners(){return false;}
@@ -25,7 +25,27 @@ SERVICE_API = {
         public long lastUpdateTime=1;
         public long getLongVersionCode(){return 1;}
     }''',
+    'content.pm.InstrumentationInfo': '''public class InstrumentationInfo {
+        public String packageName="io.appium.uiautomator2.server.test";
+        public String name="androidx.test.runner.AndroidJUnitRunner";
+        public String targetPackage="io.appium.uiautomator2.server";
+    }''',
     'content.pm.PackageManager': '''public class PackageManager {
+        public static String mode="";
+        public static Runnable during,finalRead;
+        public static int registrations;
+        public InstrumentationInfo getInstrumentationInfo(android.content.ComponentName component,int flags)
+                throws NameNotFoundException {
+            registrations++;
+            InstrumentationInfo entry=new InstrumentationInfo();
+            if (!component.equals(new android.content.ComponentName(entry.packageName,entry.name)) || flags!=0)
+                throw new AssertionError();
+            if (mode.equals("recipient-missing")) throw new NameNotFoundException();
+            if (mode.equals("recipient-target")) entry.targetPackage="other";
+            if (mode.equals("recipient-class")) entry.name="other";
+            if (finalRead!=null)finalRead.run();
+            return entry;
+        }
         public static class NameNotFoundException extends Exception {}
         public static final int GET_SIGNING_CERTIFICATES=1;
         public static int queries;
@@ -36,11 +56,22 @@ SERVICE_API = {
         }
         public String[] getPackagesForUid(int uid){
             return new String[]{uid==42?"io.appium.uiautomator2.server":
-                    uid==43?"workbench.diagnostics.observer":"other"};
+                    uid==43?"workbench.diagnostics.observer":uid==44?"io.appium.uiautomator2.server.test":"other"};
         }
         public PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException {
             if(++queries==1 && hook!=null)hook.run();
+            if (queries==13 && during!=null)during.run();
             PackageInfo p=new PackageInfo();
+            if (name.endsWith(".test")) {
+                p.applicationInfo.uid=44;
+                if (mode.equals("recipient-uid")) p.applicationInfo.uid=42;
+                if (mode.equals("recipient-signer")) p.signingInfo=null;
+                if (mode.equals("recipient-mismatch")) p.signingInfo=new SigningInfo(){
+                    public Signature[] getApkContentsSigners(){
+                        return new Signature[]{new Signature(){public byte[] toByteArray(){return new byte[]{3};}}};
+                    }
+                };
+            }
             if (name.equals("workbench.diagnostics.observer")) p.applicationInfo.uid=43;
             p.packageName=p.applicationInfo.packageName=name;
             p.applicationInfo.sourceDir="/data/app/~~fixture/"+name+"-fixture/base.apk";
@@ -100,6 +131,7 @@ SERVICE_API = {
     }''',
     'content.ComponentName': '''public class ComponentName {
         private final String id;
+        public ComponentName(String pkg,String name){id=pkg+"/"+name;}
         public ComponentName(Context app,Class<?> type){id=app.getPackageName()+"/"+type.getName();}
         public boolean equals(Object name){
             return name instanceof ComponentName && ((ComponentName)name).id.equals(id);

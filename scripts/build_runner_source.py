@@ -84,7 +84,8 @@ def compile_observer(out, sdk, *, service=False):
                     SOURCE/'ObserverCorrelation.java', SOURCE/'ObserverInbox.java',
                     SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
                     SOURCE/'HandoffState.java',
-                    *([base/'observer/ObserverService.java'] if service else [])],check=True,timeout=60)
+                    *([base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java']
+                      if service else [])],check=True,timeout=60)
     observed = out/'observed'
     observed.mkdir()
     subprocess.run([sdk/'build-tools/34.0.0/d8','--lib',android,'--min-api','29',

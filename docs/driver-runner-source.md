@@ -133,6 +133,15 @@ close the inbox on revocation, timeout or any uncertain operation.
 
 The local Binding.takeRunnerArguments(first, second) consumes the two exact,
 ordered, immutable results from that Binding, under its retirement lock.
+Before issuing the Bundle, the observer checks the installed test package's
+AndroidJUnitRunner registration targeting the server. The observer, server
+and test must have exclusive current-user UIDs and the same single signer;
+the server and test versions and signer digests must still match inventory.
+PackageManager calls run outside the retirement lock under the original
+deadline. Revocation or lookup failure consumes the reservation without
+issuing. These checks neither pin new APKs nor guarantee that installations
+remain unchanged after lookup. The launcher must independently verify
+approved artifacts and authorize the actual dispatch.
 It gives the in-process owner the original inbox Bundle once, not a copy
 from another binding. The maps correlate reads only; neither they nor this
 Bundle authorize dispatch. A repeat or mismatch retires the inbox. The JVM
