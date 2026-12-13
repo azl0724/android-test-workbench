@@ -54,6 +54,12 @@ class OwnerIssuer:
         self.stage = 'fresh'
         self.body = self.proof = None
 
+    def _window(self,run_ns,limit):
+        # Only the owner's own clock, fixed process end and enrolled ceiling
+        # decide fit. Cancellation remains possible during the drain.
+        _check(run_ns < int(self.service_end*1e9)
+               and dep.CLEANUP_SECONDS*10**9 < run_ns-time.monotonic_ns() <= limit)
+
     def _check(self,body,end,cancel=False):
         dep._budget(end)
         _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.client
@@ -63,8 +69,8 @@ class OwnerIssuer:
         _,_,_,command,digest,limit = self.entry
         _check(row[10]==command and row[11]==digest)
         if not cancel:
-            _check(int(end*1e9)<=row[15] and row[16]<int(self.service_end*1e9)
-                   and 0<row[16]-time.monotonic_ns()<=limit)
+            _check(int(end*1e9)<=row[15])
+            self._window(row[16],limit)
 
     def _issue(self,op,body,proof,end):
         self._check(body,end,cancel=op=='cancel')
@@ -79,10 +85,14 @@ class OwnerIssuer:
                 _check(op=='redeem' and self.stage=='reserved' and self.proof==proof)
             self.body,self.proof,self.stage = body,None,op
             dep._budget(end)
+            if op!='cancel':
+                self._check(body,end)
         result = self.hardware(message,end)
         with self.lock:
             _check(self.stage==op)
             dep._budget(end)
+            if op!='cancel':
+                self._check(body,end)
             self.stage = {'reserve':'reserved','redeem':'redeemed','cancel':'cancelled'}[op]
             if op=='reserve':
                 self.proof = result

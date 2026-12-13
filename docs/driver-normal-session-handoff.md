@@ -159,6 +159,18 @@ acknowledgement. Local cancellation fences publication, not device shutdown.
 The process has a 90-second outer bound; keep the entire attempt and drain
 within it. An unconfirmed drain or timeout retains external cleanup duty.
 
+For the enrolled station, both `run` and `retest` require an explicitly
+approved short task, e.g. `"limits":{"max_seconds":60}`. This is the **total**
+from reservation setup through cleanup. The unchanged 900s default, totals
+at or above 90s and totals at or below 5s fail before acquiring a new lease
+(`driver_owner_budget_incompatible`); no task or intent is rewritten.
+Passing this check grants nothing. The owner must still have strictly more
+time left than the remaining attempt, and its independently enrolled limit
+must cover that attempt. Setup spends the same budget. Business HTTP stops
+5s before the original attempt end; DELETE and terminal checks have at most
+5s and never extend the attempt. Missing enrollment and earlier admission
+failures take precedence over the budget hint.
+
 **Durable owner entry.** The same archive also exports
 `WBRunCustodyOwner(issuer, end)` for a dedicated isolated main interpreter
 registered as above. It consumes one already provisioned nonblocking

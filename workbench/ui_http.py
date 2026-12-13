@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 from urllib.parse import urlsplit
+from .station_deployment import CLEANUP_SECONDS
 
 from .driver_errors import Halt
 from .ui_http_evidence import command_evidence, response_evidence
@@ -43,7 +44,7 @@ def _body(response, limit=8*1024*1024):
 
 
 class DeadlineHTTP:
-    def __init__(self, url, journal, seconds, operations):
+    def __init__(self, url, journal, seconds, operations, *, lifecycle_end=None):
         target = urlsplit(url)
         if (target.scheme != "http" or target.hostname != "127.0.0.1" or not target.port or
                 target.username or target.password or target.query or target.fragment or
@@ -53,7 +54,13 @@ class DeadlineHTTP:
             raise ValueError("transport budget")
         self.host, self.port, self.prefix = target.hostname, target.port, target.path.rstrip("/")
         self.journal, self.limit, self.used = journal, operations, 0
-        self.deadline = time.monotonic() + seconds
+        now = time.monotonic()
+        self.deadline = now + seconds
+        self.lifecycle_end = lifecycle_end
+        if lifecycle_end is not None:
+            if not math.isfinite(lifecycle_end) or not now+CLEANUP_SECONDS < lifecycle_end <= self.deadline:
+                raise ValueError('driver_owner_cleanup_window')
+            self.deadline = lifecycle_end - CLEANUP_SECONDS
         self.lock = threading.Lock()
         self.serial = threading.Lock()
         self.socket = None
@@ -106,7 +113,9 @@ class DeadlineHTTP:
         # Repeated calls never extend the original cleanup window.
         if self.cleanup_deadline is None:
             self.expire()
-            self.cleanup_deadline = time.monotonic() + 5
+            self.cleanup_deadline = time.monotonic() + CLEANUP_SECONDS
+            if self.lifecycle_end is not None:
+                self.cleanup_deadline = min(self.cleanup_deadline, self.lifecycle_end)
             self.cleanup_timer = self.arm(self.cleanup_deadline, True)
 
     def check_business(self):

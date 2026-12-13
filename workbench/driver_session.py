@@ -16,7 +16,8 @@ from .helper_admission import prepare_run_channel
 from .guest_baseline import LockedGuestBaseline, bounded_claim
 from .helper_terminal import SessionWitness, trusted_receipt, terminal_confirmed
 
-CLEANUP_SECONDS = 5
+from .station_deployment import CLEANUP_SECONDS, _Deployment, check_task_budget
+from .local_run_provider import Preparation
 
 
 class ProcessDeadline:
@@ -104,6 +105,9 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
     if guest_transport is None:
         # No resource occupation until the independent station is available.
         prepared=prepare_run_channel(profile)
+    managed = type(prepared) is Preparation and type(prepared.station) is _Deployment
+    if managed:
+        check_task_budget(limits['max_seconds'])
     error = None
     cleanup_errors = []
     def cleanup_failure(phase, exc, reason=None):
@@ -146,6 +150,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 capabilities, runtime=runtime, authorization=profile.get('authorization_ref'), scratch=scratch))
         binding_uncertain=False
         try:
+            if managed:
+                require(isinstance(run_terminal, SessionWitness) and
+                        time.monotonic()+CLEANUP_SECONDS < run_terminal.end,
+                        'driver_owner_cleanup_window')
             if profile.get('_observed_home') is True:
                 binding_uncertain=True
                 require(isinstance(run_terminal,SessionWitness) and run_terminal.bridge is not None
@@ -156,8 +164,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                     binding_uncertain=True
                     check_resource()
                     binding_uncertain=False
-                server_deadline = time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS
-                http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"])
+                server_deadline = (run_terminal.end if managed else
+                                   time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS)
+                http = DeadlineHTTP(runtime.url, journal, limits["max_seconds"], limits["max_actions"],
+                                    **({'lifecycle_end': server_deadline} if managed else {}))
                 if check_resource:http.resource_guard=check_resource
                 if isinstance(run_terminal, SessionWitness):
                     http.peer_bridge = run_terminal.bridge
@@ -217,7 +227,8 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
             if clean and not no_creation_sent:
                 try:
                     if check_resource:
-                        limit=min(http.cleanup_limit,http.cleanup_deadline,http.deadline,run_terminal.end)
+                        limit=min(http.cleanup_limit,http.cleanup_deadline,run_terminal.end,
+                                  server_deadline if managed else http.deadline)
                         check_resource(limit)
                     binding = dict(owner=lease.verification_key, endpoint=runtime.url, session=session,
                                    exchange=http.cleanup_exchange)

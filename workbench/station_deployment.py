@@ -19,6 +19,19 @@ import threading
 import time
 
 
+# Upper bound of the dedicated custody_owner.m process, never a grant.
+OWNER_SECONDS = 90
+CLEANUP_SECONDS = 5
+
+
+def check_task_budget(seconds):
+    if not CLEANUP_SECONDS < seconds < OWNER_SECONDS:
+        raise ValueError(
+            f'driver_owner_budget_incompatible: task limits.max_seconds={seconds}; '
+            f'require {CLEANUP_SECONDS} < total < {OWNER_SECONDS} including setup and '
+            f'{CLEANUP_SECONDS}s cleanup; use a separately approved short task (e.g. 60s)')
+
+
 # Immutable private build input: (release verifier digest, station scope digest).
 # Neither includes the as-yet-unbuilt executable. No public enrollment.
 _RELEASE_POLICY = frozenset()

@@ -27,6 +27,7 @@ class FinalizationTests(unittest.TestCase):
         requests=[];phases=[];exit_states=[];peers=[];lock_samples=[];runtime_entries=[]
         observed={}
         if mode.startswith('terminal_'):e.task['limits']['max_seconds']=12;e.write()
+        if mode=='owner_short':e.task['limits']['max_seconds']=60;e.write()
         class Peer(BaseHTTPRequestHandler):
             def respond(self,value):
                 observed[self.command]=self.headers.get('X-Workbench-'+('Create' if self.command=='POST' else 'Cleanup'))
@@ -238,7 +239,12 @@ class FinalizationTests(unittest.TestCase):
                 s.enter_context(patch.object(TransportLedger,'close',close_log))
             for name in ('verify_code','verify_toolchain'):
                 s.enter_context(patch('workbench.driver_session.'+name))
-            s.enter_context(patch('workbench.driver_session.prepare_run_channel',return_value=pending))
+            if mode=='owner_short':
+                from test_owner_budget import local_plan
+                s.enter_context(patch('workbench.local_run_provider._installed_station',
+                                      return_value=local_plan(e.profile)))
+            else:
+                s.enter_context(patch('workbench.driver_session.prepare_run_channel',return_value=pending))
             s.enter_context(patch('workbench.driver_session.ManagedAppium',return_value=Runtime()))
             if mode=='write':
                 original=DeviceLease.write_state
@@ -279,7 +285,7 @@ class FinalizationTests(unittest.TestCase):
             if mode=='lock_expired':
                 self.assertEqual(peers,['checked'])
                 self.assertEqual(requests,[])
-            clean=mode in ('ok','lock_valid','terminal_early','chunk_ok');self.assertEqual(code,0 if clean else 2)
+            clean=mode in ('ok','lock_valid','terminal_early','chunk_ok','owner_short');self.assertEqual(code,0 if clean else 2)
             persisted=json.loads(next(lease.directory.glob('*.state')).read_text())
             if mode in ('seal_before','seal_after','seal_after_io','seal_published'):
                 import subprocess, sys
@@ -412,6 +418,9 @@ except LeaseBlocked as e: print(e)
                 if not clean:
                     self.assertEqual(report['cleanup_errors'][0]['phase'],'resource_binding_exit')
                     self.assertEqual(report['errors'],['first-work' if mode=='both' else 'fixture exit failure'])
+
+    def test_owner_short_task_and_terminal(self):
+        self.exercise('owner_short')
 
     def test_complete_framing_and_delete_status(self):
         for mode in ('short_POST','short_DELETE','accepted','ok'):
