@@ -183,10 +183,18 @@ review.json agree. Verification prints integrity=ok but exits 2 because
 deployment remains withheld; inconsistent inputs exit 1. Neither exit
 authorizes installation. Keep paths, files and private measurements local.
 The digest is an integrity comparison, not an identity or approval.
+Version 2 binds the staging and host build helpers as well as the native
+inputs and frozen modules. The offline compiler reads a checked private
+copy of project sources, not the checkout's native include directory.
+Verification rechecks the original private directory and exactly three
+private files after tool completion. Version 1 digests are not accepted.
 
 With all six tables empty, the plist points only at this exact staged image
 and a non-created staging-local review.sock. This is **not** a registered
-address. Partial enrollment fails staging. Otherwise the listener comes only
+address. Partial enrollment fails staging. Nonempty tables require the full
+client, peer and issuer records, recomputed scope and image pin, independent
+public keys and a verified existing release signature. No hardware handle
+is requested. The listener comes only
 from the sealed policy, cross-checked against the client scope in _PEERS;
 the journal path digest and required schema are bound without opening a DB.
 Neither presence nor a matching path verifies an enrollment or signature.

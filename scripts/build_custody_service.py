@@ -17,7 +17,7 @@ MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
            'custody_receiver','custody_issuer','custody_service')
 
 
-def freeze(header):
+def freeze(header, root=ROOT):
     items = []
     sources = {}
     stdlib = Path(sys.base_prefix).resolve()/'lib/python3.12'
@@ -26,7 +26,7 @@ def freeze(header):
         print('#define WB_DYNLOAD L'+json.dumps(str(stdlib/'lib-dynload')),file=out)
         print('#if !defined(WB_CHECK_SERVICE) && !defined(WB_OWNER_MAIN)',file=out)
         for n,name in enumerate(MODULES):
-            path = ROOT/'workbench'/(name+'.py')
+            path = root/'workbench'/(name+'.py')
             if path.is_symlink() or not path.is_file():
                 raise ValueError('custody_service_source')
             data = path.read_bytes()
@@ -44,30 +44,46 @@ def freeze(header):
     return sources
 
 
-def build(out, *, review_only=False):
+def build(out, *, review=None):
     if (sys.platform!='darwin' or platform.machine()!='arm64' or sys.version_info[:2]!=(3,12)
             or not sys.flags.isolated or not sys.flags.no_site):
         raise SystemExit('requires isolated arm64 macOS CPython 3.12')
+    review_only = review is not None
+    source = review.root if review_only else ROOT
+    mac = source/'adapters/macos'
     out.mkdir(mode=0o700)
     env = {'PATH':'/usr/bin:/bin','LC_ALL':'C','ZERO_AR_DATE':'1'}
     def tool(*args):
+        if review_only:
+            review.check()
         subprocess.run(['/usr/bin/xcrun',*args],env=env,check=True,timeout=45)
+        if review_only:
+            review.check()
     with tempfile.TemporaryDirectory(dir=out if review_only else None) as temp:
         tmp = Path(temp)
         if review_only:
             env['TMPDIR'] = temp
-        sources = freeze(tmp/'custody_frozen.h')
+        header = tmp/'custody_frozen.h'
+        sources = freeze(header,source)
+        if review_only:
+            review.track(header)
         cc = ['clang','-arch','arm64','-Wall','-Werror','-I'+sysconfig.get_path('include'),
               '-I'+temp]
         peer,service = tmp/'peer.o',tmp/'service.o'
-        tool(*cc,'-c',MAC/'custody_receiver.c','-o',peer)
-        tool(*cc,'-c',MAC/'custody_service.c','-o',service)
+        tool(*cc,'-c',mac/'custody_receiver.c','-o',peer)
+        if review_only:
+            review.track(peer)
+        tool(*cc,'-c',mac/'custody_service.c','-o',service)
+        if review_only:
+            review.track(service)
         archive = out/'libWBCustodyService.a'
         tool('libtool','-static','-o',archive,peer,service)
-        (out/'custody_service.h').write_bytes((MAC/'custody_service.h').read_bytes())
+        if review_only:
+            review.track(archive)
+        (out/'custody_service.h').write_bytes((mac/'custody_service.h').read_bytes())
         owner = out/'workbench-custody-owner'
         flags = ['-Wl,-no_adhoc_codesign'] if review_only else []
-        tool(*cc,*flags,'-DWB_OWNER_MAIN','-fobjc-arc',MAC/'custody_owner.m',archive,
+        tool(*cc,*flags,'-DWB_OWNER_MAIN','-fobjc-arc',mac/'custody_owner.m',archive,
              Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
              '-framework','LocalAuthentication','-o',owner)
         if review_only:
