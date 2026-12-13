@@ -1,0 +1,192 @@
+# Lease-bound guest baseline (read only; not session admission)
+
+### Reconcile an orphaned quarantine (original operator only)
+
+`python -m workbench inspect-quarantine --guest-read-config PRIVATE_CONFIG`
+has no ADB, service, session, clear, force or installation path. It acquires
+the *existing* device lock without creating a replacement, rechecks the state
+file identity and exact bytes under that lock, and saves a private sibling
+audit snapshot of the recognized active record. Exit 2 means the quarantine
+remains in force; it is not an application failure or a successful recovery.
+A busy resource is not inspected. The selector locates evidence; it grants
+no authority. Keep the snapshot private.
+
+The legacy active record contains no writer attempt, final event digest or
+operation log. Its modification time can corroborate an operator transcript,
+but cannot authenticate the last writer or establish no session/helper
+side effects. No transition to clean is implemented from this evidence.
+Do not replace the state, change the selector, or treat an absent process
+as a recovery decision. An unknown historical writer is not a permanent veto:
+the alternative is a verified current handoff. The audit now records the
+kernel exclusion check separately from current facts it did not establish.
+It never polls shared services. While holding the existing lock it samples the
+fixed IPv4 ADB port through macOS lsof, without connecting. For a single
+current-user loopback listener only, it checks the exact Qt release, mapped
+executable vnode and listener identity again. The audit stores categories,
+not paths, addresses or PIDs. A no-match is “not visible”, not “not running”.
+Two matching samples are not a continuous ownership proof. The Appium
+runtime selects a separate ephemeral port; its persisted endpoint digest
+is not a current session or forward inventory. A cooperative flock does not cover clients
+outside Workbench. An Appium session list pertains only to the responding
+server; an ADB forward listing does not identify its owner or whether another
+client can replace it. The current helper reader returns presence (owner
+unknown), not a restorable baseline. Until the original operator has trusted,
+generation-bound observations covering the authorized resource, relevant
+session/forwards and helper ownership under the same lock, retain quarantine.
+
+**Current CLI status:** both configuration formats stop before the local
+lease and connection with `guest_original_resource_authority_unavailable`.
+The operator-issued selection records intent, not an independently verified
+issuer-to-original-device binding. The commands below describe the layers;
+do not retry on the phone to resolve this host-side hold. See
+[distribution and authorization findings](driver-darwin-distribution-audit.md).
+
+### Optional exact bundled peer (host validation only)
+
+For narrow-config preflight only, `--guest-qtscrcpy-peer` selects the ADB
+**inside** the upstream QtScrcpy 3.3.3 arm64 release. It neither supplies a
+server address nor changes the resource authorization check. The default
+remains the original pinned SDK. There is no fallback between them. The
+[release asset](https://github.com/barry-ran/QtScrcpy/releases/download/v3.3.3/QtScrcpy-mac-arm64-Qt6.5.3-v3.3.3.dmg)
+has SHA-256 `f3d69030129277a1b86aab28086442deb4c23c20e6af0ea68313c1b553b2e0e3`.
+Only three archive members are pinned (Info.plist, QtScrcpy executable,
+bundled adb), not the whole application's code signature. The installed ADB
+must also pass strict all-architecture Google signature verification and
+match the kernel-observed accepted peer's mapped executable vnode. This is
+not the standalone Google platform-tools distribution.
+
+An independently read private resource-ledger revision is evidence for the
+dispatcher, not a locally authenticated grant to the CLI. The current CLI has
+no registered interface to ask that dispatcher for a one-use decision binding
+the exact ledger revision, selected endpoint, task, package, allowed reads and
+attempt. A private file supplied by the caller, copied page text, or public
+comment is not that interface. Do not serialize the resource into Git, use a
+prior selection as a substitute, or enable the CLI until an actual handoff
+from the established issuer can be independently verified.
+
+For the rev1 handoff the dispatcher has corroborated the owner's selected
+resource; this is human-readable evidence, not a decision the local process
+can authenticate. Before any lock or connection the dispatcher must bind a
+fresh attempt to the exact selected resource, revision, issue, package and
+read-only operation, independently of the caller's profile. A Play listing
+selects an application distribution, not a device, signing-key baseline,
+installed version or grant to start a session. Test the currently delivered
+version separately from historical regression artifacts.
+
+`resource_receipt.py` is a recipient-side host primitive, **not** an
+enabled reader. It verifies a signature over the fixed package-presence
+operation and a fresh local lease challenge, checks expiry again after
+verification, and reserves the nonce durably using the lease's exclusive
+creation primitive. Its tests use disposable synthetic issuers. The CLI
+does not accept signed blobs or verification keys from users. Production
+still needs the authenticated dispatcher handoff before acquiring a lock,
+an independently provisioned issuer identity, and a lock-bound reply from
+that issuer after it compares its own resource record. Any future read must
+use the same unexpired lease and be confined to that single target package;
+the earlier multi-helper baseline is not the authorized operation.
+
+The internal `owned_session(..., guest_transport=broker)` branch acquires a
+real DeviceLease, then calls `broker.claim(immutable_ticket, absolute_deadline)`. The trusted coordinator
+must return the authorized serial, current lease key, positive numeric ADB
+transport ID, a deadline-aware factory and the service owner's single-use
+lifetime object (one ServiceGeneration for all sockets of that generation).
+The owner revokes it before replacing its service. Each nonblocking send and
+revocation use the same lock. A kqueue sample alone has no such authority:
+without a participating owner the macOS reader stops before opening a socket.
+The factory must produce fresh connections to the
+**same authenticated, already running server instance**. A server restart must
+invalidate that factory. Serial/transport IDs alone do not authenticate a peer.
+There is no profile/CLI option for supplying a socket, command or broker.
+
+The reader uses the [AOSP transport-ID selection protocol](https://android.googlesource.com/platform/system/core/+/6ce44041b58fc588f9906e550082b85f1097a981/adb/client/adb_client.cpp)
+and raw shell-v2 stdout/stderr/exit frames. The only queries are the registered
+runner for the fixed Server target and individual pidof queries for the three
+fixed packages. No whole-device inventory, PID persistence, mutation or retry.
+Each fresh socket selects the authorized serial and returns its transport ID
+on that very socket before the query. ID drift stops before sending shell
+bytes. Service frames are submitted once nonblocking, under the lease
+release/finish lock, with a final generation and monotonic deadline check.
+The deadline starts before local lease entry; an expired late broker result
+cannot dispatch. This is not a hard timeout for arbitrary filesystem I/O.
+No PID reported is a point observation, not proof of idleness; any pre-existing
+PID is unattributed. Permission, transport or malformed-response failures leave
+the lease quarantined. Neither an empty listing of processes nor package
+identity verification can promote this read-only branch into a session.
+
+The original operator separately reported the expected runner, no Server/Test
+PID reported and pre-existing Settings of unknown ownership. Those facts belong
+to a returned lease. They are not executable input. A help-command exit 255
+without an exit-info listing is not a permission diagnosis or an exit receipt.
+
+Run `python -m unittest discover -s tests -p test_guest_baseline.py -v`.
+Tests use real locks and local socket pairs with synthetic guest replies. The
+production coordinator socket factory, guest launch-generation identity and
+independent termination tied to that session's DELETE remain outstanding.
+Do not start a helper to test this reader, infer guest exit from a host child,
+or return a trusted terminal receipt from baseline data.
+
+## Explicit Mac CLI read-only preflight
+
+`python -m workbench run --package PACKAGE --device-profile PROFILE --task-config TASK --guest-read-preflight --output OUT`
+or `python -m workbench retest --report REPORT --issue ISSUE --device-profile PROFILE --task-config TASK --guest-read-preflight --output OUT`
+(supply matching rules for an assertion retest). No serial or server address
+override. The private bound profile selects the device; the OS, not the
+profile, identifies the accepted TCP peer. Each connection must belong to
+the same user, same executable vnode as the pinned SDK adb and same process;
+a kernel watch invalidates the scope on exit or exec. Only IPv4 loopback 5037
+is contacted, under the lease, with no discovery, server autostart or restart.
+The serial-specific ADB selection returns the transport ID used for all reads.
+Read success publishes classifications only, returns the read-only lease and
+exits 2 (no UI test). Communication or identity loss after locking quarantines.
+This is distinct from session admission. Linux CI skips the macOS kernel-peer
+test; the synthetic Mac test uses isolated ports and a test executable pin.
+
+## Original operator: generate the narrow configuration instead of a UI profile
+
+First use the original operator's adjudicated one-line serial selection (private
+regular file owned by that operator, no links, mode 0600), pinned SDK location
+and an existing operator-only output directory. Do not pass a credential,
+device ledger or raw device report. This offline initializer does not enumerate
+devices, select a default, create an authorization or contact a server:
+
+    python -m workbench init-guest-read --serial-file "$PRIVATE_SELECTION" --sdk "$SDK" --output "$PRIVATE_DIR/read.json"
+    python -m workbench run --package com.pengyou.cloneapp --guest-read-preflight --guest-read-config "$PRIVATE_DIR/read.json" --output "$OUT"
+    python -m workbench retest --report "$REPORT" --issue "$ISSUE" --guest-read-preflight --guest-read-config "$PRIVATE_DIR/read.json" --output "$OUT"
+
+For a business-assertion retest supply its original matching rules as usual.
+The generated file (0600, no overwrite) binds only this package, task, read
+operation and CTO decision. The SDK digest is independently pinned in code.
+No home anchor, agreement, component-ownership claim or session permission is
+generated. The operator, not the file format, is responsible for issuing the
+selection from the authorized resource record. In preflight the pinned server
+must select the serial and independently return that same serial by transport
+ID before any guest query. This is a transport binding, not device attestation
+or evidence of exclusive ownership. Unknown/mismatched binding stops and
+quarantines the lease. A successful preflight still ends with exit 2 and zero
+UI actions. Session execution does not accept this read-only configuration.
+
+### macOS 37.0.1 provenance (host investigation, no device or service I/O)
+
+The platform payload pin entered local history at `c4e9f182578b6b85bd1b40f4828aee14910b0a82`.
+The preserved reference has 12 regular files: NOTICE.txt, adb, etc1tool,
+fastboot, hprof-conv, lib64/libc++.dylib, make_f2fs, make_f2fs_casefold,
+mke2fs, mke2fs.conf, source.properties and sqlite3. All twelve installed
+payloads match. The extra installed regular file is SDK inventory package.xml
+(revision 37.0.1); it is not a runtime binary. The preserved adb is a separate
+inode, so it cannot substitute for the running image's vnode identity.
+Only for the read-only preflight, the installed payload must reproduce the
+original full release tree pin after separating that single bounded,
+non-executable inventory record. Validate its package/revision and the
+installed adb's strict all-architecture Google code signature in that case.
+Session/toolchain pins and kernel peer checks stay unchanged.
+
+[Original cask manifest](https://github.com/Homebrew/homebrew-cask/blob/bb4b2aebdeb719308d9f2c0c2f5f0c4480879f4e/Casks/a/android-platform-tools.rb)
+records Darwin archive SHA-256 `7d009f4fb1a70ecaa52937ef4d68f5180c9578e9502fb985f000b50e01b4c9e2`;
+[revised manifest](https://github.com/Homebrew/homebrew-cask/blob/2c260110e51e945fb97bf7ec263db3c1d9a6d6ae/Casks/a/android-platform-tools.rb)
+records `ee39ad5967e95c2a07f04dbcbde96b1a0c916ba376096db5d2f498b7727a5d1d`.
+The independently retrieved Google versioned ZIP matches the latter. Nine
+binary file digests differ from the preserved payload; the two adb signatures
+have different signing timestamps but identical arm64 and x86_64 CodeDirectory
+hashes. This is not an approval for either arbitrary same-version builds or
+the revised archive: only the original pinned payload is accepted. The older
+ZIP itself was not obtained; historical archive digest is manifest evidence.

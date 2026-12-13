@@ -1,7 +1,10 @@
 """Render an Android test run as a machine-readable record and two local reports."""
 
 import json
+import os
 import re
+import sys
+import tempfile
 import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -87,7 +90,37 @@ def _attempt_line(i, item):
     return " · ".join(parts)
 
 
-def _coverage(folder, data):
+def _trace_lines(trace):
+    lines = ["", "## 同会话观察顺序", "",
+             "仅记录目标应用可见控件的结构投影；窗口像素归属未证，未截图。"
+             "动作确认与后续观察分列，因果未证。", ""]
+    for event in trace['events']:
+        seq = _literal(event['seq'])
+        if event['kind']=='snapshot':
+            home = {True:' · 首页匹配', False:' · 与首页不符'}.get(event.get('home_verified'),'')
+            lines.append(f"- {seq} 观察 {_literal(event['links']['inventory'])}{home} · "
+                         f"结构 XML 摘要 {_literal(event['sha256'])}")
+        elif event['kind'] in ('execution_unknown','not_sent'):
+            from .observed_trace import delivery_label
+            inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
+            physical = _literal(event['dispatch_id']) if event.get('dispatch_id') else '无动作 HTTP 编号'
+            lines.append(f"- {seq} {_literal(event['operation'])} {physical} · "
+                         f"前序观察 {_literal(event['source_observation'])} · "
+                         f"{delivery_label(event)} · {inner}")
+        elif event['kind']=='acknowledged':
+            nxt = event['next_observation']
+            after = '后续页面待证' if nxt is None else '随后观察 '+_literal(nxt)
+            lines.append(f"- {seq} {_literal(event['operation'])} 获确认 "
+                         f"{_literal(event['dispatch_id'])} · 前序观察 "
+                         f"{_literal(event['source_observation'])} · {after}")
+    if trace.get('accounting_errors'):
+        from .observed_trace import action_error_lines
+        lines.extend(action_error_lines(trace))
+        lines.append('动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。')
+    return lines
+
+
+def _coverage(folder, data, *, html_ready=False):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
@@ -103,6 +136,10 @@ def _coverage(folder, data):
     if exploration.get("limits"):
         lines.append("运行预算：" + "，".join(f"{_literal(LIMITS.get(k, k))} {_literal(v)}"
                                               for k, v in exploration["limits"].items()) + "。")
+    if data.get('observed_trace'):
+        if html_ready:
+            lines += ['', '[查看同会话结构证据](observed-home.html)']
+        lines += _trace_lines(data['observed_trace'])
     lines += ["", "## 业务功能验证", ""]
     if not rules:
         lines.append("暂无业务规则结果。")
@@ -196,3 +233,44 @@ def write_report(folder, data):
         for path in created:
             path.unlink(missing_ok=True)
         raise
+    if not data.get('observed_trace'):
+        return
+    # The core reports are complete. Only publish the optional link after
+    # the HTML has closed successfully. Never roll back original facts.
+    phase='observed_html'
+    try:
+        from .observed_html import render
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            page=Path(temp)/'observed-home.html'
+            page.write_text(render(data),encoding='utf-8',newline='\n')
+            os.link(page,folder/page.name)
+            phase='coverage_link'
+            md=Path(temp)/'coverage.md'
+            md.write_text('\n'.join(_coverage(folder,data,html_ready=True)).rstrip()+'\n',
+                          encoding='utf-8',newline='\n')
+            os.replace(md,folder/md.name)
+    except (Exception,KeyboardInterrupt) as exc:
+        error=dict(phase=phase,type=type(exc).__name__)
+        diagnostics=[(phase,error['type'])]
+        try:
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                sidecar=Path(temp)/'report-errors.json'
+                sidecar.write_text(json.dumps([error]),encoding='utf-8')
+                os.link(sidecar,folder/sidecar.name)
+        except (Exception,KeyboardInterrupt) as secondary:
+            diagnostics.append(('diagnostic_write_failed',type(secondary).__name__))
+        # TextIOWrapper may retain a failed write and try again at interpreter
+        # shutdown, replacing the actual exit status with 120. Do not enqueue
+        # these optional lines in the process stderr buffer or flush other work.
+        try:
+            message=''.join(f'derived_report_error: {stage} {kind}\n' for stage,kind in diagnostics)
+            try:
+                fd=sys.stderr.fileno()
+            except (AttributeError,OSError):
+                sys.stderr.write(message)  # e.g. a caller's StringIO capture
+            else:
+                os.write(fd,message.encode('ascii','backslashreplace'))
+        except (Exception,KeyboardInterrupt):
+            pass
+        if isinstance(exc,KeyboardInterrupt):
+            raise

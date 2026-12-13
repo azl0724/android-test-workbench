@@ -3,8 +3,10 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+from os import write as _write_receipt_bytes
 from pathlib import Path
 import re
+import subprocess
 import sys
 from uuid import uuid4
 import xml.etree.ElementTree as ET
@@ -35,6 +37,27 @@ def bounds(lo, hi):
 def parser():
     p = argparse.ArgumentParser(description="Android 黑盒功能探索、业务验证和问题复测")
     commands = p.add_subparsers(dest="command", required=True)
+    recover=commands.add_parser('inspect-quarantine',help='在原恢复锁下保存私有证据；不解除隔离')
+    recover.add_argument('--guest-read-config',type=Path,required=True)
+    reads=recover.add_mutually_exclusive_group()
+    reads.add_argument('--attended-resource-nomination',action='store_true',
+                       help='新系统确认：在原恢复锁内仅核对机主指认与现存传输；不建会话')
+    reads.add_argument('--attended-helper-signals',action='store_true',
+                       help='同锁在场确认一次：只观察三个固定助手名的 PID 信号，不确认归属或解除隔离')
+    reads.add_argument('--observe-automation-process',action='store_true',
+                       help='同锁被动核对默认自动化监听进程；不请求服务或设备')
+    reads.add_argument('--attended-launcher-component',action='store_true',
+                       help='本机在场单次查询：仅当前 Android 用户 0 的固定包桌面组件')
+    reads.add_argument('--observe-selected-transport',action='store_true',
+                       help='同锁仅记录现存 ADB 服务的单连接选择回执；不发送设备命令')
+    reads.add_argument('--read-installed-identity',action='store_true',
+                         help='仅向受信调度器申请固定包当前用户的身份字段；不会启动应用或解封')
+    reads.add_argument('--attended-installed-identity',action='store_true',
+                       help='候选：仅在已绑定通道和原恢复锁内申请 macOS 本人在场的单次读取')
+    init = commands.add_parser('init-guest-read',help='初始化原机 Clone App 专用只读配置（不连接设备）')
+    init.add_argument('--serial-file',type=Path,required=True,help='原操作者已核定的私有单行设备选择文件')
+    init.add_argument('--sdk',type=Path,required=True)
+    init.add_argument('--output',type=Path,required=True,help='私有目录中的新配置文件')
     run = commands.add_parser("run", help="探索已安装应用，可附加业务规则")
     run.add_argument("--package", required=True)
     run.add_argument("--check-saved-item", metavar="TITLE",
@@ -50,6 +73,15 @@ def parser():
     compare.add_argument("--current", type=Path, required=True)
     compare.add_argument("--output", type=Path, required=True, help="独立的空输出目录")
     for cmd in (run, replay):
+        cmd.add_argument('--guest-read-config',type=Path,help='仅限只读预检的私有配置')
+        cmd.add_argument('--guest-qtscrcpy-peer',action='store_true',
+                         help='仅核对固定 QtScrcpy 3.3.3 arm64 内含的 ADB；不是设备授权')
+        cmd.add_argument("--guest-read-preflight", action="store_true",
+                         help="只核对受控 Mac 既有 ADB 基线，出报告后停止，不建会话")
+        cmd.add_argument("--driver-route", choices=("A","B"), default="B",
+                         help="A: 专用官方驱动（当前策略冲突，启动前停止）；B: 既有保护型入口")
+        cmd.add_argument("--device-profile", type=Path, help="私有且明确绑定任务的驱动配置")
+        cmd.add_argument("--task-config", type=Path, help="绑定目标、授权引用与运输预算")
         cmd.add_argument("--rules", type=Path, help="业务规则 JSON")
         cmd.add_argument("--serial", help="ADB 设备序列号")
         cmd.add_argument("--repeats", type=bounds(1, 20), default=1, help="业务规则或问题的复测次数")
@@ -82,6 +114,9 @@ class Evidence:
         self.count = 0
 
     def __call__(self, label, xml=None):
+        if getattr(self.device,'observed_home',False) is True:
+            self.notes.append("本轮仅保存已观察的结构投影，未另读页面或采集屏幕像素。")
+            return []
         self.count += 1
         prefix = f"{self.count:03}-" + re.sub(r"[^A-Za-z0-9_-]", "-", label)[:70]
         paths = []
@@ -112,6 +147,12 @@ class Evidence:
 def status(data):
     if data["errors"]:
         return 2
+    exploration=data["exploration"]
+    if (data.get('environment',{}).get('start_mode')=='observed_home'
+            and exploration.get('limits',{}).get('max_actions')==1
+            and not any(row.get('return_observation',{}).get('home_observed') is True
+                        for row in exploration['coverage'])):
+        return 2
     if data["issues"]:
         return 1
     if any(rule["status"] in {"blocked", "mixed"} for rule in data["validation"]["coverage"]):
@@ -141,7 +182,7 @@ def execute(args, device_factory=AndroidDevice):
     if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*", package):
         raise ValueError("请输入有效的 Android 包名")
     root = args.output / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:12])
-    root.mkdir(parents=True, exist_ok=False)
+    root.mkdir(parents=True, exist_ok=False, mode=0o700)
     result = dict(schema=1, started_at=now(), package=package, environment={}, mode=args.command,
                   exploration=dict(pages=[], coverage=[], issues=[]), validation=dict(coverage=[], issues=[]),
                   issues=[], errors=[], evidence_notes=[], rule_hashes={r["id"]:fingerprint(r) for r in rules})
@@ -149,8 +190,63 @@ def execute(args, device_factory=AndroidDevice):
         result["baseline"] = {"issue": args.issue, "started_at": old.get("started_at"),
                               "version": old.get("environment", {}).get("version")}
     try:
+        narrow=getattr(args,'guest_read_config',None)
+        qt_peer=getattr(args,'guest_qtscrcpy_peer',False)
+        if qt_peer and not (narrow and getattr(args,'guest_read_preflight',False)):
+            raise ValueError('guest_qt_preflight_scope_required')
+        if narrow and not getattr(args,'guest_read_preflight',False):
+            raise ValueError('guest_read_config_preflight_only')
+        if getattr(args,'driver_route','B') == 'A':
+            raise ValueError('driver_route_a_not_admitted: official UiAutomator2 8.7.3 requests global '
+                             'policy changes on API >=28; no device queried or session created')
+        if getattr(args,'guest_read_preflight',False):
+            if (args.serial or getattr(args,'check_saved_item',None) or
+                    (bool(args.device_profile or args.task_config) if narrow else
+                     not (args.device_profile and args.task_config))):
+                raise ValueError('driver_explicit_scope_required')
+            from .driver_entry import load_scope
+            from .mac_guest_preflight import read_preflight
+            try:
+                if narrow:
+                    from .reader_config import load
+                    profile,limits=load(narrow,package)
+                else:
+                    profile,limits=load_scope(package,args.device_profile,args.task_config)
+                from .reader_config import verify_original_resource
+                verify_original_resource(package,profile)
+                facts=read_preflight(profile,limits,qt_release=True) if qt_peer else read_preflight(profile,limits)
+            except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                raise ValueError('guest_preflight_io_unverified') from exc
+            result['guest_read_preflight']={'packages':facts,'session_created':False}
+            raise ValueError('guest_read_preflight_only: no session created')
+        if getattr(args, 'device_profile', None) or getattr(args, 'task_config', None):
+            if not args.device_profile or not args.task_config or args.serial or getattr(args,'check_saved_item',None):
+                raise ValueError('driver_explicit_scope_required')
+            if issue is not None and issue['kind'] != 'business_assertion':
+                raise ValueError('driver_fault_evidence_unavailable')
+            from .driver_entry import ScopedLegacyDevice
+            # This public embedded host has a station module but no custodian.
+            # Fail before consulting real operator state; a provisioned host
+            # still traverses all original resource and exclusive lease gates.
+            if '_workbench_station_v1' in sys.builtin_module_names:
+                from .station_deployment import _builtin, _NAME
+                if _builtin(_NAME).custodian_linked() is not True:
+                    raise ValueError('station_custodian_not_linked')
+            def device_factory(package, serial=None):
+                device = ScopedLegacyDevice(package,args.device_profile,args.task_config,
+                                            root.with_name(root.name+'-driver-private'))
+                device.validate_rules(rules)
+                device.validate_start(args,rules)
+                device.profile['_invocation']=dict(command=args.command,repeats=args.repeats,
+                    issue=fingerprint(issue),rules=fingerprint(rules),limits=dict(device.limits),
+                    exploration=[args.max_pages,args.max_depth,args.max_actions] if args.command=='run' else None)
+                return device
+        if device_factory is AndroidDevice:
+            raise ValueError('driver_lifecycle_unverified: no session created')
         with device_factory(package, serial=args.serial) as device:
             result["environment"] = dict(device.metadata)
+            if getattr(device,'observed_home',False) is True:
+                result['observed_trace'] = device.observer.trace.report
             capture = Evidence(root, device)
             result["evidence_notes"] = capture.notes
             if args.command == "run":
@@ -178,6 +274,28 @@ def execute(args, device_factory=AndroidDevice):
                     result["validation"][field].extend(checked[field])
     except (Exception, KeyboardInterrupt) as error:
         result["errors"].append(str(error) or type(error).__name__)
+        if getattr(error,'driver_provider_release',None):
+            # Reservation release is independent of local lease quarantine.
+            result['provider_release'] = error.driver_provider_release
+            result['cleanup_status'] = dict(clean=False,quarantined=True)
+        if getattr(error,'driver_cleanup_errors',None):
+            result['cleanup_errors'] = error.driver_cleanup_errors
+        if getattr(error,'driver_cleanup_status',None):
+            result['cleanup_status'] = error.driver_cleanup_status
+    # A context exit may itself raise after reconciliation. Keep the actual
+    # verdict even then; never overwrite an exception's quarantine decision.
+    if 'observed_trace' in result:
+        trace=result['observed_trace']
+        for action in reversed(trace.get('action_errors',())):
+            reason=action['reason']
+            if reason not in result['errors']:
+                result['errors'].insert(0,reason)
+        for detail in trace.get('accounting_errors',()):
+            if detail not in result.setdefault('cleanup_errors',[]):
+                result['cleanup_errors'].append(detail)
+        status_receipt = getattr(device, 'state', {}).get('cleanup_status')
+        if status_receipt:
+            result['cleanup_status'] = {**status_receipt, **result.get('cleanup_status', {})}
     result["issues"] = result["exploration"]["issues"] + result["validation"]["issues"]
     result["finished_at"] = now()
     result["exit_code"] = status(result)
@@ -195,6 +313,54 @@ def execute(args, device_factory=AndroidDevice):
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
+        if args.command=='inspect-quarantine':
+            from .reader_config import load,PACKAGE
+            from .device_lease import DeviceLease,LeaseBlocked
+            from .lease_recovery import inspect_quarantine
+            try:
+                profile,_=load(args.guest_read_config,PACKAGE)
+                reason=inspect_quarantine(DeviceLease(profile['serial']),
+                                          nomination=profile['serial'] if args.attended_resource_nomination else None,
+                                          helper_serial=profile['serial'] if args.attended_helper_signals else None,
+                                          observe_process=args.observe_automation_process,
+                                          read_installed_identity=args.read_installed_identity,
+                                          component_serial=profile['serial'] if args.attended_launcher_component else None,
+                                          selection_serial=profile['serial'] if args.observe_selected_transport else None,
+                                          attended_serial=profile['serial'] if args.attended_installed_identity else None)
+                if args.attended_launcher_component:
+                    from .component_journal import ComponentDecision
+                    if not isinstance(reason,ComponentDecision):raise ValueError('component_decision_missing')
+                    # Separate private result stream. No positive opening
+                    # is printed until the journal decision has succeeded.
+                    try:
+                        # Drain prior buffered I/O before releasing anything.
+                        # One unbuffered fd write of the very bytes interpreted
+                        # by the journal: no text codec, BOM, or later flush.
+                        sys.stdout.flush()
+                        data=reason.receipt
+                        if _write_receipt_bytes(sys.stdout.fileno(),data)!=len(data):
+                            raise OSError('short binary receipt')
+                    except (OSError,ValueError,KeyboardInterrupt):
+                        phase=reason.outcome['send_phase']
+                        if phase=='confirmed':phase='committed_unconfirmed'
+                        print('quarantine_retained: component_receipt_delivery_unknown; send_phase='+phase,file=sys.stderr)
+                        return 2
+                    reason=reason.outcome.get('reason','launcher_component_observed')
+                summary='；部分观察：包名、入口、版本已获取；桌面标签未获取' if reason=='identity_partial_launcher_label_unavailable' else ''
+                print('quarantine_retained: '+reason+summary,file=sys.stderr)
+            except LeaseBlocked as exc:print(str(exc),file=sys.stderr)
+            except (OSError,ValueError,TypeError,KeyError):print('lease_recovery_input_unavailable',file=sys.stderr)
+            return 2
+        if args.command=='init-guest-read':
+            from .reader_config import initialize
+            try:
+                initialize(args.serial_file,args.sdk,args.output)
+            except (ValueError,OSError) as exc:
+                print('guest_read_config_exists' if isinstance(exc,FileExistsError)
+                      else 'guest_read_config_init_failed',file=sys.stderr)
+                return 2
+            print('guest_read_config_created: no connection or session')
+            return 0
         if args.command == "compare":
             from .compare import execute_compare
             code, folder = execute_compare(args)
