@@ -135,6 +135,29 @@ no second call or shutdown of an interpreter with pending work. A completed
 drain is not a device receipt. The linked `check-custody-service --check-service`
 has no issuer or socket and checks only the public unenrolled path.
 
+**Durable owner entry.** The same archive also exports
+`WBRunCustodyOwner(issuer, end)` for a dedicated isolated main interpreter
+registered as above. It consumes one already provisioned nonblocking
+launchd socket named WorkbenchCustody. The same sealed AF_UNIX path,
+directory and peer checks apply. No job creation or activation from CLI
+arguments. Both entry points require the same independently approved
+reserve/redeem/cancel capability. A pre-existing signed owner must supply
+it; this library has no signing key or key lookup.
+
+Seal `custody_receiver._JOURNALS[policy]` to a durable owner-private
+absolute canonical file (0600 in a 0700 directory, local filesystem).
+Provision once using custody_journal.initialize on a fresh path; never
+replace or reinitialize on restart. The service opens only an existing
+database. Keep it protected against deletion, rollback and other writers
+across upgrades. No ledger entry is permission. The owner commits intent
+and lease digests before issuer dispatch, consumes redemption once and
+persists a stop before external cancellation. Ambiguous dispatch is spent,
+not confirmation. On loss or restart, never resume a previous grant;
+the independently authenticated owner remains responsible for fencing
+outstanding work. A pending external operation must honor cancellation
+even if its callback starts after the fence. Private preconditions absent:
+`check-custody-service --check-owner` exits 2 before listener acquisition.
+
 The private build target is
 `python3.12 -I -S scripts/build_station_host.py --link-exchange INPUTS DEST`.
 It links, but does not run, install or approve, an unsigned non-executable

@@ -80,7 +80,7 @@ def _serve(accept, handle, end):
     return True
 
 
-def run(issuer, listener, end):
+def _prepare(issuer, end):
     if len(_RELEASE_POLICY)!=1 or len(_CLIENTS)!=1 or len(_LISTENERS)!=1:
         raise ValueError('custody_service_not_enrolled')
     policy, = _RELEASE_POLICY
@@ -89,8 +89,27 @@ def run(issuer, listener, end):
              and 0<end-time.monotonic()<=threading.TIMEOUT_MAX)
     path = _LISTENERS[policy]
     receiver = Receiver(policy,issuer)
-    original = _listener(listener,path)
+    receiver.journal.preflight(end)
     _require(_once.acquire(blocking=False))
+    return path,receiver
+
+
+def run_owner(issuer, take_listener, end):
+    path,receiver = _prepare(issuer,end)
+    _require(time.monotonic()<end)
+    with take_listener() as listener:
+        # socket.fromfd duplicates the already nonblocking launchd FD.
+        listener.setblocking(False)
+        return _run(receiver,listener,path,end)
+
+
+def run(issuer, listener, end):
+    path,receiver = _prepare(issuer,end)
+    return _run(receiver,listener,path,end)
+
+
+def _run(receiver,listener,path,end):
+    original = _listener(listener,path)
 
     def accept(timeout):
         if not select.select([listener],[],[],timeout)[0]:

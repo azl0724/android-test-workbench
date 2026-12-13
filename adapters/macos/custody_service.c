@@ -2,6 +2,9 @@
 #include "custody_service.h"
 #include "custody_frozen.h"
 #include <unistd.h>
+#include <launch.h>
+#include <fcntl.h>
+#include <sys/socket.h>
 
 #ifndef WB_CHECK_SERVICE
 PyMODINIT_FUNC PyInit__workbench_custody_peer_v1(void);
@@ -23,7 +26,40 @@ int WBRegisterCustodyService(void) {
     return 0;
 }
 
-PyObject *WBRunCustodyService(PyObject *issuer, PyObject *listener, double end) {
+/* Only handed to the frozen owner after registration. No bind, discovery,
+ * caller-selected descriptor or launchd job manipulation. */
+static PyObject *take_listener(PyObject *self, PyObject *unused) {
+    int *fds = NULL;
+    size_t count = 0;
+    int err = launch_activate_socket("WorkbenchCustody", &fds, &count);
+    if (err) {
+        errno = err;
+        return PyErr_SetFromErrno(PyExc_OSError);
+    }
+    PyObject *result = NULL;
+    if (count==1) {
+        struct sockaddr_storage addr;
+        socklen_t len = sizeof(addr);
+        int flags = fcntl(fds[0], F_GETFL), type = 0;
+        socklen_t size = sizeof(type);
+        if (flags>=0 && (flags & O_NONBLOCK) &&
+            getsockopt(fds[0],SOL_SOCKET,SO_TYPE,&type,&size)==0 && type==SOCK_STREAM &&
+            getsockname(fds[0],(struct sockaddr *)&addr,&len)==0 && addr.ss_family==AF_UNIX) {
+            PyObject *module = PyImport_ImportModule("socket");
+            if (module) {
+                result = PyObject_CallMethod(module,"fromfd","iii",fds[0],AF_UNIX,SOCK_STREAM);
+                Py_DECREF(module);
+            }
+        }
+    }
+    for (size_t i=0;i<count;i++) close(fds[i]);
+    free(fds);
+    if (!result && !PyErr_Occurred())
+        PyErr_SetString(PyExc_ValueError,"custody_owner_listener");
+    return result;
+}
+
+static PyObject *run_service(PyObject *issuer, PyObject *listener, double end, int managed) {
     if (owner!=getpid() || PyImport_FrozenModules!=modules ||
         !issuer || !listener || PyInterpreterState_Get()!=PyInterpreterState_Main()) {
         PyErr_SetString(PyExc_ValueError,"custody_service_embedding");
@@ -51,15 +87,30 @@ PyObject *WBRunCustodyService(PyObject *issuer, PyObject *listener, double end) 
     }
     PyObject *service = PyImport_ImportModule("workbench.custody_service");
     if (!service) return NULL;
-    PyObject *result = PyObject_CallMethod(service,"run","OOd",issuer,listener,end);
+    PyObject *result = PyObject_CallMethod(service,managed ? "run_owner" : "run",
+                                           "OOd",issuer,listener,end);
     Py_DECREF(service);
+    return result;
+}
+
+PyObject *WBRunCustodyService(PyObject *issuer, PyObject *listener, double end) {
+    return run_service(issuer,listener,end,0);
+}
+
+PyObject *WBRunCustodyOwner(PyObject *issuer, double end) {
+    static PyMethodDef method = {"take_listener",take_listener,METH_NOARGS,NULL};
+    PyObject *take = PyCFunction_New(&method,NULL);
+    if (!take) return NULL;
+    PyObject *result = run_service(issuer,take,end,1);
+    Py_DECREF(take);
     return result;
 }
 
 #else
 /* Public build check only. No incoming descriptor, issuer or command. */
 int main(int argc,char **argv) {
-    if (argc!=2 || strcmp(argv[1],"--check-service") || WBRegisterCustodyService()) return 2;
+    if (argc!=2 || (strcmp(argv[1],"--check-service") && strcmp(argv[1],"--check-owner"))
+        || WBRegisterCustodyService()) return 2;
     PyConfig config;
     PyConfig_InitIsolatedConfig(&config);
     config.site_import = 0;
@@ -70,7 +121,8 @@ int main(int argc,char **argv) {
         || PyStatus_Exception(PyWideStringList_Append(&config.module_search_paths,WB_DYNLOAD))
         || PyStatus_Exception(Py_InitializeFromConfig(&config))) return 2;
     PyConfig_Clear(&config);
-    PyObject *result = WBRunCustodyService(Py_None,Py_None,0.0);
+    PyObject *result = !strcmp(argv[1],"--check-owner") ? WBRunCustodyOwner(Py_None,0.0)
+                                                        : WBRunCustodyService(Py_None,Py_None,0.0);
     if (!result) {
         PyObject *error = PyErr_GetRaisedException();
         PyObject *msg = error ? PyObject_Str(error) : NULL;

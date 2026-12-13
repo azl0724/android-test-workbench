@@ -13,7 +13,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 MAC = ROOT/'adapters/macos'
 MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
-           'station_receipt','device_lease','custody_server','custody_receiver','custody_service')
+           'station_receipt','device_lease','custody_server','custody_journal',
+           'custody_receiver','custody_service')
 
 
 def freeze(header):

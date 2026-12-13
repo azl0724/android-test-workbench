@@ -6,3 +6,6 @@
  * exclusively from the trusted embedding process. NULL means an error. */
 int WBRegisterCustodyService(void);
 PyObject *WBRunCustodyService(PyObject *issuer, PyObject *listener, double end);
+/* Same exclusive interpreter. Takes only the owner's preconfigured
+ * WorkbenchCustody launchd listener after enrollment checks. */
+PyObject *WBRunCustodyOwner(PyObject *issuer, double end);

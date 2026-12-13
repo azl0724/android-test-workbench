@@ -17,6 +17,7 @@ import time
 
 from . import station_deployment as dep, station_receipt
 from .custody_server import advance
+from .custody_journal import Journal
 from .device_lease import DeviceLease, operator_root
 
 
@@ -24,6 +25,7 @@ from .device_lease import DeviceLease, operator_root
 # policy -> (client uid, client CDHash, approved host SHA256, resource,
 #            exact grant, issuer public PEM). No public client is enrolled.
 _CLIENTS = {}
+_JOURNALS = {}  # same sealed policy -> private, pre-initialized owner database
 _NATIVE = '_workbench_custody_peer_v1'
 
 
@@ -172,6 +174,8 @@ class Receiver:
         BuiltinImporter.exec_module(module)
         self.identity = module.identity
         self.issuer = issuer
+        _check(policy in _JOURNALS)
+        self.journal = Journal(_JOURNALS[policy])
         _check(all(callable(getattr(issuer,name,None)) for name in ('reserve','redeem','cancel')))
         self.pid = os.getpid()
         self.lock = threading.Lock()
@@ -204,8 +208,14 @@ class Receiver:
                 _live(row,body,end)
             with self._locked(end):
                 self.attempt.begin(op,binding,proof)
+                claim = self.journal.start(op,row[13],body,proof,end)
             # Only the decision was serialized. Cancel must be able to fence
             # a blocked call; independent issuer cancellation is by intent.
+            if op!=2:
+                _live(row,body,end)
+            with self._locked(end):
+                _check(self.attempt.stage==('pending','consuming','stopping')[op])
+                self.journal.dispatch(op,claim,end)
             dep._budget(end)
             if op==0:
                 reply = self.issuer.reserve(body,end)
@@ -219,7 +229,11 @@ class Receiver:
             wire = struct.pack('!4sBH',b'WBA1',op,len(reply))+reply
             peer.setblocking(False)
             with self._locked(end):
+                self.journal.complete(op,claim,reply,end)
+                if op!=2:
+                    _live(row,body,end)
+                with self.journal.delivery(op,claim,end):
+                    dep._budget(end)
+                    _check(peer.send(wire)==len(wire))
                 self.attempt.commit(op,binding,reply)
-                dep._budget(end)
-                _check(peer.send(wire)==len(wire))
             return op
