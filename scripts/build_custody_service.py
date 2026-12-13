@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAC = ROOT/'adapters/macos'
 MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
            'station_receipt','device_lease','custody_server','custody_journal',
-           'custody_receiver','custody_service')
+           'custody_receiver','custody_issuer','custody_service')
 
 
 def freeze(header):
@@ -23,7 +23,7 @@ def freeze(header):
     with header.open('x',encoding='ascii') as out:
         print('#define WB_STDLIB L'+json.dumps(str(stdlib)),file=out)
         print('#define WB_DYNLOAD L'+json.dumps(str(stdlib/'lib-dynload')),file=out)
-        print('#ifndef WB_CHECK_SERVICE',file=out)
+        print('#if !defined(WB_CHECK_SERVICE) && !defined(WB_OWNER_MAIN)',file=out)
         for n,name in enumerate(MODULES):
             path = ROOT/'workbench'/(name+'.py')
             if path.is_symlink() or not path.is_file():
@@ -63,7 +63,11 @@ def build(out):
         check = out/'check-custody-service'
         tool(*cc,'-DWB_CHECK_SERVICE',MAC/'custody_service.c',archive,Path(sys.base_prefix)/'Python',
              '-framework','Security','-framework','CoreFoundation','-o',check)
-        for file in (archive,check):
+        owner = out/'workbench-custody-owner'
+        tool(*cc,'-DWB_OWNER_MAIN','-fobjc-arc',MAC/'custody_owner.m',archive,
+             Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
+             '-framework','LocalAuthentication','-o',owner)
+        for file in (archive,check,owner):
             print(file.name,'sha256',hashlib.sha256(file.read_bytes()).hexdigest())
 
 

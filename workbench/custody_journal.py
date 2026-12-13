@@ -80,12 +80,14 @@ class Journal:
             db.execute('COMMIT')
             self._current(end)
 
-    def start(self,op,lease,body,proof,end):
+    def start(self,op,lease,body,proof,end,*,guard=None):
         # The key is the verified lease, not the nonce: a new intent cannot
         # reserve the same lease a second time. The body includes its resource.
         key, intent = _sha(lease.encode('ascii')), _sha(body)
         with self._transaction(end) as db:
             row = db.execute('SELECT intent,stage,proof FROM attempts WHERE lease=?',(key,)).fetchone()
+            if guard is not None:
+                guard()
             if op==0:
                 _require(row is None)
                 db.execute("INSERT INTO attempts VALUES (?,?,'reserving',NULL)",(key,intent))
@@ -103,22 +105,26 @@ class Journal:
                     db.execute("UPDATE attempts SET stage='stopping',proof=NULL WHERE lease=?",(key,))
         return key,intent
 
-    def dispatch(self,op,claim,end):
+    def dispatch(self,op,claim,end,*,guard=None):
         # Recheck after lease I/O, including a stop from a different process.
         # This transition is the one irrevocable issuer submission point.
         with self._transaction(end) as db:
             stage = ('reserving','consuming','stopping')[op]
+            if guard is not None:
+                guard()
             result = db.execute('UPDATE attempts SET stage=? '
                                 'WHERE lease=? AND intent=? AND stage=?',
                                 (stage+'-committed',*claim,stage))
             _require(result.rowcount==1)
 
-    def complete(self,op,claim,reply,end):
+    def complete(self,op,claim,reply,end,*,guard=None):
         # Called only after independent reply verification. No rollback to
         # an eligible state on loss, cancellation or interrupted delivery.
         pending, final = (('reserving','reserved'),('consuming','consumed'),
                           ('stopping','stopped'))[op]
         with self._transaction(end) as db:
+            if guard is not None:
+                guard()
             result = db.execute('UPDATE attempts SET stage=?,proof=? '
                                 'WHERE lease=? AND intent=? AND stage=?',
                                 (final,_sha(reply) if op==0 else None,*claim,pending+'-committed'))

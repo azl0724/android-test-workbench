@@ -87,7 +87,8 @@ static PyObject *run_service(PyObject *issuer, PyObject *listener, double end, i
     }
     PyObject *service = PyImport_ImportModule("workbench.custody_service");
     if (!service) return NULL;
-    PyObject *result = PyObject_CallMethod(service,managed ? "run_owner" : "run",
+    const char *method = managed==2 ? "run_product" : managed ? "run_owner" : "run";
+    PyObject *result = PyObject_CallMethod(service,method,
                                            "OOd",issuer,listener,end);
     Py_DECREF(service);
     return result;
@@ -97,13 +98,21 @@ PyObject *WBRunCustodyService(PyObject *issuer, PyObject *listener, double end) 
     return run_service(issuer,listener,end,0);
 }
 
-PyObject *WBRunCustodyOwner(PyObject *issuer, double end) {
+static PyObject *run_managed(PyObject *issuer, double end, int managed) {
     static PyMethodDef method = {"take_listener",take_listener,METH_NOARGS,NULL};
     PyObject *take = PyCFunction_New(&method,NULL);
     if (!take) return NULL;
-    PyObject *result = run_service(issuer,take,end,1);
+    PyObject *result = run_service(issuer,take,end,managed);
     Py_DECREF(take);
     return result;
+}
+
+PyObject *WBRunCustodyOwner(PyObject *issuer, double end) {
+    return run_managed(issuer,end,1);
+}
+
+PyObject *WBRunProductOwner(PyObject *hardware, double end) {
+    return run_managed(hardware,end,2);
 }
 
 #else

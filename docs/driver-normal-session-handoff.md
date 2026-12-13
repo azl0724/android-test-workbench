@@ -135,6 +135,30 @@ no second call or shutdown of an interpreter with pending work. A completed
 drain is not a device receipt. The linked `check-custody-service --check-service`
 has no issuer or socket and checks only the public unenrolled path.
 
+**Dedicated executable.** The service build now links a no-argument
+`workbench-custody-owner` alongside the embedding archive. Its isolated
+main imports only the frozen product and interpreter libraries. No issuer
+or listener argument is accepted. The public build stops with
+`custody_service_not_enrolled` before any hardware or listener lookup.
+
+The private executable additionally requires a sealed, independently
+approved custody_issuer._OWNER entry for the exact release policy:
+release public PEM and detached release signature, existing hardware
+application tag, exact command and normalized intent digest, and a positive
+maximum run duration in ns. Review those inputs and the final owner image
+independently; the launcher release signature does not approve the owner.
+The hardware path is limited to an already authorized noninteractive
+P-256 Secure Enclave reference matching the exact enrolled public point.
+No key creation, import, export of private bytes, prompt or fallback.
+RSA-only enrollment needs a separately approved implementation.
+
+Receiver authenticates the client and checks the actual lease; the journal
+commits the operation before OwnerIssuer consumes the approved signing
+capability. It signs only the exact reserve intent or canonical redeem/cancel
+acknowledgement. Local cancellation fences publication, not device shutdown.
+The process has a 90-second outer bound; keep the entire attempt and drain
+within it. An unconfirmed drain or timeout retains external cleanup duty.
+
 **Durable owner entry.** The same archive also exports
 `WBRunCustodyOwner(issuer, end)` for a dedicated isolated main interpreter
 registered as above. It consumes one already provisioned nonblocking

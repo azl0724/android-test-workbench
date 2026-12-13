@@ -186,10 +186,14 @@ class Receiver:
         _check(self.pid==os.getpid() and self.lock.acquire(timeout=dep._budget(end)))
         try:
             dep._budget(end)
-            _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.profile)
+            self._profile_current()
             yield
         finally:
             self.lock.release()
+
+    def _profile_current(self):
+        _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.profile
+               and _JOURNALS.get(self.policy)==str(self.journal.path))
 
     def serve(self,peer,end):
         # The local service owns acceptance. Close this stream even on an
@@ -208,32 +212,44 @@ class Receiver:
                 _live(row,body,end)
             with self._locked(end):
                 self.attempt.begin(op,binding,proof)
-                claim = self.journal.start(op,row[13],body,proof,end)
-            # Only the decision was serialized. Cancel must be able to fence
-            # a blocked call; independent issuer cancellation is by intent.
-            if op!=2:
-                _live(row,body,end)
-            with self._locked(end):
-                _check(self.attempt.stage==('pending','consuming','stopping')[op])
-                self.journal.dispatch(op,claim,end)
-            dep._budget(end)
+            # Never take a database or filesystem wait under the state
+            # lock. An authenticated cancel fences the attempt even if its
+            # own durable stop times out. Only the cancel operation can then
+            # proceed; a missing receipt is not a successful drain.
+            def current():
+                _check(self.attempt.binding==binding and
+                       self.attempt.stage==('pending','consuming','stopping')[op])
+                dep._budget(end)
+
+            def guard():
+                if op!=2:
+                    _live(row,body,end)
+                with self._locked(end):
+                    current()
+
+            claim = self.journal.start(op,row[13],body,proof,end,guard=guard)
+            self.journal.dispatch(op,claim,end,guard=guard)
+            # The journal commit can block too. Once this decision wins,
+            # an ambiguous operation remains spent and subject to fencing.
+            invoke = (self.issuer.reserve,self.issuer.redeem,self.issuer.cancel)[op]
+            guard()
             if op==0:
-                reply = self.issuer.reserve(body,end)
+                reply = invoke(body,end)
                 dep._verify(public,body,reply,lambda:dep._budget(end))
             else:
-                reply = self.issuer.redeem(body,proof,end) if op==1 else self.issuer.cancel(body,end)
+                reply = invoke(body,proof,end) if op==1 else invoke(body,end)
                 _check(station_receipt.verify(public,'redeem' if op==1 else 'cancel',
                                               body,proof or None,reply,end) is True)
             if op!=2:
                 _live(row,body,end)
             wire = struct.pack('!4sBH',b'WBA1',op,len(reply))+reply
             peer.setblocking(False)
-            with self._locked(end):
-                self.journal.complete(op,claim,reply,end)
+            self.journal.complete(op,claim,reply,end,guard=guard)
+            with self.journal.delivery(op,claim,end):
                 if op!=2:
                     _live(row,body,end)
-                with self.journal.delivery(op,claim,end):
-                    dep._budget(end)
+                with self._locked(end):
+                    current()
                     _check(peer.send(wire)==len(wire))
-                self.attempt.commit(op,binding,reply)
+                    self.attempt.commit(op,binding,reply)
             return op

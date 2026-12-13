@@ -94,6 +94,14 @@ def _prepare(issuer, end):
     return path,receiver
 
 
+def run_product(hardware, take_listener, end):
+    from .custody_issuer import OwnerIssuer
+    if len(_RELEASE_POLICY)!=1:
+        raise ValueError('custody_service_not_enrolled')
+    policy, = _RELEASE_POLICY
+    return run_owner(OwnerIssuer(policy,hardware,end),take_listener,end)
+
+
 def run_owner(issuer, take_listener, end):
     path,receiver = _prepare(issuer,end)
     _require(time.monotonic()<end)
