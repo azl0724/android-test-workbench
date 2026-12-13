@@ -171,6 +171,31 @@ must cover that attempt. Setup spends the same budget. Business HTTP stops
 5s and never extend the attempt. Missing enrollment and earlier admission
 failures take precedence over the budget hint.
 
+**Private offline job review, not registration.** From a canonical short
+private project directory, use a fresh child (Darwin arm64 Python 3.12):
+
+    python3.12 -I -S scripts/stage_custody_owner.py build "$(pwd -P)/s"
+    python3.12 -I -S scripts/stage_custody_owner.py verify "$(pwd -P)/s" REVIEW_SHA256
+
+Keep the printed review digest independently of the three local files.
+Build exit 0 means the unsigned, non-executable owner, disabled plist and
+review.json agree. Verification prints integrity=ok but exits 2 because
+deployment remains withheld; inconsistent inputs exit 1. Neither exit
+authorizes installation. Keep paths, files and private measurements local.
+The digest is an integrity comparison, not an identity or approval.
+
+With all six tables empty, the plist points only at this exact staged image
+and a non-created staging-local review.sock. This is **not** a registered
+address. Partial enrollment fails staging. Otherwise the listener comes only
+from the sealed policy, cross-checked against the client scope in _PEERS;
+the journal path digest and required schema are bound without opening a DB.
+Neither presence nor a matching path verifies an enrollment or signature.
+The independent release and resource owners must review final image identities,
+client and issuer records, approved job location and the durable journal below.
+The review plist is not relocatable; Disabled is not an access control.
+SockPathName selects Unix, not TCP. A plist lint cannot attest O_NONBLOCK;
+the native consumer still checks the single inherited FD at runtime.
+
 **Durable owner entry.** The same archive also exports
 `WBRunCustodyOwner(issuer, end)` for a dedicated isolated main interpreter
 registered as above. It consumes one already provisioned nonblocking

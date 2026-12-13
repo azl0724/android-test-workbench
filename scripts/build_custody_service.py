@@ -19,6 +19,7 @@ MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
 
 def freeze(header):
     items = []
+    sources = {}
     stdlib = Path(sys.base_prefix).resolve()/'lib/python3.12'
     with header.open('x',encoding='ascii') as out:
         print('#define WB_STDLIB L'+json.dumps(str(stdlib)),file=out)
@@ -29,6 +30,7 @@ def freeze(header):
             if path.is_symlink() or not path.is_file():
                 raise ValueError('custody_service_source')
             data = path.read_bytes()
+            sources[name] = hashlib.sha256(data).hexdigest()
             code = compile(data,'workbench/'+path.name,'exec',dont_inherit=True)
             raw = marshal.dumps(code)
             print(f'static const unsigned char code{n}[] = {{',file=out)
@@ -39,9 +41,10 @@ def freeze(header):
             items.append(f'{{"{module}",code{n},sizeof code{n},{int(n==0)},NULL}},')
         print('static const struct _frozen modules[] = {',*items,'{0}};',sep='\n',file=out)
         print('#endif',file=out)
+    return sources
 
 
-def build(out):
+def build(out, *, review_only=False):
     if (sys.platform!='darwin' or platform.machine()!='arm64' or sys.version_info[:2]!=(3,12)
             or not sys.flags.isolated or not sys.flags.no_site):
         raise SystemExit('requires isolated arm64 macOS CPython 3.12')
@@ -49,9 +52,11 @@ def build(out):
     env = {'PATH':'/usr/bin:/bin','LC_ALL':'C','ZERO_AR_DATE':'1'}
     def tool(*args):
         subprocess.run(['/usr/bin/xcrun',*args],env=env,check=True,timeout=45)
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=out if review_only else None) as temp:
         tmp = Path(temp)
-        freeze(tmp/'custody_frozen.h')
+        if review_only:
+            env['TMPDIR'] = temp
+        sources = freeze(tmp/'custody_frozen.h')
         cc = ['clang','-arch','arm64','-Wall','-Werror','-I'+sysconfig.get_path('include'),
               '-I'+temp]
         peer,service = tmp/'peer.o',tmp/'service.o'
@@ -60,13 +65,17 @@ def build(out):
         archive = out/'libWBCustodyService.a'
         tool('libtool','-static','-o',archive,peer,service)
         (out/'custody_service.h').write_bytes((MAC/'custody_service.h').read_bytes())
+        owner = out/'workbench-custody-owner'
+        flags = ['-Wl,-no_adhoc_codesign'] if review_only else []
+        tool(*cc,*flags,'-DWB_OWNER_MAIN','-fobjc-arc',MAC/'custody_owner.m',archive,
+             Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
+             '-framework','LocalAuthentication','-o',owner)
+        if review_only:
+            owner.chmod(0o600)
+            return hashlib.sha256(owner.read_bytes()).hexdigest(), sources
         check = out/'check-custody-service'
         tool(*cc,'-DWB_CHECK_SERVICE',MAC/'custody_service.c',archive,Path(sys.base_prefix)/'Python',
              '-framework','Security','-framework','CoreFoundation','-o',check)
-        owner = out/'workbench-custody-owner'
-        tool(*cc,'-DWB_OWNER_MAIN','-fobjc-arc',MAC/'custody_owner.m',archive,
-             Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
-             '-framework','LocalAuthentication','-o',owner)
         for file in (archive,check,owner):
             print(file.name,'sha256',hashlib.sha256(file.read_bytes()).hexdigest())
 
