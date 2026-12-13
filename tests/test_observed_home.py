@@ -165,6 +165,7 @@ class ObservedHomeTests(unittest.TestCase):
 
     def exercise(self,stack,command,mode):
         f=setup_case(stack)
+        f.task['limits']={'max_seconds':60}
         if mode=='diagnostic-closed':
             import io
             sink=io.StringIO();sink.close()

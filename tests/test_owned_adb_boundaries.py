@@ -165,6 +165,9 @@ class OwnershipBoundaryTests(unittest.TestCase):
         fixture.package=fixture.profile['package']=fixture.task['package']='com.pengyou.cloneapp'
         fixture.profile['serial']='synthetic'
         fixture.profile['runtime']['sdk']=str(home)
+        if runtime is not None or mode in ('bad_activation','replaced_active'):
+            # Reach the managed activation checks, not the 900s default veto.
+            fixture.task['limits']={'max_seconds':60}
         if runtime is not None:
             fixture.profile['runtime'].update({k:str(getattr(runtime,k))
                                                for k in ('runtime','candidate','node','java')})
