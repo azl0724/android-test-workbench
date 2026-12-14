@@ -97,6 +97,26 @@ class ObservedHomeTests(unittest.TestCase):
         self.assertEqual(status(dict(errors=[],environment={'start_mode':'observed_home'},
                                      exploration=result)),2)
 
+    def test_first_run_exact_limits_and_single_expect(self):
+        from workbench.driver_entry import ScopedLegacyDevice
+        with ExitStack() as stack:
+            f=setup_case(stack)
+            device=ScopedLegacyDevice(TARGET,f.p,f.t,f.root/'private')
+            args=f.args()
+            args.max_actions=40
+            with self.assertRaisesRegex(ValueError,'driver_observed_action_scope'):
+                device.validate_start(args,[])
+            args.max_pages,args.max_depth,args.repeats=2,1,1
+            for n in (0,1):
+                args.max_actions=n
+                device.validate_start(args,[])
+            args.command='retest'
+            rule=dict(steps=[{'expect':{'desc':'home'}}])
+            device.validate_start(args,[rule])
+            for rules in ([],[rule,rule],[dict(steps=[{'back':True}])]):
+                with self.assertRaisesRegex(ValueError,'driver_observed_rule_scope'):
+                    device.validate_start(args,rules)
+
     def test_observed_scope_before_runtime(self):
         with ExitStack() as stack:
             fixture=setup_case(stack)

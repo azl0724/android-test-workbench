@@ -21,7 +21,7 @@ PINS = {
         "d38be0f9b56d5d148aaed7c2a685a9d34c94835549390ee0610e758a6698fc6b"),
     "androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java": (
         "94f55733d2de0f12d21a40543f76ba586500ad29e3e689f615d74da7e5deec51",
-        "31d38b90c7e5fd7018bd5811af0331b600527dc5ab3edc100e9637c9e7b1cde2"),
+        "aa9b5ddf207917334a3defae6c68e16742898b45b4b630da2a768449f52f07fd"),
     "main/java/io/appium/uiautomator2/model/settings/Settings.java": (
         "cbf74b952c3dbf083c4e479dbeb1b0c1f4fcf5cd7b81d609db149cf902a2584f",
         "81363fdbc909bf10c9e86c3a6b4cbbb5e412737afbe083abfdfa64a5721580ba"),

@@ -482,9 +482,18 @@ class IssuedTicket(OwnedTicket):
             try:
                 yield result
             finally:
-                self.bootstrap.stop()
-                self.first=None
-                self._lease=None
+                try:
+                    if (type(self.raw) is _BoundReservation and self.observer_pending
+                            and not self.observer_close.locked()):
+                        import sys
+                        primary=sys.exc_info()[1]
+                        try:self.close_pending(end)
+                        except BaseException:
+                            if primary is None:raise
+                finally:
+                    self.bootstrap.stop()
+                    self.first=None
+                    self._lease=None
 
     @contextmanager
     def _evidence(self,end):
@@ -718,6 +727,13 @@ class IssuedTicket(OwnedTicket):
             with self._evidence(end):
                 self.delete_receipt='confirmed'
             return True
+        from .carrier import RunnerInstance
+        if type(handle) is RunnerInstance:
+            require(self.raw.port.peer is handle and self.raw.port.ticket is self)
+            self.delete_receipt='unknown'
+            self.raw.port.drain.received_delete(handle,g,sid,end)
+            self.delete_receipt='confirmed'
+            return True
         lease=self._lease
         with lease._claim_lock(end,time.monotonic):
             lease.check_station()
@@ -743,6 +759,10 @@ class IssuedTicket(OwnedTicket):
         require(type(g) is str and g.strip())
         if self._needs_activation and self.peer_generation is None:
             self._retain_stream('runner',end)
+            from .carrier import RunnerInstance
+            if type(handle) is RunnerInstance:
+                require(handle.ready.wait(max(0,end-time.monotonic())))
+                self.bootstrap.check(*self.first,end)
         with self._evidence(end):
             require(self.peer_generation in (None,g))
             self.peer_generation=g

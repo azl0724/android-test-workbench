@@ -80,7 +80,14 @@ class Channel:
             data=_recv(self.stream,n,end)
             tag=_recv(self.stream,32,end)
             require(hmac.compare_digest(tag,_mac(self.keys[1],self.digest+head+data)))
-            self.current(end)
+            if op==9:
+                # The closing peer may have written its last authenticated
+                # record and exited before we consume those exact bytes.
+                require(self.identity==_identity(self.stream))
+                _remaining(end)
+                self.lost.set()
+            else:
+                self.current(end)
             return data
         except BaseException:
             self.lost.set()
@@ -103,11 +110,11 @@ def selected(stack,endpoint,held,tid,serial,end,write,budget):
     end=min(end,budget)
     _service(sock,'host:tport:serial:'+serial,end,commit)
     require(struct.unpack('=Q',_recv(sock,8,end))[0]==tid)
-    return sock,commit
+    return sock,commit,check
 
 
 def attach(stack,endpoint,held,tid,serial,offer,reply,end,write,*,budget):
-    sock,commit=selected(stack,endpoint,held,tid,serial,end,write,budget)
+    sock,commit,_=selected(stack,endpoint,held,tid,serial,end,write,budget)
     _service(sock,'localabstract:wb.'+hashlib.sha256(offer.hello).hexdigest(),budget,commit)
     channel=Channel(sock,offer,reply,end)
     require(channel.call(0,b'',budget,commit)==b'')
@@ -182,6 +189,8 @@ class InventoryPort:
         self.reader=self.channel=None
         self.arbiter=threading.Lock()
         self.close_once=threading.Lock()
+        self.drain=None
+        self.peer=None
 
     def send(self,target,frame,end,final):
         with self.ticket._evidence(end):
@@ -197,7 +206,9 @@ class InventoryPort:
         require(not self.stop.is_set())
         if take is None:
             self.reader.check()
-            return self.channel.call(4,bytes.fromhex(challenge),end,self.write)
+            batch=self.channel.call(4,bytes.fromhex(challenge),end,self.write)
+            self.drain.phase=2
+            return batch
         require(self.reader is None and self.channel is None)
         owner=self.raw
         final=owner.plan.final
@@ -207,9 +218,9 @@ class InventoryPort:
         run_end=owner.end
         # The selection was already verified. Spend WBI1 before any launch,
         # so even an unknown instrumentation write has a cleanup owner.
-        shell,dispatch=selected(self.stack,*scope,run_end,self.send,end)
+        shell,dispatch,_=selected(self.stack,*scope,run_end,self.send,end)
         message=take(inventory_record=True)
-        _service(shell,'shell,v2,raw:am instrument --user 0 -w -r -e wb_offer '+
+        _service(shell,'shell,v2,raw:am instrument --user 0 -w -r --no-test-api-access -e wb_offer '+
                  offer.hello.hex()+' workbench.diagnostics.observer/workbench.runner.BootstrapInstrumentation',
                  end,dispatch)
         self.reader=StatusDrain(shell,run_end)
@@ -224,22 +235,266 @@ class InventoryPort:
         require(grant[:37]==b'WBLA1'+self.channel.digest and grant[37:101]==message[42:106])
         require(not self.channel.call(1,grant,end,self.write))
         require(not self.channel.call(2,bytes.fromhex(challenge),end,self.write))
-        return self.channel.call(3,message,end,self.write)
+        batch=self.channel.call(3,message,end,self.write)
+        self.drain=ClosePermit(self)
+        return batch
 
     def withdraw(self):
+        # Fence business writes permanently. A receive-complete reservation
+        # keeps only its already armed drain on the exact original stream.
         with self.arbiter:
             if self.stop.is_set():return
             self.stop.set()
-            if self.channel is not None:
+            if self.channel is not None and self.drain is None:
                 self.channel.stream.shutdown(socket.SHUT_RDWR)
 
     def close(self,end):
         require(self.close_once.acquire(False))
         try:
             self.withdraw()
+            require(self.drain is not None)
+            if self.drain.phase==3 and self.drain.correlation is None:
+                self.drain.cleanup_inner(end)
+            self.drain.finish(end)
             require(self.reader is not None and self.reader.done.wait(_remaining(end))
                     and self.reader.result is not None)
             _remaining(end)
             return True
         finally:
             self.stack.close()
+
+
+class ClosePermit:
+    """Original carrier and one reserved inner DELETE. No new work or retries."""
+    def __init__(self,port):
+        self.port=port
+        self.channel=port.channel
+        self.digest=self.channel.digest
+        self.stream_id=_identity(self.channel.stream)
+        self.shell=port.reader
+        self.ticket=port.ticket
+        self.lease=self.ticket._lease
+        self.authority=self.ticket.generation
+        self.first=self.ticket.first
+        self.endpoint,held,self.tid=self.first
+        self.daemon=self.endpoint.generation
+        self.held_id=_identity(held)
+        self.until=min(self.channel.end,self.ticket.run_ns/1e9)
+        self.key=self.ticket.key
+        self.pid=os.getpid()
+        self.phase=1
+        self.receipt=None
+        self.lock=threading.Lock()
+        self.spent=set()
+        self.session=None
+        self.correlation=None
+        self.serial=port.serial
+        self.delete_once=threading.Lock()
+        self.confirmed=None
+
+    def guard(self,end):
+        p=self.port
+        require(os.getpid()==self.pid and p.ticket is self.ticket and p.drain is self
+                and p.channel is self.channel and self.channel.digest==self.digest
+                and _identity(self.channel.stream)==self.stream_id and self.shell is p.reader
+                and self.ticket.first is self.first and self.ticket._lease is self.lease
+                and self.ticket.generation is self.authority and self.ticket.raw.generation is self.authority
+                and self.lease.verification_key==self.key==self.ticket.key
+                and self.lease.acquired and not self.lease.finished
+                and self.lease.key==self.ticket.resource and self.endpoint.generation is self.daemon
+                and _identity(self.first[1])==self.held_id
+                and select.select([self.first[1]],[],[self.first[1]],0)==([],[],[]))
+        self.daemon.check_live()
+        _remaining(min(end,self.until))
+
+    def _write(self,stream,wire,end):
+        # The only accepted opcodes are encoded here, not supplied by a task.
+        # Never hold these locks during a response wait.
+        with self.daemon.sending(end):
+            self.guard(end)
+            self.shell.check()
+            require(stream is self.channel.stream and not _half_close(stream)
+                    and select.select([stream],[],[stream],0)==([],[],[]))
+            _remaining(min(end,self.until))
+            require(stream.send(wire)==len(wire))
+
+    def _call(self,code,payload,end):
+        end=min(end,self.until)
+        self.guard(end)
+        require(code in (7,8,9) and self.lock.acquire(False))
+        try:
+            require(code not in self.spent)
+            self.spent.add(code)
+            value=self.channel.call(code,payload,end,self._write)
+            self.guard(end)
+            return value
+        finally:
+            self.lock.release()
+
+    def own(self,instance,generation,session,watch,marks):
+        import re
+        require(type(session) is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}',session))
+        require(self.session is None and self.phase==2 and not self.spent
+                and self.ticket.handle is instance and generation==self.ticket.peer_generation
+                and watch==self.ticket.watch and len(marks)==2 and 0<marks[0]<marks[1])
+        self.session=(instance,generation,session,watch,marks)
+        self.runner=self.ticket.bootstrap.streams[2]
+        self.phase=3
+
+    def match(self,instance,generation,session):
+        b=self.ticket.bootstrap
+        require(self.phase==3 and self.session[0] is instance is self.ticket.handle
+                and generation==self.session[1]==self.ticket.peer_generation
+                and session==self.session[2]==self.ticket.session
+                and self.ticket.watch==self.session[3] and b.streams[2]==self.runner
+                and _identity(self.runner[0])==self.runner[1])
+
+    def claim_delete(self,instance,generation,session,end):
+        # Both paths spend the SAME slot just before the HTTP write. A partial
+        # write or lost reply permanently fences the fallback.
+        self.match(instance,generation,session)
+        self.guard(end)
+        require(not _half_close(self.runner[0]) and not self.ticket.bootstrap.drained.is_set()
+                and not _half_close(self.channel.stream) and self.delete_once.acquire(False))
+        _remaining(min(end,self.until))
+
+    def confirm_response(self,instance,generation,session,end):
+        self.guard(end)
+        self.match(instance,generation,session)
+        require(self.delete_once.locked() and self.confirmed is None)
+        self.confirmed=self.session
+
+    def cleanup_inner(self,end):
+        from .peer_bridge import _DEVICE,_answer,_encode
+        end=min(self.until,end)
+        self.guard(end)
+        require(self.port.stop.is_set() and self.phase==3 and not self.delete_once.locked())
+        instance,g,sid,_,_=self.session
+        self.match(instance,g,sid)
+        wire=_encode(b'DELETE /session/'+sid.encode('ascii')+b' HTTP/1.1',b'',b'Host: 127.0.0.1\r\n')
+        with self.endpoint.measurement(self.first[1],end,cleanup=True) as (sock,identity):
+            def send(target,data,limit):
+                target.setblocking(False)
+                with self.daemon.sending(limit):
+                    identity()
+                    self.shell.check()
+                    self.guard(limit)
+                    self.match(instance,g,sid)
+                    require(target is sock and not self.delete_once.locked()
+                            and not _half_close(self.runner[0]) and not _half_close(self.channel.stream)
+                            and select.select([sock,self.channel.stream],[],[sock,self.channel.stream],0)==([],[],[]))
+                    if data is wire:self.claim_delete(instance,g,sid,limit)
+                    _remaining(limit)
+                    require(sock.send(data)==len(data))
+            _service(sock,'host:tport:serial:'+self.serial,end,send)
+            require(struct.unpack('=Q',_recv(sock,8,end))[0]==self.tid)
+            _service(sock,_DEVICE,end,send)
+            send(sock,wire,end)
+            _answer(sock,end,True,sid)
+            identity()
+            self.confirm_response(instance,g,sid,end)
+        self.received_delete(instance,g,sid,end)
+        self.ticket.bootstrap.finish_runner(end)
+        self.terminal(end)
+
+    def received_delete(self,instance,generation,session,end):
+        require(self.confirmed is not None and self.confirmed is self.session)
+        self.match(instance,generation,session)
+        b=self.ticket.bootstrap
+        require(not b.retiring and not b.drained.is_set() and not _half_close(self.runner[0]))
+        wire=(b'WBD1'+bytes.fromhex(self.ticket.watch)+hashlib.sha256(generation.encode()).digest()
+              +bytes([len(session)])+session.encode('ascii'))
+        b.retiring=True
+        require(self._call(7,wire,end)==b'WBA2'+hashlib.sha256(wire).digest())
+        self.match(instance,generation,session)
+        b.spent.update(('delete','ack'))
+
+    def terminal(self,end):
+        from .mac_bootstrap import lifetime_receipt
+        instance,g,sid,watch,start=self.session
+        self.match(instance,g,sid)
+        require('ack' in self.ticket.bootstrap.spent and self.ticket.bootstrap.result is not None)
+        stamps=struct.unpack('!7Q',self._call(8,b'',end))
+        keys=('bound','opened','created','started','deletePrepared','deleted','dead')
+        record=dict(zip(keys,stamps),challenge=watch,session=sid)
+        lifetime_receipt(record,watch,sid,(*start,stamps[5],stamps[6]))
+        self.match(instance,g,sid)
+        if type(instance) is RunnerInstance:
+            boot=self.ticket.bootstrap
+            require(boot.instrumentation_result==(self.runner[1],instance.nonce.hex().encode('ascii'),
+                    (b'http_bound',b'delete_received'),boot.result))
+            require(instance is self.port.peer and instance.port is self.port
+                    and instance.session==sid and instance.started==start and instance.generation==g)
+            self.guard(end)
+        self.correlation=record
+        return record
+
+    def finish(self,end):
+        require(self.phase in (1,2) or (self.phase==3 and self.correlation is not None))
+        receipt=self._call(9,b'',end)
+        require(receipt==b'WBCX'+bytes([self.phase])+self.digest)
+        self.receipt=receipt
+
+
+class RunnerInstance:
+    """One prepared tport and one committed AndroidJUnitRunner invocation."""
+    def __init__(self,port,end):
+        self.port=port
+        self.ticket=port.ticket
+        self.nonce=secrets.token_bytes(32)
+        self.generation=hashlib.sha256(b'workbench/runner/1'+port.channel.digest+self.nonce).hexdigest()
+        self.once=threading.Lock()
+        self.ready=threading.Event()
+        self.session=None
+        self.started=None
+        self.stream,_,self.verify_stream=selected(port.stack,*self.ticket.first,port.serial,port.raw.end,port.send,end)
+        self.identity=_identity(self.stream)
+        self.stream.setblocking(False)
+        # op5 is answered by the registered dynamic receiver on the Android
+        # worker, NOT an assertion of runner readiness.
+        deadline,=struct.unpack('!Q',port.channel.call(5,self.nonce,end,port.write))
+        require(0<deadline<2**63)
+        self.stream.setblocking(False)
+        command=('shell,v2,raw:am instrument --user 0 -w -r --no-test-api-access '
+                 '-e class io.appium.uiautomator2.server.test.AppiumUiAutomator2Server#startServer '
+                 '-e workbench.runner.once.v1.launch '+self.nonce.hex()+
+                 ' -e workbench.runner.once.v1.deadline '+str(deadline)+
+                 ' io.appium.uiautomator2.server.test/androidx.test.runner.AndroidJUnitRunner')
+        self.wire=(f'{len(command):04x}'+command).encode('ascii')
+
+    def launch(self,end):
+        # Caller already holds lease, daemon and sender commit locks.
+        require(self.once.acquire(False))
+        p=self.port
+        self.verify_stream()
+        p.raw.plan.final.current(end)
+        p.reader.check()
+        p.channel.current(end)
+        self.ticket.bootstrap.check(*self.ticket.first,end)
+        require(_identity(self.stream)==self.identity and not _half_close(self.stream)
+                and select.select([self.stream],[],[self.stream],0)==([],[],[]))
+        with p.arbiter:
+            require(not p.stop.is_set() and p.peer is self)
+            self.ticket.generation.check_live()
+            _remaining(end)
+            require(self.stream.send(self.wire)==len(self.wire))
+        return self
+
+    def accept(self,end):
+        require(self.once.locked() and self.ticket.handle is self and
+                _identity(self.stream)==self.identity)
+        require(_recv(self.stream,4,end)==b'OKAY')
+        self.verify_stream()
+        _remaining(end)
+        self.stream.setblocking(False)
+        self.ticket.bootstrap.runner_nonce=self.nonce.hex().encode('ascii')
+        self.ticket.bootstrap.ready_event=self.ready
+
+    def created(self,sid,end):
+        require(self.ready.is_set() and self.session is None and self.ticket.handle is self
+                and self.ticket.peer_generation==self.generation)
+        self.session=sid
+        data=bytes.fromhex(self.generation)+sid.encode('ascii')
+        marks=struct.unpack('!QQ',self.port.channel.call(6,data,end,self.port.write))
+        self.port.drain.own(self,self.generation,sid,self.ticket.watch,marks)
+        self.started=marks

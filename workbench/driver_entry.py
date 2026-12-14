@@ -196,7 +196,8 @@ class ScopedLegacyDevice:
         # One snapshot-based check or one discovery round trip. No replay
         # from an invented restart; keep the reserved cleanup stream intact.
         require(args.repeats==1 and len(rules)<=1 and
-                all(len(r['steps'])==1 and 'expect' in r['steps'][0] for r in rules),
+                (args.command=='run' or (args.command=='retest' and len(rules)==1)) and
+                all(len(r['steps'])==1 and set(r['steps'][0])=={'expect'} for r in rules),
                 'driver_observed_rule_scope')
         if args.command=='run':
             require(args.max_actions==0 or (not rules and args.max_actions==1

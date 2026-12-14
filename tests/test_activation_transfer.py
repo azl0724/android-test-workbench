@@ -67,6 +67,39 @@ class TransferTests(unittest.TestCase):
                     with self.assertRaises(ValueError):f.ticket.unbind(f.end)
                 f.raw.close_observer.assert_called_once()
 
+    def test_registered_owner_withdrawal_at_inventory(self):
+        import socket
+        from workbench.owner_activation import retain
+        from test_boot_identity import BootTests
+        for second in (False,True):
+            f,_=self.bound()
+            g=BootTests()
+            self.addCleanup(g.doCleanups)
+            g.setUp()
+            g.activate()
+            stop=threading.Event()
+            a,b=socket.socketpair()
+            with a,b:
+                a.sendall(g.boot.register(a,b'intent',f.end))
+                retain(b,b'intent',f.ticket.generation,g.final,f.end,withdraw=stop.set)
+            def receive(*args):
+                if len(args)==7:
+                    args[-3]()
+                    if second:return Station('healthy').measured_batch(*args[-2:])
+                g.boot.close(f.end)
+                self.assertTrue(g.boot.confirmed.is_set() and stop.is_set())
+                raise ValueError('inventory_primary')
+            f.raw.installed_on.side_effect=receive
+            f.raw.close_observer.return_value=False
+            if second:f.ticket.installed(f.end)
+            with self.assertRaisesRegex(ValueError,'inventory_primary'):
+                f.ticket.installed(f.end)
+            with self.assertRaises(ValueError):f.ticket.unbind(f.end)
+            f.raw.close_observer.assert_called_once()
+            self.assertEqual(f.ticket.cleanup_failure['phase'],'observer_close')
+            self.assertEqual(f.ticket.observer_receipt,'unknown')
+            f.raw.release.assert_not_called()
+
     def test_withdraw_while_waiting_to_accept(self):
         self.race(False)
 

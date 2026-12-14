@@ -205,6 +205,13 @@ class PeerBridge:
 
         if not exiting:
             sample_pair()
+            from .station_exchange import _BoundReservation
+            from .station_runtime import IssuedTicket
+            if type(ticket) is IssuedTicket and type(ticket.raw) is _BoundReservation:
+                from .carrier import RunnerInstance
+                port=ticket.raw.port
+                _require(port.peer is None and port.ticket is ticket)
+                port.peer=RunnerInstance(port,end)
         with current():
             if not exiting:
                 # Only initiate under the send lock. Await independent evidence
@@ -339,8 +346,13 @@ class PeerBridge:
             send(sock, wire, end, http=True)
             sid, answer = _answer(sock, end, deleting, self.session)
             identity()
+            from .carrier import RunnerInstance
+            if deleting and type(self.instance) is RunnerInstance:
+                self.instance.port.drain.confirm_response(self.instance,self.generation,self.session,end)
             reply = _encode(b'HTTP/1.1 200 OK', answer)
         local.setblocking(False)
+        if not deleting and type(self.instance) is RunnerInstance:
+            self.instance.created(sid,end)
         controlled_delete = deleting and self.control is not None
         if controlled_delete:
             # Only a complete inner 200/null for this session can cause the
@@ -393,6 +405,9 @@ class PeerBridge:
                         if ticket._needs_activation:
                             _require(len(ticket.bootstrap.streams)==3)
                     if http:
+                        from .carrier import RunnerInstance
+                        if cleanup and type(self.instance) is RunnerInstance:
+                            self.instance.port.drain.claim_delete(self.instance,self.generation,self.session,limit)
                         self.attempted.append(frame.split(b' ',1)[0].decode())
                         if nav_delivery is not None:nav_delivery['downstream_write']='unknown'
                     _require(target.send(frame) == len(frame))

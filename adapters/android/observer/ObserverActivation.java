@@ -97,6 +97,10 @@ final class ObserverActivation implements AutoCloseable {
         throw opened.failed(new IllegalStateException("handoff_unconfirmed"));
     }
 
+    synchronized boolean unbound() {
+        return closed && binding!=null && "unbound".equals(binding.releaseStatus());
+    }
+
     @Override public void close() {
         ObserverService.Binding current;
         synchronized (this) {

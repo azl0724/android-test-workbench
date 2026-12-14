@@ -192,6 +192,8 @@ public final class ObserverApplication extends Application {
 
         // The trusted worker must check both grants before using the
         // original immutable batches for takeRunnerArguments. No auto-launch.
+        boolean unbound() { return activation.unbound(); }
+
         synchronized ObserverService.Binding observed() {
             require(!closed && reads == 2 && !reading && binding != null && now() < end);
             return binding;

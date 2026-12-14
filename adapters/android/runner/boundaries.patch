@@ -11,7 +11,7 @@
 
  import androidx.test.ext.junit.runners.AndroidJUnit4;
 
-@@ -35,11 +39,17 @@
+@@ -35,11 +39,25 @@
      @Test
      public void startServer() throws InterruptedException {
          Logger.info( ">>>Entry point start<<<");
@@ -24,7 +24,15 @@
 +            try {
 +                server.startOwned(scope);
 +                scope.awaitBinding(server, server::httpBound);
++                android.os.Bundle status = new android.os.Bundle();
++                String nonce = androidx.test.platform.app.InstrumentationRegistry.getArguments()
++                        .getString("workbench.runner.once.v1.launch");
++                status.putString("workbench_http_bound", nonce);
++                getInstrumentation().sendStatus(1, status);
 +                scope.awaitDeleteReceipt();
++                status = new android.os.Bundle();
++                status.putString("workbench_delete_received", nonce);
++                getInstrumentation().sendStatus(1, status);
 +            } finally {
 +                // Expiry/loss takes the same local teardown, never a success receipt.
 +                server.stopOwned(scope);

@@ -54,6 +54,38 @@ class _BoundReservation:
         self.current(endpoint,tid,end)
         return batch,{name:self.plan.grant for name in PACKAGES}
 
+    def activation_stream(self,role,endpoint,sock,tid,key,watch,end):
+        port=self.port
+        _require(key==self.key and self.bound==(endpoint,sock,tid) and watch==port.ticket.watch)
+        self.current(endpoint,tid,end)
+        if role=='observer':return port.channel.stream
+        _require(role=='runner' and port.peer is not None)
+        return port.peer.stream
+
+    def launch_peer(self,endpoint,tid,key,end):
+        _require(key==self.key and self.current(endpoint,tid,end))
+        return self.port.peer.launch(end)
+
+    def peer_instance(self,endpoint,tid,key,end):
+        from .peer_bridge import _CREATE
+        _require(key==self.key and self.current(endpoint,tid,end))
+        instance=self.port.peer
+        instance.accept(end)
+        return instance,instance.generation,_CREATE
+
+    def owns_peer(self,handle,g,endpoint,tid,stream,end):
+        instance=self.port.peer
+        return (instance is handle and instance is not None and instance.ready.is_set()
+                and instance.generation==g and self.current(endpoint,tid,end)
+                and self.port.ticket.bootstrap.streams[2][0] is instance.stream)
+
+    def observe_peer_exit(self,end):
+        port=self.port
+        instance=port.peer
+        _require(port.ticket.bootstrap.result is not None and instance.session is not None)
+        port.drain.terminal(end)
+        return instance,instance.generation,instance.session
+
     def close_observer(self,endpoint,sock,tid,key,end):
         _require(key==self.key and self.bound==(endpoint,sock,tid))
         return self.port.close(end)

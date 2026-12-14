@@ -74,15 +74,20 @@ final class Carrier {
         byte[] head=new byte[16];
         in.readFully(head);
         ByteBuffer h=ByteBuffer.wrap(head);
-        check(h.getInt()==0x57424333 && h.get()==1 && h.getLong()==++count && h.get()==expected);
+        check(h.getInt()==0x57424333 && h.get()==1 && h.getLong()==++count);
+        int op=h.get() & 255;
+        // A pre-launch close may replace the NEXT request at a record
+        // boundary only. No resynchronization after a partial request.
+        check(op==expected || (op==9 && (expected==4 || expected==5)));
         int length=h.getShort() & 65535;
         check(length<=4096);
         byte[] payload=new byte[length],tag=new byte[32];
         in.readFully(payload);in.readFully(tag);
         check(MessageDigest.isEqual(tag,mac(inbound,digest,head,payload)) && current.getAsBoolean());
-        pending=expected;
+        check(op!=9 || payload.length==0);
+        pending=op;
         lost=false;
-        return payload;
+        return op==expected ? payload : null;
     }
 
     void reply(OutputStream out,byte[] value) throws IOException,GeneralSecurityException {

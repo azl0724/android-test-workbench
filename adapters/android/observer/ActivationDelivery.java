@@ -170,6 +170,11 @@ final class ActivationDelivery implements AutoCloseable {
         return bound;
     }
 
+    void releaseBinding() {
+        close();
+        require(attempt.unbound());
+    }
+
     synchronized ObserverService.Binding bound() {
         require(!closed && selected != null && !withdrawal.isCanceled());
         return selected;

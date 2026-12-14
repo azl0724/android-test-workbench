@@ -205,6 +205,9 @@ class MacBootstrapTicket:
                 buf.extend(part)
             return bytes(buf)
         output = bytearray()
+        nonce=getattr(self,'runner_nonce',None)
+        observed=[]
+        stderr=0
         for _ in range(256):
             kind, size = struct.unpack('<BI', take(5))
             if kind == 3:
@@ -212,14 +215,42 @@ class MacBootstrapTicket:
                 _need(select.select([sock],[],[],_remaining(deadline))[0])
                 _need(_identity(sock)==identity and sock.recv(1,socket.MSG_DONTWAIT)==b'')
                 lines = output.splitlines()
+                if nonce is not None:
+                    _need(not stderr and observed==[b'http_bound',b'delete_received']
+                          and not any(s.startswith((b'INSTRUMENTATION_STATUS_CODE: -',
+                                                    b'INSTRUMENTATION_STATUS: stack=')) for s in lines))
                 _need(lines and lines[-1] == b'INSTRUMENTATION_CODE: -1'
                       and sum(s.startswith(b'INSTRUMENTATION_CODE:') for s in lines) == 1
                       and not any(s.startswith((b'INSTRUMENTATION_FAILED', b'INSTRUMENTATION_ABORTED',
                                                b'INSTRUMENTATION_RESULT: shortMsg=')) for s in lines))
                 _remaining(deadline)
-                return hashlib.sha256(output).digest()
-            _need(kind == 1 and 0 < size <= 65536-len(output))
-            output.extend(take(size))
+                digest=hashlib.sha256(output).digest()
+                if nonce is not None:
+                    # Preserve the actual shell-v2 facts separately. Neither
+                    # this result nor a Binder death says the packages are idle.
+                    self.instrumentation_result=(identity,nonce,tuple(observed),digest)
+                return digest
+            _need(kind in (1,2) and 0 < size <= 65536-len(output)-stderr)
+            piece=take(size)
+            if kind==2:
+                stderr+=len(piece)
+                self.stop()
+                continue
+            output.extend(piece)
+            if nonce is not None:
+                prefix=b'INSTRUMENTATION_STATUS: workbench_'
+                seen=[]
+                for line in bytes(output).split(b'\n')[:-1]:
+                    if line.startswith(prefix):
+                        name,sep,value=line[len(prefix):].rstrip(b'\r').partition(b'=')
+                        _need(sep and value==nonce)
+                        seen.append(name)
+                _need(seen in ([],[b'http_bound'],[b'http_bound',b'delete_received']))
+                if len(seen)==2:_need(self.retiring)
+                if seen and not observed and not stderr:
+                    _need(not self.stopped.is_set() and not _half_close(sock))
+                    self.ready_event.set()
+                observed=seen
         raise ValueError('runner_exit_unconfirmed')
 
 

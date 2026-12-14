@@ -19,7 +19,7 @@ class BootstrapTests(unittest.TestCase):
         b.settimeout(1)
         return a,b
 
-    def setUp(self):
+    def setUp(self,*,defer_runner=False):
         f=self.f=fixtures.SelectionTests()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -39,6 +39,7 @@ class BootstrapTests(unittest.TestCase):
         self.runner,self.output=self.pair()
         with t._evidence(f.end):
             t.bootstrap.retain('observer',self.inbox,f.end)
+            if defer_runner:return
             t.bootstrap.retain('runner',self.runner,f.end)
         t.bootstrap.start_drain()
         t.started=((),())
@@ -274,4 +275,20 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 send(sock,b'POST /session HTTP/1.1\r\n\r\n',self.f.end,http=True)
         self.no_more_bytes()
+        self.assertFalse(bridge.attempted)
+
+    def test_observer_buffered_eof_blocks_http_at_commit(self):
+        def stop():
+            self.reply.sendall(b'partial')
+            self.reply.shutdown(socket.SHUT_WR)
+        bridge=self.bridge(stop)
+        bridge.instance=self.ticket.handle
+        bridge.generation='G'
+        self.f.raw.owns_peer.return_value=True
+        with bridge._transport(self.pair()[0],[],self.f.end,'after') as (sock,send,*_):
+            with self.assertRaises(ValueError):
+                send(sock,b'POST /session HTTP/1.1\r\n\r\n',self.f.end,http=True)
+        self.no_more_bytes()
+        self.assertEqual(self.inbox.recv(7,socket.MSG_PEEK),b'partial')
+        self.assertTrue(self.ticket.bootstrap.stopped.is_set())
         self.assertFalse(bridge.attempted)

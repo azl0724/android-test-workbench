@@ -121,13 +121,25 @@ public final class BootstrapInstrumentation extends Instrumentation {
                 ActivationDelivery.Observation a=delivery.deliver(ByteBuffer.wrap(channel.receive(in,3)));
                 channel.reply(out,bytes(a.record()));
                 byte[] watch=channel.receive(in,4);
+                if (watch==null) {
+                    discharge(channel,out,delivery,1);
+                    code=-1;
+                    return;
+                }
                 require(watch.length==32);
                 ActivationDelivery.Observation b=delivery.second(hex(watch),inventory);
                 channel.reply(out,bytes(b.record()));
                 byte[] launch=channel.receive(in,5);
+                if (launch==null) {
+                    discharge(channel,out,delivery,2);
+                    code=-1;
+                    return;
+                }
                 require(launch.length==32 && now()<inventory);
                 Bundle original=ObserverDiscovery.handoff(delivery,a,b,hex(launch),()->{
-                    try { channel.reply(out,new byte[0]); }
+                    // This is the Observer's elapsed-realtime cutoff. Never
+                    // translate a Mac absolute clock into Android nanoseconds.
+                    try { channel.reply(out,ByteBuffer.allocate(8).putLong(runEnd).array()); }
                     catch(Exception lost) { throw new IllegalStateException("registration_lost",lost); }
                 });
                 require(now()<admission && live());
@@ -147,7 +159,7 @@ public final class BootstrapInstrumentation extends Instrumentation {
                 channel.reply(out,marks(receipt,hex(watch),"bound","opened","created",
                          "started","deletePrepared","deleted","dead"));
                 require(channel.receive(in,9).length==0);
-                channel.reply(out,new byte[0]);
+                discharge(channel,out,delivery,3);
                 code=-1;
             }
         } catch (Exception failure) {
@@ -157,6 +169,13 @@ public final class BootstrapInstrumentation extends Instrumentation {
             stopChannel();
             finish(code,new Bundle());
         }
+    }
+
+    private static void discharge(Carrier channel,OutputStream out,
+                                  ActivationDelivery delivery,int phase) throws Exception {
+        delivery.releaseBinding();
+        channel.reply(out,ByteBuffer.allocate(37).putInt(0x57424358)
+                .put((byte)phase).put(channel.digest).array());
     }
 
     private static byte[] bytes(ByteBuffer buffer) {

@@ -34,16 +34,52 @@ traffic, change runtime pins or treat a public APK as enrolled.
   finishReceipt and finish. A lost watcher, stream or response is not success.
   Failed cleanup remains unconfirmed. A valid DELETE record alone is not exit.
 
+## Mac lifecycle and limits
+
+After the two inventory replies the selected Runner stream is prepared
+before op 5. Its reply means discovery registration, not startup. The single
+launch commits under the original send guard. The original shell-v2 reader
+checks the launch-bound HTTP bind status before POST; it keeps draining
+through the DELETE status, final instrumentation result, shell exit and EOF.
+The Observer separately correlates the original instance and session (op 6),
+accepts WBD1 only inside op 7, and returns seven original lifetime marks in
+op 8. Do not translate either source into a package stop or an idle sample.
+
+The cleanup capability keeps the original lease, selected transport,
+daemon and stream identities. Only an already correlated session can spend
+the reserved inner DELETE after withdrawal. Both paths share its one write
+slot. A lost response does not trigger another DELETE. Only a matching
+complete inner 200/null permits notification of the Runner. Op 9 is an
+authenticated phase- and transcript-specific unbind receipt; at an inventory
+boundary it does not require launching a Runner. A missing receipt, watcher
+or terminal remains unresolved. Owner STOP/DONE fences business sends only.
+
+## Host boundary
+
+For an independently approved observed_home task the narrow discovery run
+uses route B, --max-actions 1 --max-depth 1 --max-pages 2 --repeats 1
+--html-report. For home only use --max-actions 0. The CLI default of 40
+is outside this mode. Supply the actual matching private device profile and
+task, never guest-read data. A short 60 s trial must be explicit in the
+approved task and fit the remaining Owner budget. No silent reduction of
+the 900 s default. A retest requires the original report, unique business
+issue ID and hash-matched rule with a single expect step. A navigation
+suggestion is not an issue. The scoped result is a flat package element
+projection, not hierarchical XML or pixels. A click and a Back each need
+their own receipt and subsequent observation.
+
 ## Not connected
 
-The private exchange link, approved boot and release images, signed deployment
-and issuer asset are separate requirements. Even with those inputs the raw
-reservation still lacks the independent helper lifecycle required by
-IssuedTicket.require_observers. In particular, PeerBridge._PAIR is only a
-veto: neither package-name absence nor Binder death proves both individual
-preflight and owned stop/idle transitions. No readiness is granted. The Mac
-inventory port is built but the production wrapper must not enter it yet.
-Connecting the real registered instrumentation and server observations, runner
-launch and drain, and the authenticated Mac legs of ops 5–9 (including a
-separate bounded close receipt on early failure) remains necessary. Never send
-the older bare WBD1 on WBC3. No on-device execution or live issuer was tested.
+The exchange link, release policy, approval envelope, deployment and issuer
+asset remain independent inputs. Even with these, the raw reservation lacks
+ready, observe_android, unbind and release. IssuedTicket.require_observers
+continues to block it. PeerBridge._PAIR only vetoes conflicts. The test
+instrumentation runs inside the server target, not a second attested
+process. The missing evidence is independent per-role baseline_idle and
+preflight_stop_idle, then stop_owned and terminal_idle for the same generation.
+Neither a reservation, the framework result nor the server Binder death
+provides those facts. No live issuer, device or signed deployment was tested.
+
+Host tests: test_carrier_cleanup (including the complete isolated 5–9
+sequence), test_mac_bootstrap and test_activation_transfer. The synthetic
+peers and injected frame keys test ordering and failure boundaries only.
