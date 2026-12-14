@@ -1,13 +1,15 @@
 """One attended comparison of installed bytes. Never a site or install grant."""
 import json
+import os
 import re
+import select
 import struct
 import sys
 import time
 from pathlib import Path
 
 from . import local_operator as op, station_deployment as dep
-from .component_commit import _Attempt, observe_and_publish
+from .component_commit import _Attempt, _FAIL, _InvalidPublication, observe_and_publish
 from .component_journal import _Trace
 from .deployment_identity import _BUILDS, _stamps, android_set
 from .device_lease import DeviceLease
@@ -159,6 +161,23 @@ def inputs(root, pin, end):
     return profile['serial'], row[7], current
 
 
+def _terminal(receipt, end, check):
+    # Never buffer a successful verdict in Python for a later flush. Even a
+    # complete line can arrive late: the link is pending until the caller gets
+    # the dedicated process exit after post-write validation.
+    wire = dep._encode(receipt) + b'\n'
+    _require(len(wire) <= 512)
+    fd = sys.stdout.fileno()
+    check()
+    _require(select.select([], [fd], [], _remaining(end))[1])
+    check()
+    _remaining(end)
+    _require(os.write(fd, wire) == len(wire))
+    _remaining(end)
+    check()
+    _remaining(end)
+
+
 def run(pin, *, check_only):
     from .first_site import enabled
     from . import _mac_attended as native
@@ -180,8 +199,9 @@ def run(pin, *, check_only):
         guard()
         _require(not intent.exists() and not output.exists())
         if check_only:
-            return {'status': 'prepared_only', 'packages': 4, 'seconds': 25,
-                    'quarantine': 'retained', 'approval': 'not_requested'}
+            _terminal({'status': 'prepared_only', 'packages': 4, 'seconds': 25,
+                       'quarantine': 'retained', 'approval': 'not_requested'}, end, guard)
+            return 0
         request = dep._encode(dict(schema='helper-install-read/1', review=pin,
                                   resource=lease.key, state=dep._sha(raw),
                                   command=dep._sha(_SERVICE), at_ns=time.time_ns()))
@@ -204,16 +224,22 @@ def run(pin, *, check_only):
             op._publish(target, data)
             _require(op._private(target, 16384) == data)
             last_check()
-            record['candidate_sha256'] = dep._sha(data)
+            if record['status'] == 'observed':
+                def confirm():
+                    last_check()
+                    active()
+                try:
+                    _terminal(dict(status='pending', quarantine='retained',
+                                   candidate_sha256=dep._sha(data)), end, confirm)
+                except _FAIL as exc:
+                    # Route delivery uncertainty through the original failure
+                    # journal, not back through selection or the output writer.
+                    raise _InvalidPublication from exc
 
         result = observe_and_publish(serial, lease.key, active, save,
                                      stage=trace, read_end=end, install_read=True)
-        receipt = dict(quarantine='retained', status=result['status'],
-                       send_phase=result['send_phase'], candidate_sha256=result['candidate_sha256'])
-        if result['status'] == 'observed':
-            receipt['comparisons'] = {k: v['comparison']
-                                      for k, v in result['fields']['helpers'].items()}
-            active()
-        else:
-            receipt['reason'] = result['reason']
-        return receipt
+        # No terminal re-send, including on an ambiguous or short write.
+        _require(result['status'] == 'observed')
+        active()
+        _remaining(end)
+        return 20  # observed only; quarantine retained

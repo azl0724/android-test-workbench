@@ -79,9 +79,12 @@ def _observe(serial, lock_stable, stage):
 def retained_selection(serial,lock_stable,stage,deadline):
     from contextlib import ExitStack
     with ExitStack() as stack:
-        binary,image_stable=measured(stage,'image',stack.enter_context,official_qt_adb())
+        _remaining(deadline)
+        binary,image_stable=measured(stage,'image',stack.enter_context,official_qt_adb(deadline))
+        _remaining(deadline)
         identity = os.fstat(binary.fileno())
         stage('checking_listener')
+        _remaining(deadline)
         status, listener = measured(stage,'listener',_listener_sample,deadline)
         if status != 'loopback_visible':
             raise GuestBaselineError('guest_selection_listener_unverified')

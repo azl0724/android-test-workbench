@@ -135,7 +135,7 @@ class ReaderRegistrationTests(unittest.TestCase):
         import socket
         from workbench import transport_selection as ts
         @contextmanager
-        def image():
+        def image(deadline):
             with open(__file__,'rb') as f:yield f,lambda:None
         with ExitStack() as stack:
             decision=verify_original_resource(PACKAGE,self.profile,component=True,qt=True)

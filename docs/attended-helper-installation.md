@@ -20,9 +20,14 @@ image, inputs and evidence private. Its hash is distinct from the session host.
 * The operator lease directory holds an exclusive intent per review digest.
   An interrupted attempt with only an intent remains unknown. Neither a
   candidate nor a failure file alone is affirmative evidence. Retain the
-  matching terminal JSON and verify its candidate_sha256 against the private
-  bytes. If absent, interrupted or inconsistent, do not retry, replace files
-  or clear the quarantine. Live exit 2 retains isolation even on observation.
+  **same invocation's** pending terminal JSON and actual process exit.
+  Only exit **20** after the in-lock write and final guard, together with
+  a complete line whose candidate_sha256 matches the private candidate,
+  confirms an observation. Read the comparisons from those private bytes.
+  Never use a pipeline's last exit as the reader's status. Exit 2, missing
+  exit, short/late output or any mismatch means unconfirmed even if a
+  pending line was visible. Do not retry, replace files or clear quarantine.
+  Exit 0 is reserved for offline checks; no live exit authorizes recovery.
 
 For user 0, normal and retained-package listings and path results must agree
 before and after the read. Only one conventional base APK is supported.

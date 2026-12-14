@@ -13,11 +13,26 @@ from workbench.guest_baseline import GuestBaselineError
 
 
 class HostSelection(unittest.TestCase):
+    def test_late_image_never_starts_listener(self):
+        from workbench import transport_selection as t
+        now=[9.0]
+        @contextmanager
+        def image(deadline):
+            self.assertEqual(deadline,10.0)
+            now[0]=deadline
+            yield None,None
+        with patch.object(t,'official_qt_adb',image),patch.object(t,'_listener') as listen, \
+                patch.object(t.time,'monotonic',side_effect=lambda:now[0]), \
+                self.assertRaisesRegex(GuestBaselineError,'deadline'), \
+                t.retained_selection('fixture',lambda:None,lambda _:None,10.0):
+            self.fail('late selection')
+        listen.assert_not_called()
+
     def test_retained_listener_expiry_not_conflated_with_generation_change(self):
         from workbench import transport_selection as t
         listener=('loopback_visible',(123,os.getuid(),'7'))
         @contextmanager
-        def image():
+        def image(deadline):
             with open(__file__,'rb') as fd:yield fd,lambda:None
         for initial,post,error in [
                 (('timeout',None),None,'guest_read_deadline'),
@@ -42,7 +57,7 @@ class HostSelection(unittest.TestCase):
     def test_real_kqueue_closes_on_preconnect_error(self):
         from workbench import transport_selection as t
         @contextmanager
-        def image():
+        def image(deadline):
             with open(__file__,'rb') as fd:
                 yield fd,lambda:None
         events=select.kqueue()

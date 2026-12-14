@@ -40,6 +40,42 @@ def frame(kind, payload):
 
 
 class InstallRead(unittest.TestCase):
+    def test_terminal_is_one_pending_write_between_checks(self):
+        now = [4.0]
+        checks = []
+        receipt = dict(status='pending', candidate_sha256='a'*64)
+        def check():
+            checks.append('guard')
+        def write(fd, data):
+            checks.append('write')
+            self.assertEqual(json.loads(data), receipt)
+            return len(data)
+        with patch.object(read.sys, 'stdout', Mock(fileno=lambda: 1)), \
+                patch.object(read.select, 'select', return_value=([], [1], [])) as ready, \
+                patch.object(read.os, 'write', side_effect=write) as emit, \
+                patch.object(read.time, 'monotonic', side_effect=lambda: now[0]):
+            read._terminal(receipt, 4.25, check)
+            ready.assert_called_once_with([], [1], [], 0.25)
+            self.assertEqual(checks, ['guard','guard','write','guard'])
+            def late(fd, data):
+                now[0] = 4.25
+                return len(data)
+            for fault in (late, lambda fd, data: len(data)-1, BrokenPipeError()):
+                now[0] = 4.0
+                emit.reset_mock()
+                emit.side_effect = fault
+                with self.assertRaises((OSError, ValueError)):
+                    read._terminal(receipt, 4.25, check)
+                emit.assert_called_once()
+            emit.reset_mock()
+            def spent(*args):
+                now[0] = 4.25
+                return [], [1], []
+            ready.side_effect = spent
+            with self.assertRaisesRegex(ValueError, 'deadline'):
+                read._terminal(receipt, 4.25, check)
+            emit.assert_not_called()
+
     def test_denied_presence_no_query_or_fallback(self):
         serial = 'fixture'
         key = hashlib.sha256(serial.encode()).hexdigest()
