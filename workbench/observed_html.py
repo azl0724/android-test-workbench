@@ -57,6 +57,8 @@ def _snapshot(event):
     label = '首页匹配' if home is True else '与首页不符' if home is False else '未核对首页'
     links = event['links']
     calls = ' → '.join(_dispatch(links.get(k)) for k in ('before','inventory','after'))
+    if links.get('shared_focus')=='selection':
+        label += ' · 与前一批共用边界前台核验'
     page = event.get('page')
     return (f'<p>{label} · <code>{calls}</code></p>'
             f'<small>页面指纹 {page if _digest(page) else "待证"}</small>'

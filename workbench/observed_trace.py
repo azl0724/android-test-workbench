@@ -8,6 +8,7 @@ from .driver_errors import Halt
 
 
 SCOPED = 'observed-home-trace/2'
+ONCE_SCOPE = 'observed-home-once/1'
 _NODE = r'<node(?: (?:clickable|enabled|displayed|scrollable)="(?:true|false)"){0,4} />'
 _STRUCTURE = re.compile(r'<hierarchy source="scoped-structure/1">(?:'+_NODE+r'){1,500}</hierarchy>')
 
@@ -108,7 +109,19 @@ def _consistent(data, trace):
         if event['kind']=='snapshot':
             links = event['links']
             before, inventory, after = (_http(links.get(k)) for k in ('before','inventory','after'))
-            if not (last < before < inventory < after and valid_structure(event)
+            if 'shared_focus' in links:
+                # Only the two adjacent pre-click reads can share an endpoint.
+                if not (seq==3 and not operations and env.get('operation_scope')==ONCE_SCOPE
+                        and env.get('start_mode')=='observed_home'
+                        and links['shared_focus']=='selection' and before==last
+                        and trace['events'][0].get('home_verified') is True
+                        and trace['events'][0]['page']==trace['events'][1]['page']
+                        and _http(trace['events'][1]['links']['inventory'])+1==before
+                        and before+1==inventory and inventory+1==after):
+                    return False
+            elif before<=last:
+                return False
+            if not (before < inventory < after and valid_structure(event)
                     and re.fullmatch('[a-f0-9]{64}',event['page'])):
                 return False
             if structures.setdefault(event['page'], event['sha256']) != event['sha256']:

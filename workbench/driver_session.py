@@ -18,6 +18,7 @@ from .helper_terminal import SessionWitness, trusted_receipt, terminal_confirmed
 
 from .station_deployment import CLEANUP_SECONDS, _Deployment, check_task_budget
 from .local_run_provider import Preparation
+from .observed_trace import ONCE_SCOPE
 
 
 class ProcessDeadline:
@@ -59,7 +60,6 @@ def require(value, reason):
         raise ValueError(reason)
 
 
-ONCE_SCOPE = 'observed-home-once/1'
 ONCE_OPERATIONS = ('session','activate','observe','navigate','back','cleanup')
 ONCE_SECONDS, ONCE_REQUESTS = 60, 27
 

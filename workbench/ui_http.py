@@ -79,6 +79,7 @@ class DeadlineHTTP:
         self.resource_guard = None
         self.accepted_peer = None
         self.peer_bridge = None
+        self._focus_reader = None
         self.closed = False
         self.timer = self.arm(self.deadline, False)
         self.cleanup_timer = None
@@ -124,7 +125,8 @@ class DeadlineHTTP:
         if self.quarantined:
             raise Halt("device_quarantined")
 
-    def request(self, method, route, body=None, *, category="observation", cleanup=False, delivery=None):
+    def request(self, method, route, body=None, *, category="observation", cleanup=False, delivery=None,
+                adjacent=None):
         if self.closed:
             raise Halt("transport_closed")
         if method not in {"GET", "POST", "DELETE"} or not route.startswith("/") or \
@@ -159,6 +161,15 @@ class DeadlineHTTP:
             raise ValueError("request too large")
         # One socket/decision at a time. Waiting here does not pre-authorize send.
         with self.serial:
+            # No previous page or package value is substituted. The focus
+            # immediately after selection must still be the last wire event.
+            previous_reader, self._focus_reader = self._focus_reader, None
+            if adjacent is not None and not (
+                    scoped and category == 'observation' and self.resource_guard is not None
+                    and previous_reader is not None
+                    and adjacent == self.last_completed_dispatch == f'http-{self.used}'
+                    and self.decisions.get(adjacent) == 'completed'):
+                raise Halt('driver_selection_boundary')
             if creating:
                 self.creation_nonce = None
             if self.closed:
@@ -232,6 +243,12 @@ class DeadlineHTTP:
                             if reader is None or binding_end is None:
                                 raise ValueError('driver_observation_scope')
                             operation = reader.prepare(method, path, payload, category)
+                            if adjacent is not None:
+                                if (reader is not previous_reader or operation != 'inventory'
+                                        or not reader.focused or reader.source is not None):
+                                    raise Halt('driver_selection_boundary')
+                                # Reuse neither a stale selection nor its budget.
+                                end = min(end, reader.until)
                         awaiting_commit=False
                         # Last controllable boundary: all disk/queue/connect work
                         # finished; this one send is nonblocking, with no retry.
@@ -347,6 +364,8 @@ class DeadlineHTTP:
             if failure:
                 raise Halt(failure)
             self.last_completed_dispatch = key
+            if scoped and operation == 'focus':
+                self._focus_reader = reader
             if creating and sent and response_code == 200:
                 self.creation_nonce = nonce
             if cleanup and sent and response_code == 200 and result == {"value": None}:

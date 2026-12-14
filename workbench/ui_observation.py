@@ -30,10 +30,11 @@ class ScopedObserver:
         self.last_links = None
         self.nodes = []
 
-    def request(self, method, suffix, body=None):
+    def request(self, method, suffix, body=None, *, adjacent=None):
         if self.trace is not None:
             self.trace.check(self)
-        result = self.http.request(method, self.session + suffix, body)
+        result = self.http.request(method, self.session + suffix, body,
+                                   **({'adjacent':adjacent} if adjacent is not None else {}))
         if self.trace is not None:
             self.trace.check(self)
         if not isinstance(result, dict) or "value" not in result:
@@ -77,11 +78,31 @@ class ScopedObserver:
                 "elementResponseAttributes": ",".join("attribute/" + field for field in FIELDS)}})
             self.configured = True
             self.guard()
+        return self._inventory()
+
+    def confirm_selection(self):
+        """Join two read-only inventories at one actual foreground boundary."""
+        from .ui_http import DeadlineHTTP
+        trace = self.trace
+        if not (type(self.http) is DeadlineHTTP and self.configured and trace and trace.scope
+                and len(trace.events)==2 and trace.last is trace.events[1]
+                and trace.events[0].get('home_verified') is True
+                and trace.last['page']==trace.events[0]['page']
+                and trace.last['links']==self.last_links and trace.pending is None):
+            raise Halt('driver_selection_boundary')
+        trace.check(self)
+        previous = self.last_links['after']
+        if not previous or previous != self.http.last_completed_dispatch:
+            raise Halt('driver_selection_boundary')
+        self.elements, self.nodes, self.last_links = {}, [], None
+        return self._inventory(adjacent=previous)
+
+    def _inventory(self, *, adjacent=None):
         before = getattr(self.http, "last_completed_dispatch", None)
         # The server returns references matching this package only. Do not fetch
         # page source then attempt to redact a potentially foreign hierarchy.
         found = self.request("POST", "/elements", {"using": "-android uiautomator",
-            "value": "new UiSelector().packageName(" + json.dumps(self.package) + ")"})
+            "value": "new UiSelector().packageName(" + json.dumps(self.package) + ")"}, adjacent=adjacent)
         inventory = getattr(self.http, "last_completed_dispatch", None)
         nodes = decode_elements(found, self.package, self.max_elements)
         self.guard()
@@ -103,6 +124,8 @@ class ScopedObserver:
         self.elements = elements
         self.nodes = nodes
         self.last_links = dict(before=before, inventory=inventory, after=after)
+        if adjacent is not None:
+            self.last_links['shared_focus'] = 'selection'
         if self.trace is not None:
             self.trace.snapshot(self, page)
         views = 2 if any(node["scrollable"] in (True, "true") for _, node in nodes) else 1

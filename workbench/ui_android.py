@@ -13,7 +13,8 @@ from .ui_http import DeadlineHTTP
 class AndroidExplorerTransport:
     identity_version = "package-elements/1"
 
-    def __init__(self, http, observer, journal):
+    def __init__(self, http, observer, journal, *, once=False):
+        self.once = once
         self.http, self.observer, self.journal = http, observer, journal
         self.sequence = 0
         self.last_completed_dispatch = None
@@ -37,7 +38,12 @@ class AndroidExplorerTransport:
         self.check_business()
         source, source_links, element = None, None, None
         if op in {"tap", "back"}:
-            source = self.observer.snapshot()
+            if self.once and op == "tap":
+                if selected_target is None or semantic_context is None or self.sequence != 0:
+                    raise Halt("driver_selection_boundary")
+                source = self.observer.confirm_selection()
+            else:
+                source = self.observer.snapshot()
             source_links = self.observer.last_links
             context = [source["page"], source["viewport"]]
             if semantic_context is not None and semantic_context != context:

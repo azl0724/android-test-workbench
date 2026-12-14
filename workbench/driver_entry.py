@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
-from .driver_session import (ONCE_OPERATIONS, ONCE_REQUESTS, ONCE_SCOPE, ONCE_SECONDS,
+from .observed_trace import ONCE_SCOPE
+from .driver_session import (ONCE_OPERATIONS, ONCE_REQUESTS, ONCE_SECONDS,
                              once_intent, owned_session, require, session_inputs)
 from .ui_android import AndroidExplorerTransport
 from .ui_observation import ScopedObserver
@@ -208,6 +209,8 @@ class ScopedLegacyDevice:
         self.observed_home = self.profile.get('_observed_home') is True
         if self.observed_home:
             self.metadata['start_mode']='observed_home'
+            if self._once_input is not None:
+                self.metadata['operation_scope']=ONCE_SCOPE
 
     def _check_once(self):
         if self._once_input is None:
@@ -300,7 +303,8 @@ class ScopedLegacyDevice:
                 from .observed_trace import ObservedTrace
                 self.observer.trace=ObservedTrace(self.session.split('/')[2], observer=self.observer)
                 self.metadata['session']=fingerprint(self.session.split('/')[2])
-            self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal)
+            self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal,
+                                                    once=self._once_input is not None)
             return self
         except BaseException as first:
             try:
