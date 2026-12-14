@@ -75,12 +75,12 @@ if sys.argv[1:] == ['--check-build']:
     if probe.returncode or b'--route-a-candidate' not in probe.stdout:
         stop('station_builder_identity')
     print('isolated host; attended, release and station built-in; separate worker; no activation')
-elif ((len(sys.argv)==5 and sys.argv[1]=='--prepare-local-once') or
-      (len(sys.argv)==7 and sys.argv[1]=='--approve-local-once')):
+elif ((len(sys.argv)==5 and sys.argv[1] in ('--prepare-local-once','--prepare-local-first')) or
+      (len(sys.argv)==7 and sys.argv[1] in ('--approve-local-once','--approve-local-first'))):
     from workbench.local_operator import source, approve
     try:
-        binding=source(*map(Path,sys.argv[2:5]))
-        if sys.argv[1]=='--prepare-local-once':
+        binding=source(*map(Path,sys.argv[2:5]),initial=sys.argv[1].endswith('-first'))
+        if len(sys.argv)==5:
             print('candidate only; no approval or device access')
             print('resource.sha256',binding[0])
             print('grant',binding[2])

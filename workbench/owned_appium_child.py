@@ -23,7 +23,8 @@ def admitted(runtime, reader, bridge, caps, end):
              and bridge.owner.selected is bridge.selected and bridge.end==end)
     station=bridge.owner.plan.station
     _require(type(station) is _Deployment and station.issued.locked() and station.pid==os.getpid()
-             and station.resource==bridge.owner.lease.key and station.navigation
+             and station.resource==bridge.owner.lease.key
+             and (station.navigation==() if getattr(station,'initial_only',False) is True else station.navigation)
              and station.observed_caps==_sha(_encode(caps))
              and reader.runtime==runtime.runtime and reader.node==runtime.node
              and reader.candidate==runtime.candidate and reader.reader_core is not None)

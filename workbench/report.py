@@ -139,6 +139,13 @@ def _coverage(folder, data, *, html_ready=False):
              if any(a.get("status") != "not_run"
                     for row in case["records"] for a in row.get("attempts", []))]
     lines = _header("功能覆盖清单", data)
+    from .observed_trace import initial_result, initial_label
+    first=initial_result(data)
+    if first is not None:
+        lines+=['','## 首次只读观察','',initial_label(first)]
+        if first!='unverified':
+            lines.append(f"可见控件 {len(data['initial_observation']['controls'])} 项；仅保留摘要，未授权后续动作。")
+        return lines
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]
     labels = Counter(row["status"] for row in rules)
@@ -301,7 +308,9 @@ def write_report(folder, data, *, html_report=False, rule_definitions=(), live_f
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
-    if html_report and not data.get("observed_trace"):
+    from .observed_trace import initial_result
+    initial=initial_result(data) is not None
+    if html_report and not data.get("observed_trace") and not initial:
         from .business_html import render
         contents["report.html"] = render(data, run_root=folder, rule_definitions=rule_definitions, live_frames=live_frames)
     created = []
@@ -315,22 +324,23 @@ def write_report(folder, data, *, html_report=False, rule_definitions=(), live_f
         for path in created:
             path.unlink(missing_ok=True)
         raise
-    if not data.get('observed_trace'):
+    if not data.get('observed_trace') and not (initial and html_report):
         return
     # The core reports are complete. Only publish the optional link after
     # the HTML has closed successfully. Never roll back original facts.
     phase='observed_html'
     try:
-        from .observed_html import render
         with tempfile.TemporaryDirectory(dir=folder) as temp:
-            page=Path(temp)/'observed-home.html'
-            page.write_text(render(data),encoding='utf-8',newline='\n')
-            os.link(page,folder/page.name)
-            phase='coverage_link'
-            md=Path(temp)/'coverage.md'
-            md.write_text('\n'.join(_coverage(folder,data,html_ready=True)).rstrip()+'\n',
-                          encoding='utf-8',newline='\n')
-            os.replace(md,folder/md.name)
+            if not initial:
+                from .observed_html import render
+                page=Path(temp)/'observed-home.html'
+                page.write_text(render(data),encoding='utf-8',newline='\n')
+                os.link(page,folder/page.name)
+                phase='coverage_link'
+                md=Path(temp)/'coverage.md'
+                md.write_text('\n'.join(_coverage(folder,data,html_ready=True)).rstrip()+'\n',
+                              encoding='utf-8',newline='\n')
+                os.replace(md,folder/md.name)
             if html_report:
                 phase = 'business_html'
                 from .business_html import render as business

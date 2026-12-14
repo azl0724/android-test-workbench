@@ -119,7 +119,8 @@ class Observations:
         # The issuer had to sign the profile digest on this live lease.
         # Never derive grants from the request or a selector in the HTTP body.
         station=self.bridge.owner.plan.station
-        _require(type(station) is _Deployment and station.navigation and self.configured
+        _require(type(station) is _Deployment and getattr(station,'initial_only',False) is False
+                 and station.navigation and self.configured
                  and self.inventory and self.focused and not self.returned and time.monotonic()<self.until)
         (field,value),allowed=station.navigation
         nodes=self.inventory

@@ -33,7 +33,8 @@ def prepare(directory, binding):
 
 def bind_pair(directory, binding, serial, *, runtime, port, home, navigation):
     """Compile only the narrow run. No operator-supplied grant, package or budget."""
-    from workbench.driver_entry import ONCE_SCOPE, ONCE_OPERATIONS, ONCE_SECONDS, ONCE_REQUESTS, PACKAGES
+    from workbench.driver_entry import (ONCE_SCOPE, ONCE_OPERATIONS, ONCE_SECONDS, ONCE_REQUESTS,
+                                        FIRST_SCOPE, FIRST_OPERATIONS, FIRST_REQUESTS, PACKAGES)
     from workbench.reader_config import PACKAGE
     from workbench.driver_runtime import verify_code, verify_toolchain
     op.DeviceLease.private(directory.lstat(), directory=True)
@@ -41,16 +42,20 @@ def bind_pair(directory, binding, serial, *, runtime, port, home, navigation):
     check(op.selected(grant) and op._private(directory/'grant',160)==grant.encode()
           and op._private(directory/'resource.sha256',64)==resource.encode()
           and dep._sha(serial.encode())==resource and component.startswith(PACKAGE+'/'))
-    check(type(home) is list and len(home)==2 and type(navigation) is list and len(navigation)==2)
+    initial=op.first_grant(grant)
+    length=0 if initial else 2
+    check(type(home) is list and len(home)==length and type(navigation) is list and len(navigation)==length)
     check(all(type(s) is str and s.strip() and s.isprintable() for s in home+navigation))
-    shared=dict(package=PACKAGE,data_scope='read_only',authorization_ref=grant,operation_scope=ONCE_SCOPE)
+    shared=dict(package=PACKAGE,data_scope='read_only',authorization_ref=grant,
+                operation_scope=FIRST_SCOPE if initial else ONCE_SCOPE)
     profile=dict(shared,schema='android-ui-device/1',serial=serial,activity=component.split('/',1)[1],
-                 runtime=runtime,system_port=port,home_anchor=home,navigation=[navigation],
-                 allowed_operations=list(ONCE_OPERATIONS),helper_packages=list(PACKAGES))
+                 runtime=runtime,system_port=port,home_anchor=home,navigation=[] if initial else [navigation],
+                 allowed_operations=list(FIRST_OPERATIONS if initial else ONCE_OPERATIONS),helper_packages=list(PACKAGES))
     profile['profile_id']='once-'+dep._sha(dep._encode(profile))
     task=dict(shared,schema='android-ui-task/1',strategy='legacy',permissions=[],agreements=[],
-              driver_profile_ref=profile['profile_id'],start=dict(mode='observed_home',anchor=dict(id=home[1])),
-              limits=dict(max_seconds=ONCE_SECONDS,max_actions=ONCE_REQUESTS))
+              driver_profile_ref=profile['profile_id'],
+              start=dict(mode='initial_observation') if initial else dict(mode='observed_home',anchor=dict(id=home[1])),
+              limits=dict(max_seconds=ONCE_SECONDS,max_actions=FIRST_REQUESTS if initial else ONCE_REQUESTS))
     p,t=directory/'PROFILE',directory/'TASK'
     check(not p.exists() and not t.exists())
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
@@ -86,8 +91,9 @@ def bind_at_console(directory, binding, config):
     port=int(input('Verified exclusive system port: '))
     def selector(label):
         return [input(label+' field: '),input(label+' exact value: ')]
-    home=selector('Observed home anchor')
-    navigation=selector('One verified read-only navigation')
+    initial=op.first_grant(binding[2])
+    home=[] if initial else selector('Observed home anchor')
+    navigation=[] if initial else selector('One verified read-only navigation')
     return bind_pair(directory,binding,serial,runtime=runtime,port=port,home=home,navigation=navigation)
 
 
@@ -154,7 +160,9 @@ def main(args):
     if len(args) not in (5,7):
         raise ValueError('operator_build_arguments')
     mode,config,journal,receipt,folder=args[:5]
-    binding=op.source(Path(config),Path(journal),Path(receipt))
+    initial=mode.endswith('-first')
+    if initial:mode=mode.removesuffix('-first')
+    binding=op.source(Path(config),Path(journal),Path(receipt),initial=initial)
     folder=Path(folder)
     if mode=='prepare' and len(args)==5:
         prepare(folder,binding)

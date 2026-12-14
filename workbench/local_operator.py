@@ -13,10 +13,17 @@ from .deployment_identity import require, _stamp
 from .device_lease import DeviceLease, operator_root
 
 PREFIX = sw.PREFIX + 'operator-once:'
+FIRST_PREFIX = PREFIX + 'initial:'
 WINDOW = 90_000_000_000
 
 
+def first_grant(grant):
+    return type(grant) is str and re.fullmatch(re.escape(FIRST_PREFIX)+'[0-9a-f]{64}',grant) is not None
+
+
 def selected(grant):
+    if first_grant(grant):
+        return True
     if not grant.startswith(PREFIX):
         return False
     require(re.fullmatch(re.escape(PREFIX) + '[0-9a-f]{64}', grant))
@@ -33,7 +40,7 @@ def _private(path, limit):
         return data
 
 
-def source(config, journal, receipt):
+def source(config, journal, receipt, *, initial=False):
     # A previous observation selects a *candidate*, not a live device.
     from .reader_config import PACKAGE, load
     from .component_journal import interpret
@@ -49,7 +56,7 @@ def source(config, journal, receipt):
     component = result['fields']['launcher_component']
     digest = dep._sha(dep._encode(['workbench.operator-source/1', key, component,
                                   dep._sha(raw), dep._sha(wire)]))
-    return key, component, PREFIX + digest
+    return key, component, (FIRST_PREFIX if initial else PREFIX) + digest
 
 
 def _path(identity):
@@ -76,7 +83,8 @@ def _publish(path, raw):
 def _scope(final, resource, grant, intent):
     require(selected(grant))
     return ['workbench.operator-once/1', os.getuid(), final.digest, final.epoch,
-            list(final.policy), resource, grant, intent, 'run', 60, 27, [2,1,1]]
+            list(final.policy), resource, grant, intent, 'run', 60,
+            *([6,[1,0,0]] if first_grant(grant) else [27,[2,1,1]])]
 
 
 def _confirm(profile, final, intent):
@@ -85,8 +93,10 @@ def _confirm(profile, final, intent):
     require(type(console) is int and console >= 0 and os.getuid() == os.geteuid())
     challenge = secrets.token_hex(6)
     details = [profile[k] for k in ('package','serial','activity','home_anchor','navigation','system_port')]
-    message = ('Private local software test; confirm original selection and current deployment.\n'
-               'One run, exact wireless peer, 60s/27, one navigation and Back, cleanup.\n'
+    scope = ('One run, exact wireless peer, 60s/6, foreground inventory only; no navigation or Back, cleanup.\n'
+             if first_grant(profile['authorization_ref']) else
+             'One run, exact wireless peer, 60s/27, one navigation and Back, cleanup.\n')
+    message = ('Private local software test; confirm original selection and current deployment.\n' + scope
                + json.dumps(details,ensure_ascii=True) + '\nEpoch ' + str(final.epoch) +
                ' deployment ' + final.digest + '\nIntent ' + intent + '\nType ' + challenge + ': ')
     with open('/dev/tty','r+b',buffering=0) as tty:
@@ -107,7 +117,8 @@ def inputs(binding, profile_file, task_file):
     require(profile['authorization_ref'] == grant and dep._sha(profile['serial'].encode()) == key
             and profile['activity'] in (activity, PACKAGE+activity if activity.startswith('.') else activity))
     profile['_invocation'] = dict(command='run', repeats=1, issue=dep._sha(dep._encode(None)),
-                                  rules=dep._sha(dep._encode([])), limits=limits, exploration=[2,1,1])
+                                  rules=dep._sha(dep._encode([])), limits=limits,
+                                  exploration=[1,0,0] if first_grant(grant) else [2,1,1])
     intent = once_intent(profile, limits)
     return profile, intent
 

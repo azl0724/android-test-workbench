@@ -496,6 +496,17 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
         sections.append(table("独立退出观察（不计复现）", [("attempt","尝试"),("step","步骤"),
                               ("kind","类型"),("detail","退出记录")], exits))
     sections.append(evidence_table(data, rules, run_root))
+    from .observed_trace import initial_result, initial_label
+    first=initial_result(data)
+    if first is not None:
+        intro='<h2>首次只读观察</h2><p>'+initial_label(first)+'</p>'
+        if first!='unverified':
+            row=data['initial_observation']
+            intro+='<p>会话摘要：'+cell(row['event']['session'])+'；请求：'+cell(row['event']['links'])+'</p>'
+            intro+=table('目标包可见控件（非导航许可）',[('index','序号'),('enabled','启用'),
+                ('clickable','可点击'),('checkable','可切换'),('scrollable','可滚动'),
+                ('item','控件摘要'),('selectors','选择器摘要与唯一性')],row['controls'])
+        sections.insert(0,intro+'<p>清退记录：'+cell(data.get('cleanup_status'))+'</p>')
     if data.get("observed_trace"):
         from .observed_html import fragment
         sections.append(fragment(data))

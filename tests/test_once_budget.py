@@ -20,11 +20,24 @@ from workbench.ui_http import DeadlineHTTP
 
 
 class BudgetTests(unittest.TestCase):
-    def run_case(self, fault=None, *, legacy=False):
+    def run_case(self, fault=None, *, legacy=False, initial=False):
         case=scope.OnceScopeTests()
         self.addCleanup(case.doCleanups)
         case.setUp()
         f=case.f
+        if initial:
+            from workbench.local_operator import FIRST_PREFIX
+            from workbench.driver_session import FIRST_SCOPE, FIRST_OPERATIONS
+            grant=FIRST_PREFIX+'a'*64
+            f.profile.update(operation_scope=FIRST_SCOPE,authorization_ref=grant,home_anchor=[],
+                             navigation=[],allowed_operations=list(FIRST_OPERATIONS))
+            f.task.update(operation_scope=FIRST_SCOPE,authorization_ref=grant,
+                          limits=dict(max_seconds=60,max_actions=6),start=dict(mode='initial_observation'))
+            if fault=='selector':f.profile['navigation']=[['text','unexpected']]
+            if fault=='anchor':f.profile['home_anchor']=['text','unexpected']
+            if fault=='cap':f.profile['allowed_operations'].append('back')
+            if fault=='budget':f.task['limits']['max_actions']=27
+            if fault=='grant':f.task['authorization_ref']=f.profile['authorization_ref']='other'
         if legacy:
             del f.profile['operation_scope'],f.task['operation_scope']
             f.profile['allowed_operations'].append('restart')
@@ -35,6 +48,9 @@ class BudgetTests(unittest.TestCase):
         calls=[]
         station=object.__new__(_Deployment)
         object.__setattr__(station,'navigation',(('content-desc','home'),(('content-desc','Help'),)))
+        if initial:
+            object.__setattr__(station,'navigation',())
+            object.__setattr__(station,'initial_only',True)
         owner=SimpleNamespace(state='started',plan=SimpleNamespace(station=station))
         bridge=Mock(thread=threading.get_ident(),phase='opened',outer_session='/session/inner',owner=owner)
         reader=bridge.observations=Observations(bridge,None)
@@ -82,12 +98,16 @@ class BudgetTests(unittest.TestCase):
                     value={'sessionId':'inner'}
                 elif name=='current_package':
                     value=TARGET
+                    if fault=='wrong_start' or (fault=='wrong_end' and 'elements' in calls):value='other'
                     if fault=='foreign' and calls.count('elements')==2:value='other'
                     if fault=='last' and calls.count('elements')==7:value='other'
                 elif name=='elements':
                     value=([node('Detail',False)] if 'click' in calls and 'back' not in calls else
                            [node('home',False),node('Help',True)])
                     if fault=='changed' and calls.count(name)==3:value[-1][ELEMENT]='different'
+                    if fault=='wrong_item':value[0]['attribute/package']='other'
+                    if fault=='empty':value=[]
+                    if fault=='interrupt':raise KeyboardInterrupt()
                 elif fault=='lost' and name=='click':
                     raise OSError('synthetic unknown')
                 self.value={'value':value}
@@ -106,7 +126,12 @@ class BudgetTests(unittest.TestCase):
                     reply=h.request('POST','/session',{'capabilities':{}},category='recovery')
                     sid=reply['value']['sessionId']
                     try:
-                        yield h,sid,dict(clean=True,cleanup_status=dict(session=fingerprint(sid)))
+                        cleanup=dict(session=fingerprint(sid))
+                        if initial:
+                            cleanup.update(delete_confirmed=True,clean=True,server_stopped=True,watchdog_expired=False,
+                                           helper_terminal_verified=fault!='terminal',quarantined=False)
+                            if fault=='session':cleanup['session']=fingerprint('other')
+                        yield h,sid,dict(clean=True,cleanup_status=cleanup)
                     finally:
                         reply=h.request('DELETE','/session/'+sid,cleanup=True,category='cleanup')
                         self.assertEqual((reply,h.cleanup_exchange[-1]),({'value':None},200))
@@ -115,9 +140,36 @@ class BudgetTests(unittest.TestCase):
 
         with patch('workbench.device_lease.DeviceLease.inspect_prior_state',return_value='synthetic'), \
              patch('workbench.driver_entry.owned_session',session):
-            code,folder=execute(case.args())
+            args=(f.args(extra=['--max-pages','1','--max-depth','0','--max-actions',
+                                '1' if fault=='action' else '0','--html-report']) if initial else case.args())
+            code,folder=execute(args)
         data=json.loads((folder/'report.json').read_bytes())
         self.assertEqual(code,data['exit_code'])
+        if initial:
+            if fault in ('selector','anchor','cap','budget','grant','action','binding'):
+                self.assertEqual((code,calls),(2,[]))
+                return
+            self.assertEqual(code,2 if fault else 0,(calls,data['errors'],data.get('cleanup_status')))
+            self.assertEqual(calls[-1],'DELETE')
+            self.assertEqual(calls.count('DELETE'),1)
+            self.assertFalse(set(calls)&{'click','back','activate_app','terminate_app','source','screenshot'})
+            self.assertNotIn('observed_trace',data)
+            if fault in ('wrong_start','wrong_end','wrong_item','empty','interrupt'):
+                self.assertEqual(data['exploration']['pages'],[])
+                self.assertNotIn('initial_observation',data)
+            else:
+                self.assertEqual(calls,['session','current_package','settings','current_package',
+                                        'elements','current_package','DELETE'])
+                self.assertEqual(len(data['initial_observation']['controls']),2)
+            original=(folder/'report.html').read_bytes()
+            self.assertIn('未判定首页',(folder/'coverage.md').read_text())
+            self.assertNotIn('Help',json.dumps(data))
+            self.assertEqual('同会话清退已确认' in original.decode(),not fault)
+            (folder/'report.html').rename(folder/'immediate.html')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(['report',str(folder/'report.json')]),0)
+            self.assertEqual(original,(folder/'report.html').read_bytes())
+            return data
         if fault=='binding':
             self.assertEqual((code,calls),(2,[]))
             return
@@ -149,6 +201,22 @@ class BudgetTests(unittest.TestCase):
             self.assertEqual(main(['report',str(folder/'report.json')]),0)
         self.assertEqual(original,(folder/'report.html').read_bytes())
         return data
+
+    def test_initial_projection_no_actions(self):
+        from workbench.cli import status
+        from workbench.observed_trace import initial_result
+        data=self.run_case(initial=True)
+        for change in ('event','control','cleanup'):
+            bad=copy.deepcopy(data)
+            row=bad['initial_observation']
+            if change=='event':row['event']['session']='other'
+            if change=='control':row['controls'].pop()
+            if change=='cleanup':bad['cleanup_status']['session']='other'
+            self.assertEqual(initial_result(bad),'unverified')
+            self.assertEqual(status(bad),2)
+        for fault in ('selector','anchor','budget','grant','cap','binding','action','wrong_start',
+                      'wrong_end','wrong_item','empty','interrupt','terminal','session'):
+            with self.subTest(fault=fault):self.run_case(fault,initial=True)
 
     def test_count_from_creation(self):
         data=self.run_case()

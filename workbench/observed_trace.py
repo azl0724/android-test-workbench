@@ -9,6 +9,79 @@ from .driver_errors import Halt
 
 SCOPED = 'observed-home-trace/2'
 ONCE_SCOPE = 'observed-home-once/1'
+FIRST_SCOPE = 'first-package-observation/1'
+
+
+def initial_inventory(observer):
+    """One redacted projection; never a home verdict or a selection grant."""
+    from .ui_elements import descriptors
+    trace = observer.trace
+    trace.check(observer)
+    if observer.anchors or observer.navigation or trace.events or observer.configured:
+        raise Halt('driver_initial_scope')
+    snapshot=observer.snapshot()
+    trace.check(observer)
+    event,=trace.events
+    if snapshot['page']!=event['page'] or event['links']!=dict(
+            before='http-4',inventory='http-5',after='http-6'):
+        raise Halt('driver_initial_scope')
+    controls=[]
+    for index, ((_,node), desc) in enumerate(zip(observer.nodes,descriptors(observer.nodes),strict=True),1):
+        flags={}
+        for key in ('enabled','clickable','scrollable','checkable'):
+            value=node[key]
+            flags[key]=True if value in (True,'true') else False if value in (False,'false') else None
+        controls.append(dict(index=index,item=desc['item'],selectors=desc['selectors'],**flags))
+    if fingerprint([node for _,node in observer.nodes])!=event['page']:
+        raise Halt('driver_initial_scope')
+    return dict(schema=FIRST_SCOPE,event=event,controls=controls,
+                digest=fingerprint([FIRST_SCOPE,event,controls]))
+
+
+def initial_result(data):
+    """Shared live/offline classification. Preserve observations on teardown failure."""
+    env=data.get('environment',{})
+    if env.get('operation_scope')!=FIRST_SCOPE and 'initial_observation' not in data:
+        return None
+    try:
+        row=data['initial_observation']
+        event,controls=row['event'],row['controls']
+        session=env['session']
+        if not (data['mode']=='run' and env['operation_scope']==row['schema']==FIRST_SCOPE
+                and env['start_mode']=='initial_observation'
+                and env['source_kind']=='flat-package-element-projection'
+                and env['package']==event['package']==data['package']=='com.pengyou.cloneapp'
+                and re.fullmatch('[0-9a-f]{64}',session) and event['session']==session
+                and event['kind']=='snapshot' and type(event['seq']) is int and event['seq']==1
+                and re.fullmatch('[0-9a-f]{64}',event['page'])
+                and 'home_verified' not in event and valid_structure(event)
+                and event['links']==dict(before='http-4',inventory='http-5',after='http-6')
+                and type(controls) is list and 0<len(controls)<=100
+                and len(controls)==event['xml'].count('<node ')
+                and all(type(c['index']) is int and c['index']==i for i,c in enumerate(controls,1))
+                and row['digest']==fingerprint([FIRST_SCOPE,event,controls])
+                and data['exploration']['pages']==[dict(id=event['page'],title='首次观察（非首页判定）',path=[])]
+                and not data['exploration']['coverage'] and not data['validation']['coverage']
+                and not data.get('observed_trace') and not data.get('navigation_dispatches')):
+            return 'unverified'
+        cleanup=data.get('cleanup_status') or {}
+        if cleanup.get('session') not in (None,session):
+            return 'unverified'
+        if (cleanup.get('session')==session and cleanup.get('quarantined') is False
+                and all(cleanup.get(k) is True for k in ('clean','delete_confirmed',
+                                                         'server_stopped','helper_terminal_verified'))
+                and cleanup.get('watchdog_expired') is False and not data.get('issues')
+                and not data.get('errors') and not data.get('cleanup_errors')):
+            return 'complete'
+        return 'observed_only'
+    except (KeyError,TypeError,AttributeError,ValueError):
+        return 'unverified'
+
+
+def initial_label(result):
+    return {'complete':'目标包投影已记录，同会话清退已确认',
+            'observed_only':'已保留投影，执行或清退未确认',
+            'unverified':'未取得可关联的目标包投影'}[result] + '。未判定首页，未导航或返回；非完整层级，未截图。'
 _NODE = r'<node(?: (?:clickable|enabled|displayed|scrollable)="(?:true|false)"){0,4} />'
 _STRUCTURE = re.compile(r'<hierarchy source="scoped-structure/1">(?:'+_NODE+r'){1,500}</hierarchy>')
 

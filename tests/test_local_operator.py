@@ -83,6 +83,30 @@ class OperatorTests(unittest.TestCase):
         self.confirm.assert_not_called()
         self.assertFalse(op._path(self.final).exists())
 
+    def test_initial_pair_has_no_selector_or_motion_grant(self):
+        from scripts.stage_operator_build import prepare, bind_pair
+        from workbench.driver_entry import ScopedLegacyDevice
+        from workbench.observed_trace import FIRST_SCOPE
+        folder=self.f.root/'first'
+        binding=(*self.binding[:2],op.FIRST_PREFIX+'a'*64)
+        prepare(folder,binding)
+        values=dict(runtime=self.f.profile['runtime'],port=8201,home=[],navigation=[])
+        intent=bind_pair(folder,binding,self.f.profile['serial'],**values)
+        p,t=folder/'PROFILE',folder/'TASK'
+        profile,expected=op.inputs(binding,p,t)
+        self.assertEqual(intent,expected)
+        self.assertEqual(profile['operation_scope'],FIRST_SCOPE)
+        self.assertEqual(profile['allowed_operations'],['session','observe','cleanup'])
+        self.assertEqual(profile['_invocation']['exploration'],[1,0,0])
+        self.assertEqual(op._scope(self.final,self.key,binding[2],intent)[-2:],[6,[1,0,0]])
+        with self.assertRaises(ValueError):op.inputs(self.binding,p,t)
+        device=ScopedLegacyDevice(self.f.package,p,t,folder/'out')
+        device.profile['_invocation']=profile['_invocation']
+        device._check_once()
+        for action in (device.back,device.rule_back,device.restart,lambda:device.tap({'text':'Help'})):
+            with self.assertRaises(ValueError):action()
+        self.confirm.assert_not_called()
+
     def test_expiration_and_changed_epoch(self):
         self.approve()
         self.final.epoch += 1

@@ -199,6 +199,10 @@ class Evidence:
 def status(data):
     if data["errors"]:
         return 2
+    from .observed_trace import initial_result
+    first=initial_result(data)
+    if first is not None:
+        return 0 if first=='complete' else 2
     exploration=data["exploration"]
     if (data.get('environment',{}).get('start_mode')=='observed_home'
             and exploration.get('limits',{}).get('max_actions')==1):
@@ -351,7 +355,16 @@ def execute(args, device_factory=AndroidDevice):
                 result['observed_trace'] = device.observer.trace.report
             capture = Evidence(root, device, bound_only=getattr(args, "page_evidence", False))
             result["evidence_notes"] = capture.notes
-            if args.command == "run":
+            if getattr(device,'initial_only',False) is True:
+                from .observed_trace import initial_inventory
+                device._check_once()
+                observation=initial_inventory(device.observer)
+                result['initial_observation']=observation
+                result['exploration']['pages']=[dict(id=observation['event']['page'],
+                    title='首次观察（非首页判定）',path=[])]
+                result['exploration']['limits']=dict(max_pages=1,max_depth=0,max_actions=0)
+                result['evidence_notes'].append('仅目标包平铺投影；控件值仅保留摘要，未截图。')
+            elif args.command == "run":
                 if getattr(args, "page_evidence", False):
                     from .page_evidence import PageEvidence
                     pages = PageEvidence(root, device, package)
@@ -450,6 +463,9 @@ def execute(args, device_factory=AndroidDevice):
         status_receipt = getattr(device, 'state', {}).get('cleanup_status')
         if status_receipt:
             result['cleanup_status'] = {**status_receipt, **result.get('cleanup_status', {})}
+    if entered and getattr(device,'initial_only',False) is True:
+        result['cleanup_status']={**(device.state.get('cleanup_status') or {}),
+                                  **result.get('cleanup_status',{})}
     cleanup = getattr(context, "cleanup_result", None)
     if cleanup:
         result["session_cleanup"] = cleanup

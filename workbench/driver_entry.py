@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from .observed_trace import ONCE_SCOPE
 from .driver_session import (ONCE_OPERATIONS, ONCE_REQUESTS, ONCE_SECONDS,
+                             FIRST_SCOPE, FIRST_OPERATIONS, FIRST_REQUESTS,
                              once_intent, owned_session, require, session_inputs)
 from .ui_android import AndroidExplorerTransport
 from .ui_observation import ScopedObserver
@@ -56,14 +57,15 @@ def load_scope(package, profile_path, task_path):
         require(isinstance(profile[field],str) and 0 < len(profile[field]) <= 160
                 and profile[field] == task.get(reference), 'driver_authorization_binding')
     once = 'operation_scope' in profile or 'operation_scope' in task
-    operations = list(ONCE_OPERATIONS)
+    initial = profile.get('operation_scope') == FIRST_SCOPE
+    operations = list(FIRST_OPERATIONS if initial else ONCE_OPERATIONS)
     if once:
-        require(profile.get('operation_scope') == task.get('operation_scope') == ONCE_SCOPE
+        require(profile.get('operation_scope') == task.get('operation_scope') == (FIRST_SCOPE if initial else ONCE_SCOPE)
                 and task.get('data_scope') == 'read_only' and 'scroll_grants' not in profile
                 and task.get('permissions',[]) == [] and task.get('agreements',[]) == []
                 and profile['authorization_ref'].strip() and profile['profile_id'].strip()
                 and type(task.get('limits')) is dict
-                and task['limits'] == dict(max_seconds=ONCE_SECONDS, max_actions=ONCE_REQUESTS)
+                and task['limits'] == dict(max_seconds=ONCE_SECONDS, max_actions=FIRST_REQUESTS if initial else ONCE_REQUESTS)
                 and type(task['limits']['max_seconds']) is int, 'driver_once_scope')
     else:
         operations.append('restart')
@@ -84,16 +86,22 @@ def load_scope(package, profile_path, task_path):
     def selector(value):
         return (isinstance(value,list) and len(value)==2 and value[0] in {'resource-id','content-desc','text'}
                 and isinstance(value[1],str) and 0 < len(value[1]) <= 200)
-    require(selector(profile['home_anchor']) and isinstance(profile['navigation'],list)
+    if initial:
+        from .local_operator import first_grant
+        require(package=='com.pengyou.cloneapp' and first_grant(profile['authorization_ref'])
+                and profile['home_anchor']==[] and profile['navigation']==[]
+                and task.get('start')=={'mode':'initial_observation'},'driver_initial_scope')
+        profile['_initial_only']=True
+    require(initial or selector(profile['home_anchor']) and isinstance(profile['navigation'],list)
             and len(profile['navigation']) <= 100 and all(selector(v) for v in profile['navigation']),
             'driver_selectors')
-    start={'anchor':{'id':profile['home_anchor'][1]}}
-    if task.get('start') == dict(start,mode='observed_home'):
+    start={'mode':'initial_observation'} if initial else {'anchor':{'id':profile['home_anchor'][1]}}
+    if not initial and task.get('start') == dict(start,mode='observed_home'):
         require(package=='com.pengyou.cloneapp' and 'scroll_grants' not in profile,'driver_home_binding')
         profile['_observed_home']=True
     else:
         require(task.get('start') == start, 'driver_home_binding')
-    if once:
+    if once and not initial:
         require(profile.get('_observed_home') is True and len(profile['navigation']) == 1
                 and profile['navigation'][0] != profile['home_anchor'], 'driver_once_home')
     limits = task.get('limits', {})
@@ -197,6 +205,7 @@ class TransportLedger:
 
 class ScopedLegacyDevice:
     observed_home = False
+    initial_only = False
     _once_input = None
 
     def __init__(self, package, profile_path, task_path, directory):
@@ -207,6 +216,9 @@ class ScopedLegacyDevice:
         self.metadata = dict(package=package,version='unknown',driver='pinned-owned-appium',
                              source_kind='flat-package-element-projection',process_exit_evidence='unavailable')
         self.observed_home = self.profile.get('_observed_home') is True
+        self.initial_only = self.profile.get('_initial_only') is True
+        if self.initial_only:
+            self.metadata.update(start_mode='initial_observation',operation_scope=FIRST_SCOPE)
         if self.observed_home:
             self.metadata['start_mode']='observed_home'
             if self._once_input is not None:
@@ -217,7 +229,8 @@ class ScopedLegacyDevice:
             require('operation_scope' not in getattr(self,'profile',{}), 'driver_once_changed')
             return
         original = {k:v for k,v in self.profile.items() if k != '_invocation'}
-        require(self.observed_home is True and self.package == self.profile['package']
+        require(self.initial_only is (self.profile.get('_initial_only') is True)
+                and self.observed_home is (not self.initial_only) and self.package == self.profile['package']
                 and fingerprint([original,self.limits]) == self._once_input,
                 'driver_once_changed')
         once_intent(self.profile,self.limits)
@@ -225,7 +238,8 @@ class ScopedLegacyDevice:
     def validate_start(self,args,rules):
         if self._once_input is not None:
             require(args.command=='run' and args.repeats==1 and not rules and args.rules is None
-                    and args.html_report and (args.max_pages,args.max_depth,args.max_actions)==(2,1,1),
+                    and args.html_report and (args.max_pages,args.max_depth,args.max_actions)==(
+                        (1,0,0) if self.initial_only else (2,1,1)),
                     'driver_once_run_scope')
         if not self.observed_home:return
         # One snapshot-based check or one discovery round trip. No replay
@@ -298,13 +312,15 @@ class ScopedLegacyDevice:
             self.http, session, self.state = self.context.__enter__(); entered = True
             self.session = '/session/'+quote(session,safe='')
             self.observer = ScopedObserver(self.http,session,self.package,
-                navigation=[tuple(s) for s in self.profile['navigation']],anchors=[tuple(self.profile['home_anchor'])])
-            if self.observed_home:
+                navigation=[tuple(s) for s in self.profile['navigation']],
+                anchors=[] if self.initial_only else [tuple(self.profile['home_anchor'])])
+            if self.observed_home or self.initial_only:
                 from .observed_trace import ObservedTrace
                 self.observer.trace=ObservedTrace(self.session.split('/')[2], observer=self.observer)
                 self.metadata['session']=fingerprint(self.session.split('/')[2])
-            self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal,
-                                                    once=self._once_input is not None)
+            if not self.initial_only:
+                self.adapter = AndroidExplorerTransport(self.http,self.observer,self.journal,
+                                                        once=self._once_input is not None)
             return self
         except BaseException as first:
             try:
@@ -414,11 +430,13 @@ class ScopedLegacyDevice:
                     semantic_dispatch_id=semantic,dispatch_id=physical)
 
     def back(self):
+        require(not self.initial_only,'driver_initial_read_only')
         self._check_once()
         self.adapter.request('back',category='recovery')
 
     def rule_back(self):
         """An explicit user step, unlike exploration/backtracking recovery."""
+        require(not self.initial_only,'driver_initial_read_only')
         self._check_once()
         self.adapter.request('back',category='user_action')
         semantic = self.adapter.last_completed_dispatch

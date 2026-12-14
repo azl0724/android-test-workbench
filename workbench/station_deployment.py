@@ -264,7 +264,10 @@ def load(profile):
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
         from .software_boot import enrolled
-        if enrolled(policy,grant,public,generation.proof[0],time.monotonic()+2):
+        software=enrolled(policy,grant,public,generation.proof[0],time.monotonic()+2)
+        initial=profile.get('_initial_only') is True
+        _require(not initial or software)
+        if software:
             from .driver_session import once_intent
             _require(once_intent(profile,profile['_invocation']['limits'])==_sha(raw))
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
@@ -272,7 +275,7 @@ def load(profile):
                  and re.fullmatch('[0-9a-f]{64}',profile['_task_digest']))
         observed=profile.get('_observed_home') is True
         caps_digest=None
-        if observed:
+        if observed or initial:
             from .ui_profile import policy_capabilities
             caps_digest=_sha(_encode(policy_capabilities(profile['serial'],profile['package'],
                                                          profile['activity'],profile['system_port'])))
@@ -282,7 +285,8 @@ def load(profile):
         generation.commit(None)
         final.current(None)
         return _Deployment(host,resource,grant,public,(image,pin),policy,generation,command,_sha(raw),os.getpid(),
-                           final=final,navigation=_navigation(profile),observed_caps=caps_digest)
+                           final=final,navigation=_navigation(profile),observed_caps=caps_digest,
+                           initial_only=initial)
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
 
@@ -362,6 +366,7 @@ class _Deployment:
     final: object=None
     navigation: tuple=()
     observed_caps: str | None=None
+    initial_only: bool=False
     nonce: str=field(default_factory=lambda:secrets.token_hex(32))
     reservation: _Reservation=field(default_factory=_Reservation,compare=False)
     # The owned Appium child checks this separate one-way delivery marker.
