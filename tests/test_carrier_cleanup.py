@@ -207,7 +207,19 @@ class CleanupTests(unittest.TestCase):
 
     test_withdrawn_raw_observes_final_idle_without_releasing.use_raw=True
 
-    def lifecycle(self,raw,withdraw=False):
+    @defer_runner
+    def test_confirmed_http_then_withdraw(self):
+        self.lifecycle(True,withdraw=True,confirmed=True)
+
+    test_confirmed_http_then_withdraw.use_raw=True
+
+    @defer_runner
+    def test_ack_then_withdraw(self):
+        self.lifecycle(True,withdraw=True,confirmed='ack')
+
+    test_ack_then_withdraw.use_raw=True
+
+    def lifecycle(self,raw,withdraw=False,confirmed=False):
         t,p,f=self.t,self.port,self.f
         f.wire,f.boundary=f.runner,Mock()
         p.raw.end=self.end
@@ -284,8 +296,25 @@ class CleanupTests(unittest.TestCase):
             self.assertTrue(p.close(self.end))
         else:
             t.session='inner'
-            self.stop()
             task=self.inner()
+            if confirmed:
+                from workbench.peer_bridge import _answer, _encode, _DEVICE
+                from workbench.guest_baseline import _service
+                # Same tport, complete 200/null, then STOP before op7.
+                sock=f.wire
+                def send(target,data,end):target.sendall(data)
+                _service(sock,'host:tport:serial:synthetic',self.end,send)
+                self.assertEqual(struct.unpack('=Q',carrier._recv(sock,8,self.end))[0],7)
+                _service(sock,_DEVICE,self.end,send)
+                claim=(p.peer,p.peer.generation,'inner',self.end)
+                self.drain.claim_delete(*claim)
+                sock.sendall(_encode(b'DELETE /session/inner HTTP/1.1',b'',b'Host: 127.0.0.1\r\n'))
+                _answer(sock,self.end,True,'inner')
+                self.drain.confirm_response(*claim)
+                if confirmed=='ack':
+                    t.confirm_peer_delete(*claim)
+                task.result()
+            self.stop()
             if withdraw:
                 from workbench.peer_bridge import role_query
                 from workbench.helper_terminal import HELPERS
@@ -300,7 +329,10 @@ class CleanupTests(unittest.TestCase):
                     remote.sendall(b'OKAY'+struct.pack('<BI',1,len(body))+body+struct.pack('<BIB',3,1,0))
                     remote.shutdown(socket.SHUT_WR)
                 idle=self.enterContext(ThreadPoolExecutor(1)).submit(sample)
-                f.boundary.side_effect=lambda:setattr(f,'wire',wire) if f.boundary.call_count==4 else None
+                if confirmed:
+                    f.wire=wire  # next and only allowed query is final idle
+                else:
+                    f.boundary.side_effect=lambda:setattr(f,'wire',wire) if f.boundary.call_count==4 else None
             self.assertTrue(p.close(self.end))
             if withdraw:
                 idle.result()
@@ -314,6 +346,31 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(self.drain.correlation['dead'],7)
         self.assertEqual(t.terminal,raw and not withdraw)
 
+    def test_lost_terminal_no_reissue(self):
+        self.lost(8)
+
+    def test_lost_close_no_reissue(self):
+        self.lost(9)
+
+    def lost(self,op):
+        self.arm()
+        self.stop()
+        def confirm(wire):
+            out=b'INSTRUMENTATION_CODE: -1\n'
+            self.f.output.sendall(struct.pack('<BI',1,len(out))+out+struct.pack('<BIB',3,1,0))
+            self.f.output.shutdown(socket.SHUT_WR)
+            return b'WBA2'+hashlib.sha256(wire).digest()
+        steps=[(7,confirm),(8,lambda _:struct.pack('!7Q',*range(1,8)))]
+        future=self.respond(steps[:op-7]+[(op,None)])
+        task=self.inner()
+        with self.assertRaises((ValueError,OSError)):
+            self.port.close(self.end)
+        task.result()
+        future.result()
+        with self.assertRaises(ValueError):self.port.close(self.end)
+        self.assertEqual(self.ops,list(range(7,op+1)))
+        self.assertIsNone(self.drain.receipt)
+
     def test_unknown_never_replays(self):
         self.arm()
         self.stop()
@@ -326,3 +383,51 @@ class CleanupTests(unittest.TestCase):
         future.result()
         self.assertEqual(self.ops,[7])
         self.assertIsNone(self.drain.correlation)
+
+    @defer_runner
+    def test_final_status_fences_inventory(self):
+        self.final_status(False)
+
+    test_final_status_fences_inventory.use_raw=True
+
+    @defer_runner
+    def test_final_and_exit_fence_inventory(self):
+        self.final_status(True)
+
+    test_final_and_exit_fence_inventory.use_raw=True
+
+    def final_status(self,exit_frame):
+        from workbench import station_runtime
+        from unittest.mock import patch
+        t,p=self.t,self.port
+        a,b=self.f.pair()
+        reader=p.reader=carrier.StatusDrain(a,self.end)
+        def frame(data):
+            b.sendall(struct.pack('<BI',1,len(data))+data)
+        frame(b'INSTRUMENTATION_STATUS: workbench_carrier='+b'ce'*97+b'\n')
+        self.assertTrue(reader.ready.wait(1))
+        t.raw.plan.grant='fixture'
+        prior=[]
+        def pull(challenge,end,take=None):
+            prev=take(inventory_record=True) if take else prior[0]
+            row=(b'WBO1'+bytes([len(prior)+1])+hashlib.sha256(prev).digest()
+                 +bytes.fromhex(challenge)+bytes(216))
+            prior.append(row)
+            return row
+        p.pull=pull
+        t.installed(self.end)
+        original=station_runtime._inventory_batch
+        def validate(*args):
+            result=original(*args)
+            frame(b'INSTRUMENTATION_CODE: -1\n')
+            if exit_frame:b.sendall(struct.pack('<BIB',3,1,0))
+            self.assertTrue(reader.ended.wait(.5))
+            self.assertFalse(reader.done.is_set())
+            return result
+        with patch.object(station_runtime,'_inventory_batch',validate):
+            with self.assertRaises(ValueError):t._inventory(self.end)
+        self.assertEqual((len(prior),t.reads,t.watch),(2,1,None))
+        if not exit_frame:b.sendall(struct.pack('<BIB',3,1,0))
+        b.shutdown(socket.SHUT_WR)
+        self.assertTrue(reader.done.wait(1))
+        self.assertIsNotNone(reader.result)

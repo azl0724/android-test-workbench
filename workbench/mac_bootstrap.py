@@ -59,6 +59,8 @@ class MacBootstrapTicket:
         self.reader = None
         self.result = None
         self.exit_once = threading.Lock()
+        self.exit_confirmed = False
+        self.ended = threading.Event()
 
     def stop(self):
         # Does not release the lease or prevent attributable local cleanup.
@@ -98,7 +100,7 @@ class MacBootstrapTicket:
                 _need(not _half_close(stream))
                 poll.register(stream, select.POLLIN if stream is selected else 0)
                 if index==2 and self.reader is not None:
-                    _need(not self.drained.is_set())
+                    _need(not self.ended.is_set() and not self.drained.is_set())
                     continue  # sole reader owns runner data; poll still checks HUP
                 if index and select.select([stream],[],[],0)[0]:
                     _need(stream.recv(1,socket.MSG_PEEK | socket.MSG_DONTWAIT))
@@ -182,6 +184,7 @@ class MacBootstrapTicket:
         _need(self.reader is not None and self.drained.wait(max(0,deadline-time.monotonic())))
         sock,identity=self.streams[2]
         _need(_identity(sock)==identity and self.result is not None and time.monotonic()<deadline)
+        self.exit_confirmed=True
         return self.result
 
     def _read_result(self, end):
@@ -211,6 +214,8 @@ class MacBootstrapTicket:
         for _ in range(256):
             kind, size = struct.unpack('<BI', take(5))
             if kind == 3:
+                self.ended.set()
+                if not self.retiring:self.stop()
                 _need(size == 1 and take(1) == b'\0')
                 _need(select.select([sock],[],[],_remaining(deadline))[0])
                 _need(_identity(sock)==identity and sock.recv(1,socket.MSG_DONTWAIT)==b'')
@@ -237,6 +242,11 @@ class MacBootstrapTicket:
                 self.stop()
                 continue
             output.extend(piece)
+            # Evaluate the entire frame before publishing http_bound. A
+            # final status is irreversible even while shell-v2 remains open.
+            if b'INSTRUMENTATION_CODE:' in output:
+                self.ended.set()
+                if not self.retiring:self.stop()
             if nonce is not None:
                 if any(marker in output for marker in (b'INSTRUMENTATION_FAILED',
                         b'INSTRUMENTATION_ABORTED',b'shortMsg=',b'INSTRUMENTATION_STATUS: stack=',
@@ -252,7 +262,7 @@ class MacBootstrapTicket:
                         seen.append(name)
                 _need(seen in ([],[b'http_bound'],[b'http_bound',b'delete_received']))
                 if len(seen)==2:_need(self.retiring)
-                if seen and not observed and not stderr:
+                if seen and not observed and not stderr and not self.ended.is_set():
                     _need(not self.stopped.is_set() and not _half_close(sock))
                     self.ready_event.set()
                 observed=seen

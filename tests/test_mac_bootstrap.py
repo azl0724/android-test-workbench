@@ -159,6 +159,46 @@ class BootstrapTests(unittest.TestCase):
         self.assertTrue(b.stopped.is_set())
         self.deny()
 
+    def premature_bound(self,code):
+        import struct
+        # Attach the nonce before starting the sole reader, as in RunnerInstance.accept.
+        f=BootstrapTests()
+        self.addCleanup(f.doCleanups)
+        f.setUp(defer_runner=True)
+        b=f.ticket.bootstrap
+        with f.ticket._evidence(f.f.end):
+            b.retain('runner',f.runner,f.f.end)
+        b.runner_nonce=b'c'*64
+        b.ready_event=threading.Event()
+        b.start_drain()
+        out=(b'INSTRUMENTATION_STATUS: workbench_http_bound='+b.runner_nonce+
+             b'\nINSTRUMENTATION_STATUS_CODE: 1\nINSTRUMENTATION_CODE: '+code+b'\n')
+        f.ticket.handle=object()
+        f.ticket.peer_generation='G'
+        f.f.raw.owns_peer.return_value=True
+        def final():
+            f.output.sendall(struct.pack('<BI',1,len(out))+out)
+            self.assertTrue(b.stopped.wait(.5))
+        bridge=f.bridge(final)
+        bridge.instance=f.ticket.handle
+        bridge.generation='G'
+        with bridge._transport(f.pair()[0],[],f.f.end,'after') as (sock,send,*_):
+            with self.assertRaises(ValueError):
+                send(sock,b'POST /session HTTP/1.1\r\n\r\n',f.f.end,http=True)
+        f.no_more_bytes()
+        self.assertEqual(bridge.attempted,[])
+        self.assertFalse(b.ready_event.is_set())
+        self.assertFalse(b.drained.is_set())
+        with self.assertRaises(ValueError):b.check(*f.ticket.first,f.f.end)
+        f.output.sendall(struct.pack('<BIB',3,1,0))
+        f.output.shutdown(socket.SHUT_WR)
+        self.assertTrue(b.drained.wait(1))
+        self.assertIsNone(b.result)
+
+    def test_final_with_bound(self):
+        for code in (b'0',b'-1'):
+            self.premature_bound(code)
+
     def test_exit_needs_code_shell_status_eof(self):
         import struct
         b=self.ticket.bootstrap

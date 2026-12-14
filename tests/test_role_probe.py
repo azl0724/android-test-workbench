@@ -54,6 +54,24 @@ class RoleTests(unittest.TestCase):
             with self.assertRaises(ValueError):reader.check()
             self.assertIsNone(reader.result)
 
+    def test_final_fences_before_eof(self):
+        for exit_frame in (b'',struct.pack('<BIB',3,1,0)):
+            a,b=self.pair()
+            reader=carrier.StatusDrain(a,time.monotonic()+2)
+            record=b'INSTRUMENTATION_STATUS: workbench_carrier='+b'ce'*97+b'\n'
+            b.sendall(struct.pack('<BI',1,len(record))+record)
+            self.assertTrue(reader.ready.wait(1))
+            reader.check()
+            code=b'INSTRUMENTATION_CODE: -1\n'
+            b.sendall(struct.pack('<BI',1,len(code))+code+exit_frame)
+            self.assertTrue(reader.ended.wait(.5))
+            self.assertFalse(reader.done.is_set())
+            with self.assertRaises(ValueError):reader.check()
+            if not exit_frame:b.sendall(struct.pack('<BIB',3,1,0))
+            b.shutdown(socket.SHUT_WR)
+            self.assertTrue(reader.done.wait(1))
+            self.assertIsNotNone(reader.result)
+
     def test_acquisition_deadline_and_unwind(self):
         for failure in ('expired','wrong_tid','attach'):
             held,_=self.pair()
@@ -144,3 +162,61 @@ class RoleTests(unittest.TestCase):
             self.assertTrue(g.boot.confirmed.is_set())
             with self.assertRaises(ValueError):t.release(f.end)
             plan.revoke_reservation.assert_called_once()
+
+
+class Android14ScriptTests(unittest.TestCase):
+    def test_full_fixed_script(self):
+        import subprocess
+        # Shell builtins substitute every Android command. No device or server.
+        commands = r"""
+pidof() { return 1; }
+am() {
+    case "$1" in
+        get-current-user) echo 0;;
+        get-uid-state) if [ "$CASE" = busy ]; then echo '2 (TOP)'; else echo '20 (NONEXISTENT)'; fi;;
+        help) if [ "$CASE" = unsupported ]; then echo absent; else echo --no-test-api-access; fi;;
+        *) return 1;;
+    esac
+}
+pm() {
+    if [ "$2" = instrumentation ]; then
+        echo 'instrumentation:io.appium.uiautomator2.server.test/androidx.test.runner.AndroidJUnitRunner (target=io.appium.uiautomator2.server)'
+    elif [ "$3" = -U ]; then
+        case "$6" in
+            io.appium.uiautomator2.server) uid=10001;;
+            io.appium.uiautomator2.server.test) uid=10002;;
+            workbench.diagnostics.observer) uid=10003;;
+            *) return 1;;
+        esac
+        echo "package:$6 uid:$uid"
+        if [ "$CASE" = duplicate ]; then echo "package:$6 uid:$uid"; fi
+    elif [ "$5" = --uid ]; then
+        case "$6" in
+            10001) name=io.appium.uiautomator2.server;;
+            10002) name=io.appium.uiautomator2.server.test;;
+            10003) name=workbench.diagnostics.observer;;
+            *) return 1;;
+        esac
+        case "$CASE" in
+            extra) echo "package:$name uid:$6"; echo;;
+            bare) echo "package:$name";;
+            wrong) echo "package:$name uid:10009";;
+            foreign) echo "package:other uid:$6";;
+            shared) echo "package:$name uid:$6"; echo "package:other uid:$6";;
+            *) echo "package:$name uid:$6";;
+        esac
+    else return 1; fi
+}
+"""
+        for initial in (True,False):
+            for case,code in [('healthy',0),('bare',60),('wrong',60),('foreign',60),
+                              ('shared',60),('extra',60),('duplicate',58),('busy',62),('unsupported',65)]:
+                with self.subTest(initial=initial,case=case):
+                    script=commands+role_query(initial).removeprefix('shell,v2,raw:')
+                    proc=subprocess.run(['/bin/sh'],input=script,text=True,capture_output=True,
+                                        timeout=3,env={'PATH':'/usr/bin:/bin','CASE':case})
+                    self.assertEqual(proc.returncode,code,proc.stderr)
+                    if not code:
+                        roles=(*HELPERS,_OBSERVER) if initial else HELPERS
+                        self.assertEqual(proc.stdout.splitlines(),[
+                            f'{role} {10001+i} 20 (NONEXISTENT)' for i,role in enumerate(roles)])

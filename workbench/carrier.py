@@ -138,6 +138,7 @@ class StatusDrain:
     def __init__(self,sock,end):
         self.sock,self.identity,self.end=sock,_identity(sock),end
         self.ready,self.done=threading.Event(),threading.Event()
+        self.ended=threading.Event()  # final status fences work before EOF
         self.response=self.result=None
         threading.Thread(target=self._run,daemon=True).start()
 
@@ -154,6 +155,7 @@ class StatusDrain:
                 require(kind in (1,3))
                 part=_recv(self.sock,n,self.end)
                 if kind==3:
+                    self.ended.set()
                     require(part==b'\x00' and seen==1
                             and output.splitlines()[-1:]==[b'INSTRUMENTATION_CODE: -1']
                             and output.count(b'INSTRUMENTATION_CODE:')==1
@@ -168,6 +170,8 @@ class StatusDrain:
                 # to wait for the final exit or a later success marker.
                 require(kind==1)
                 output.extend(part)
+                if b'INSTRUMENTATION_CODE:' in output:
+                    self.ended.set()
                 require(not any(marker in output for marker in (
                     b'INSTRUMENTATION_FAILED', b'INSTRUMENTATION_ABORTED',
                     b'shortMsg=', b'INSTRUMENTATION_STATUS: stack=',
@@ -188,7 +192,7 @@ class StatusDrain:
 
     def check(self):
         require(not self.done.is_set() and self.identity==_identity(self.sock)
-                and not _half_close(self.sock))
+                and not _half_close(self.sock) and not self.ended.is_set())
         _remaining(self.end)
 
 
@@ -379,7 +383,8 @@ class ClosePermit:
         # write or lost reply permanently fences the fallback.
         self.match(instance,generation,session)
         self.guard(end)
-        require(not _half_close(self.runner[0]) and not self.ticket.bootstrap.drained.is_set()
+        require(not self.ticket.bootstrap.ended.is_set() and not _half_close(self.runner[0])
+                and not self.ticket.bootstrap.drained.is_set()
                 and not _half_close(self.channel.stream) and self.delete_once.acquire(False))
         _remaining(min(end,self.until))
 
@@ -390,11 +395,32 @@ class ClosePermit:
         self.confirmed=self.session
 
     def cleanup_inner(self,end):
-        from .peer_bridge import _DEVICE,_answer,_encode
         end=min(self.until,end)
         self.guard(end)
-        require(self.port.stop.is_set() and self.phase==3 and not self.delete_once.locked())
+        require(self.port.stop.is_set() and self.phase==3 and self.correlation is None)
         instance,g,sid,_,_=self.session
+        self.match(instance,g,sid)
+        # The HTTP slot is shared with PeerBridge. A locked slot is never
+        # replayable; only its complete, instance-bound reply authorizes op7.
+        if not self.delete_once.locked():
+            self._delete_http(instance,g,sid,end)
+        require(self.confirmed is self.session)
+        boot=self.ticket.bootstrap
+        if 7 not in self.spent:
+            self.received_delete(instance,g,sid,end)
+        require('ack' in boot.spent and 7 in self.spent)
+        if not boot.exit_once.locked():
+            boot.finish_runner(end)
+        require(boot.exit_confirmed)
+        self.terminal(end)
+        from .station_exchange import _BoundReservation
+        if type(self.ticket.raw) is _BoundReservation:
+            self.final_idle(end)
+
+    def _delete_http(self,instance,g,sid,end):
+        from .peer_bridge import _DEVICE,_answer,_encode
+        self.guard(end)
+        require(self.port.stop.is_set() and not self.delete_once.locked())
         self.match(instance,g,sid)
         wire=_encode(b'DELETE /session/'+sid.encode('ascii')+b' HTTP/1.1',b'',b'Host: 127.0.0.1\r\n')
         with self.endpoint.measurement(self.first[1],end,cleanup=True) as (sock,identity):
@@ -418,12 +444,6 @@ class ClosePermit:
             _answer(sock,end,True,sid)
             identity()
             self.confirm_response(instance,g,sid,end)
-        self.received_delete(instance,g,sid,end)
-        self.ticket.bootstrap.finish_runner(end)
-        self.terminal(end)
-        from .station_exchange import _BoundReservation
-        if type(self.ticket.raw) is _BoundReservation:
-            self.final_idle(end)
 
     def final_idle(self,end):
         # Independent evidence after business withdrawal. No publish of
@@ -462,7 +482,8 @@ class ClosePermit:
         require(self.confirmed is not None and self.confirmed is self.session)
         self.match(instance,generation,session)
         b=self.ticket.bootstrap
-        require(not b.retiring and not b.drained.is_set() and not _half_close(self.runner[0]))
+        require(not b.retiring and not b.ended.is_set() and not b.drained.is_set()
+                and not _half_close(self.runner[0]))
         wire=(b'WBD1'+bytes.fromhex(self.ticket.watch)+hashlib.sha256(generation.encode()).digest()
               +bytes([len(session)])+session.encode('ascii'))
         b.retiring=True

@@ -32,14 +32,17 @@ echo match"""
 # Fixed user and components only. Keep the existing pidof veto. Require
 # positive AMS NONEXISTENT answers, not silence or a missing process name.
 _OBSERVER='workbench.diagnostics.observer'
+# Android 14 PackageManagerShellCommand --uid implies -U. Keep the
+# last newline inside a sentinel so extra blank lines are not trimmed.
 _UID_READ=r"""
 for package in {packages}; do
     line=$(pm list packages -U --user 0 "$package" | grep -F "package:$package uid:") || exit 56
     number=${{line##*uid:}}
     case "$number" in ''|*[!0-9]*) exit 57;; esac
     [ "$line" = "package:$package uid:$number" ] || exit 58
-    unique=$(pm list packages --user 0 --uid "$number") || exit 59
-    [ "$unique" = "package:$package" ] || exit 60
+    unique=$(pm list packages --user 0 --uid "$number" && printf .) || exit 59
+    [ "$unique" = "package:$package uid:$number
+." ] || exit 60
     state=$(am get-uid-state "$number") || exit 61
     [ "$state" = '20 (NONEXISTENT)' ] || exit 62
     printf '%s %s %s\n' "$package" "$number" "$state"
