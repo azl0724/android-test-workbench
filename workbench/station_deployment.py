@@ -161,16 +161,19 @@ def _release_paths():
     return image,image.with_name('station-release.v1')
 
 
-def _files():
+def _files(end=None):
     # A byte-identical replacement is a new deployment too. These are
     # continuity checks, never a substitute for either signature or mapping.
     result=[]
+    _budget(end)
     try:
         for path in _release_paths():
+            _budget(end)
             s=path.lstat()
             result.append((s.st_dev,s.st_ino,s.st_ctime_ns,s.st_mtime_ns,s.st_size))
     except OSError:
         raise ValueError('driver_station_binding') from None
+    _budget(end)
     return tuple(result)
 
 
@@ -184,7 +187,7 @@ class _ReleaseGeneration:
         _budget(end)
         _require(_builtin(_RELEASE_NAME).approval()==self.proof)
         _budget(end)
-        _require(_files()==self.files)
+        _require(_files(end)==self.files)
         _budget(end)
 
 
@@ -192,7 +195,7 @@ def _launcher(end=None):
     # Read a pre-existing release approval. This is not a signing challenge:
     # no measured image, invocation, lease or device data goes to this reader.
     _budget(end)
-    files=_files()
+    files=_files(end)
     _budget(end)
     image=_image(end)
     _budget(end)

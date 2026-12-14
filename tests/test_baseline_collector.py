@@ -1,5 +1,6 @@
 """Local-only inventory and reader contracts. No Boot or device operations."""
 from contextlib import ExitStack
+from dataclasses import replace
 import os
 from pathlib import Path
 import socket
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 from scripts import baseline_collector as bc
 from scripts.review_current_baseline import Binding, ROLES
+from workbench import deployment_identity as ids
 from workbench import station_deployment as dep
 from workbench.device_lease import DeviceLease, LeaseBlocked
 from workbench.guest_baseline import ServiceGeneration
@@ -19,6 +21,26 @@ from workbench.local_operator import FIRST_PREFIX
 
 
 class CollectorTests(unittest.TestCase):
+    def test_file_batches_stop_at_original_cutoff(self):
+        for stage in ('launcher','commit','initial_stamps','current'):
+            for delta in (0.,.001):
+                with self.subTest(stage=stage,delta=delta):
+                    self.exercise(stage,delta)
+
+    def test_file_batches_legacy_and_timely(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths=tuple(Path(tmp)/name for name in ids._FILES)
+            for p in paths:p.touch(mode=0o600)
+            policy=('a'*64,'b'*64)
+            final=bc.Identity('c'*64,1,policy,(),(),(),paths,tuple(map(ids._stamp,paths)))
+            with patch.object(dep,'_release_paths',return_value=paths[:2]), \
+                 patch.object(dep,'_RELEASE_POLICY',{policy}):
+                legacy=dep._files()
+                self.assertEqual(len(legacy),2)
+                self.assertEqual(dep._files(time.monotonic()+1),legacy)
+                final.current(None)
+                final.current(time.monotonic()+1)
+
     def test_host_image_stops_before_release_read_at_cutoff(self):
         clock=[100.]
         def measure(end):
@@ -69,7 +91,7 @@ class CollectorTests(unittest.TestCase):
                     caps=[None,102.,110.,None,None] if stop=='legacy' else [101.]*5
                     self.assertEqual(seen,list(zip(chain,caps)))
 
-    def exercise(self,fault):
+    def exercise(self,fault,delta=None):
         with ExitStack() as stack:
             root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
             lease=DeviceLease('fixture',root)
@@ -80,6 +102,7 @@ class CollectorTests(unittest.TestCase):
             bound=Binding(lease.key,'c'*64,12,4,(10001,10002,10003,10004),
                           ('d'*64,),('e'*64,))
             final=bc.Identity(bound.deployment,1,policy,(),(),(),(),())
+            commit=dep._ReleaseGeneration.commit
             grant=FIRST_PREFIX+'f'*64
             plan=dep._Deployment(None,lease.key,grant,b'',(),policy,dep._ReleaseGeneration((),()),
                                  'run','intent',os.getpid(),final=final,initial_only=True)
@@ -123,6 +146,31 @@ class CollectorTests(unittest.TestCase):
                 stack.callback(worker.join,3)
             def run():
                 end=time.monotonic()+(.05 if fault in ('busy','no_reply') else 1)
+                if delta is not None:
+                    paths=tuple(root/name for name in ids._FILES)
+                    for p in paths:p.touch(mode=0o600)
+                    stamps=tuple(map(ids._stamp,paths))
+                    stack.enter_context(patch.object(dep,'_release_paths',return_value=paths[:2]))
+                    release=dep._ReleaseGeneration(dep._files(),())
+                    module=stack.enter_context(patch.object(dep,'_builtin'))
+                    module.return_value.approval.return_value=()
+                    original_stat=Path.lstat
+                    def timed_stat(path):
+                        result=original_stat(path)
+                        if path in paths:
+                            examined.append(path)
+                            if len(examined)==1:
+                                stack.enter_context(patch.object(time,'monotonic',return_value=end+delta))
+                        return result
+                    stack.enter_context(patch.object(Path,'lstat',timed_stat))
+                    if fault=='commit':
+                        stack.enter_context(patch.object(dep._ReleaseGeneration,'commit',commit))
+                    def load(profile,*,end):
+                        if fault=='launcher':return dep._launcher(end)
+                        if fault=='commit':return replace(plan,release=release)
+                        if fault=='initial_stamps':ids._stamps(paths,end)
+                        return replace(plan,final=replace(final,paths=paths,stamps=stamps))
+                    stack.enter_context(patch.object(dep,'load',load))
                 if fault=='expired_load':
                     def late(profile,**kwargs):
                         self.assertEqual(kwargs,dict(end=end))
@@ -131,9 +179,11 @@ class CollectorTests(unittest.TestCase):
                     stack.enter_context(patch.object(dep,'load',late))
                     stack.enter_context(patch.object(bc,'operator_root',side_effect=AssertionError))
                 return bc.collect((),(),bound,gen,owners,tuple(streams),end)
+            examined=[]
             if fault:
                 with self.assertRaises((ValueError,TimeoutError)):run()
-                if fault in ('session','forward','omitted','withdrawn','busy','expired_load'):
+                if delta is not None:self.assertEqual(examined,[root/ids._FILES[0]])
+                if delta is not None or fault in ('session','forward','omitted','withdrawn','busy','expired_load'):
                     for worker in workers:
                         worker.join(1)
                         self.assertFalse(worker.is_alive())

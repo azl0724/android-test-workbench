@@ -62,6 +62,15 @@ def _stamp(path):
     return (s.st_dev,s.st_ino,s.st_ctime_ns,s.st_mtime_ns,s.st_size)
 
 
+def _stamps(paths,end):
+    result=[]
+    for path in paths:
+        dep._budget(end)
+        result.append(_stamp(path))
+    dep._budget(end)
+    return tuple(result)
+
+
 def _measure(path,end,limit=None):
     dep._budget(end)
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -109,7 +118,7 @@ class Identity:
     def current(self,end):
         dep._budget(end)
         require(self.policy in dep._RELEASE_POLICY and
-                tuple(map(_stamp,self.paths))==self.stamps)
+                _stamps(self.paths,end)==self.stamps)
         dep._budget(end)
 
 
@@ -126,7 +135,7 @@ def verified(policy,release,public,resource,grant,uid,listener,command,intent,en
             and dep._key_identity(public,end)!=dep._key_identity(release,end))
     dep._budget(end)
     paths=tuple(executable.with_name(name) for name in _FILES)
-    stamps=tuple(map(_stamp,paths))
+    stamps=_stamps(paths,end)
     from .mac_guest_preflight import _mapped_image
     dep._budget(end)
     require(_mapped_image(os.getpid(),executable.stat(),end)==os.getpid())
