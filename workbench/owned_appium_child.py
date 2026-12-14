@@ -39,14 +39,18 @@ def admitted(runtime, reader, bridge, caps, end):
 
 @contextmanager
 def _managed(runtime, reader, bridge, caps, end):
-    from .driver_runtime import verify_code, verify_toolchain, _verify_reader_core
+    from .driver_runtime import _verify_before, verify_toolchain
     from .lifecycle_evidence import record_start
     from .mac_guest_preflight import _peer
+    _remaining(end)
     runtime.directory.mkdir(parents=True, exist_ok=False, mode=0o700)
-    runtime.toolchain=verify_toolchain(runtime.sdk,runtime.java)
-    runtime.identity=verify_code(reader.runtime, reader.candidate, reader.node)
-    runtime.identity['detached_sha256']=_verify_reader_core(reader.runtime,reader.reader_core)
+    runtime.toolchain=_verify_before(end,verify_toolchain,runtime.sdk,runtime.java)
+    _remaining(end)
+    runtime.identity=verify_code_before(reader.runtime,reader.candidate,reader.node,end,
+                                        reader_core=reader.reader_core)
+    _remaining(end)
     image=reader.node.stat()
+    _remaining(end)
     with launched(reader,bridge,caps,end,runtime=runtime) as (process,url):
         runtime.url=url
         runtime.port=int(url.rsplit(':',1)[1])
@@ -72,7 +76,9 @@ def _managed(runtime, reader, bridge, caps, end):
                 return
 
         runtime.accepted_peer=accepted
+        _remaining(end)
         bridge.check(end)
+        _remaining(end)
         yield runtime
 
 
@@ -114,13 +120,13 @@ def launched(reader, bridge, caps, end, *, runtime=None):
                 router.writers.close()
                 for s in (*pipes, listener, client):
                     s.close()
-                parent.settimeout(_remaining(end))
                 payload=json.dumps([caps,int(_remaining(lifetime)*1000)],allow_nan=False).encode()+b'\n'
-                _remaining(end)
+                parent.settimeout(_remaining(end))
                 parent.sendall(payload)
                 ready = f'{port}\n'.encode()
                 _require(_recv(parent, len(ready), end) == ready)
                 _require(listener_owned(child.pid, port, timeout=min(2, _remaining(end))))
+                _remaining(end)
                 bridge.check(end)
                 _require(child.poll() is None)
                 _remaining(end)

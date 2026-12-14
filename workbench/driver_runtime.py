@@ -124,13 +124,29 @@ def _hash_checkpoint():
         raise RuntimeMismatch('guest_read_deadline')
 
 
+def _hash_timeout(cap):
+    limit=getattr(_hash_work,'deadline',None)
+    if limit is None:
+        return cap
+    from .guest_baseline import _remaining
+    return min(cap,_remaining(limit))
+
+
 def digest(path):
     _hash_checkpoint()
-    h = hashlib.sha256()
     with Path(path).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            _hash_checkpoint()
-            h.update(chunk)
+        return _stream_digest(stream)
+
+
+def _stream_digest(stream):
+    h = hashlib.sha256()
+    while True:
+        _hash_checkpoint()
+        chunk=stream.read(1024 * 1024)
+        _hash_checkpoint()
+        if not chunk:
+            break
+        h.update(chunk)
     return h.hexdigest()
 
 
@@ -144,6 +160,7 @@ def _tree_digest(root, external_links=None, *, sdk_inventory=False):
     Directory links are not traversed. Their normalized target is bound instead;
     external_links names are independently hashed by verify_code below.
     """
+    _hash_checkpoint()
     root = Path(root).resolve(strict=True)
     external_links = external_links or {}
     h = hashlib.sha256()
@@ -187,12 +204,14 @@ def _bundled_helpers(upstream):
         'appium-uiautomator2-server/apks/appium-uiautomator2-server-debug-androidTest.apk',
         'io.appium.settings/apks/settings_apk-debug.apk',
     ), strict=True):
+        _hash_checkpoint()
         apk=upstream/'node_modules'/name
         if apk.is_symlink() or not apk.is_file() or digest(apk)!=build.sha256:
             raise RuntimeMismatch('runtime_helper_artifact_drift')
 
 
 def code_identity(runtime, candidate, node):
+    _hash_checkpoint()
     runtime, candidate, node = (Path(p).resolve(strict=True) for p in (runtime, candidate, node))
     modules = runtime / "node_modules"
     upstream = modules / "appium-uiautomator2-driver"
@@ -200,6 +219,7 @@ def code_identity(runtime, candidate, node):
     for path, name, version in [(modules / "appium", "appium", "3.9.0"),
                                 (upstream, "appium-uiautomator2-driver", "8.7.3"),
                                 (candidate, "appium-uiautomator2-driver", "8.7.3")]:
+        _hash_checkpoint()
         package = json.loads((path / "package.json").read_text())
         if (package.get("name"), package.get("version")) != (name, version):
             raise RuntimeMismatch("runtime_package_identity")
@@ -213,6 +233,7 @@ def code_identity(runtime, candidate, node):
 
 def verify_code(runtime, candidate, node):
     pins = json.loads(Path(__file__).with_name("driver_runtime_pin.json").read_text())
+    _hash_checkpoint()
     actual = code_identity(runtime, candidate, node)
     if actual != pins:
         raise RuntimeMismatch("runtime_code_drift")
@@ -229,19 +250,18 @@ def _verify_reader_core(runtime, root):
     return expected
 
 
-def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
-    """Bound waiting on even a blocked filesystem; no worker owns a lease or dispatch."""
+def _verify_before(end, measure, *paths):
+    """Only read immutable inputs here. A late worker cannot publish or launch."""
     from .guest_baseline import _remaining
     _remaining(end)
     done=threading.Event()
     failures=[]
+    result=[]
     def hash_only():
         try:
             _hash_work.deadline=end
             _remaining(end)
-            verify_code(runtime,candidate,node)
-            if reader_core is not None:
-                _verify_reader_core(runtime,reader_core)
+            result.append(measure(*paths))
         except BaseException as exc:
             failures.append(exc)
         finally:
@@ -251,6 +271,15 @@ def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
         raise RuntimeMismatch('guest_read_deadline')
     _remaining(end)
     if failures:raise failures[0]
+    return result[0]
+
+
+def verify_code_before(runtime,candidate,node,end,*,reader_core=None):
+    actual=_verify_before(end,verify_code,runtime,candidate,node)
+    if reader_core is not None:
+        core=_verify_before(end,_verify_reader_core,runtime,reader_core)
+        actual={**actual,'detached_sha256':core}
+    return actual
 
 
 def require_owned_downstream(runtime, capabilities, end, *, bridge=None, reader=None):
@@ -298,8 +327,10 @@ def require_owned_downstream(runtime, capabilities, end, *, bridge=None, reader=
 
 def verify_platform_payload(platform, pin):
     """Verify the physical tree; return measured (installed, payload) digests."""
+    _hash_checkpoint()
     root = platform.resolve(strict=True)
     installed = tree_digest(root)
+    _hash_checkpoint()
     if installed == pin:
         return installed, installed
 
@@ -308,6 +339,7 @@ def verify_platform_payload(platform, pin):
             raise RuntimeMismatch(reason)
 
     payload = _tree_digest(root, sdk_inventory=True)
+    _hash_checkpoint()
     check(payload == pin, 'guest_toolchain_pin')
     # Only this root-level record may be external to the pinned payload.
     meta = root/'package.xml'
@@ -333,6 +365,7 @@ def verify_platform_payload(platform, pin):
                   and re.fullmatch(r'0|[1-9][0-9]*',x.text or '') for x in parts),
               'guest_toolchain_metadata')
         revision='.'.join(x.text for x in parts)
+        _hash_checkpoint()
         lines=(root/'source.properties').read_text(encoding='utf-8').splitlines()
         check(pkg.get('path')=='platform-tools' and pkg.get('obsolete')=='false' and
               [s for s in lines if s.strip().startswith('Pkg.Revision')]==['Pkg.Revision='+revision],
@@ -343,9 +376,10 @@ def verify_platform_payload(platform, pin):
         result = subprocess.run([
             '/usr/bin/codesign', '--verify', '--strict', '--all-architectures',
             '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "adb"',
-            str(root/'adb')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            str(root/'adb')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=_hash_timeout(5))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeMismatch('guest_toolchain_signature') from exc
+    _hash_checkpoint()
     check(result.returncode == 0, 'guest_toolchain_signature')
     # codesign is an external wait. Reject a stale check or a switched SDK link.
     check(_tree_digest(root, sdk_inventory=True) == payload
@@ -362,6 +396,7 @@ def toolchain_identity(sdk, java):
     are hashed separately. Nested escapes remain forbidden by tree_digest.
     OS-provided dynamic libraries and an existing ADB server are separate gates.
     """
+    _hash_checkpoint()
     sdk, java = (Path(p).resolve(strict=True) for p in (sdk, java))
     components = {"platform-tools", "build-tools", "cmdline-tools", "platforms"}
     if {p.name for p in sdk.iterdir()} != components:
@@ -375,7 +410,9 @@ def toolchain_identity(sdk, java):
 
 def verify_toolchain(sdk, java):
     expected = json.loads(Path(__file__).with_name("driver_toolchain_pin.json").read_text())
+    _hash_checkpoint()
     actual = toolchain_identity(sdk, java)
+    _hash_checkpoint()
     if actual == expected:
         return actual
     installed, payload = verify_platform_payload(
@@ -385,6 +422,7 @@ def verify_toolchain(sdk, java):
         raise RuntimeMismatch("toolchain_code_drift")
     # Code signature verification can wait. Never publish the pre-wait
     # snapshot if another component or the root layout has since drifted.
+    _hash_checkpoint()
     if toolchain_identity(sdk, java) != actual:
         raise RuntimeMismatch("toolchain_code_drift")
     # Preserve the actual installed digest (including inventory) for receipts.
@@ -534,11 +572,23 @@ class ManagedAppium:
             self.close()
             raise
 
-    def verify_live(self):
-        if not self.process or self.process.poll() is not None or not listener_owned(self.process.pid, self.port):
+    def verify_live(self, *, end=None):
+        from .guest_baseline import _remaining
+        if end is not None:
+            _remaining(end)
+        if not self.process or self.process.poll() is not None:
             raise RuntimeMismatch("managed_server_identity_lost")
-        verify_code(self.runtime, self.candidate, self.node)
-        verify_toolchain(self.sdk, self.java)
+        options={} if end is None else {'timeout':min(2,_remaining(end))}
+        if not listener_owned(self.process.pid, self.port, **options):
+            raise RuntimeMismatch("managed_server_identity_lost")
+        if end is None:
+            verify_code(self.runtime, self.candidate, self.node)
+            verify_toolchain(self.sdk, self.java)
+        else:
+            _remaining(end)
+            verify_code_before(self.runtime,self.candidate,self.node,end)
+            _verify_before(end,verify_toolchain,self.sdk,self.java)
+            _remaining(end)
 
     def close(self):
         if self.process and self.process.poll() is None:

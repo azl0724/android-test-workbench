@@ -79,6 +79,22 @@ def _connect_once(sock, serial, guard, deadline):
     _remaining(deadline)
 
 
+def _platform_before(root):
+    from .driver_runtime import _hash_checkpoint
+    pin=_platform_pin()
+    _hash_checkpoint()
+    _verify_platform(root,pin)
+
+
+def _adb_image(binary):
+    from .driver_runtime import _stream_digest
+    # Worker owns its descriptor even when the waiting owner times out.
+    with binary.open('rb') as stream:
+        image=os.fstat(stream.fileno())
+        check(_stream_digest(stream)==_ADB,'owned_adb_image')
+        return image
+
+
 @contextmanager
 def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None, startup_end=None):
     """Offer bounded host operations on the pinned child's listener only."""
@@ -90,18 +106,24 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None, 
     def active():
         check(key and lease.acquired and not lease.finished and lease.verification_key == key,
               'guest_lease_changed')
-        _remaining(deadline)
+        _remaining(deadline if running else start)
     active()
     root = Path(platform_tools).resolve(strict=True)
+    _remaining(start)
     binary = root / 'adb'
-    _verify_platform(root, _platform_pin())
+    from .driver_runtime import _verify_before
+    _verify_before(start,_platform_before,root)
+    _remaining(start)
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    _remaining(start)
     identity = (home / '.android' / 'adbkey').lstat()
     check(stat.S_ISREG(identity.st_mode) and identity.st_uid == os.getuid()
           and not identity.st_mode & 0o077 and identity.st_nlink == 1, 'owned_adb_identity')
+    _remaining(start)
     with binary.open('rb') as exe, ExitStack() as stack:
         image = os.fstat(exe.fileno())
-        check(hashlib.file_digest(exe, 'sha256').hexdigest() == _ADB, 'owned_adb_image')
+        check(os.path.samestat(image,_verify_before(start,_adb_image,binary)), 'owned_adb_image')
+        _remaining(start)
         pool = SealedListener() if sealed else None
         if pool:
             try:
@@ -119,6 +141,7 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None, 
         # listen() above is authoritative; SO_ACCEPTCONN is not portable on Darwin.
         check(pool is not None or address[1] != 5037, 'owned_adb_listener')
         active()
+        _remaining(start)
         generation = ServiceGeneration()
         policy_args = ['-p', _POLICY]
         if operator is not None:
@@ -143,6 +166,8 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None, 
                 active()
                 def launch():
                     active()
+                    _remaining(start)
+                    check(os.path.samestat(image,binary.stat()),'owned_adb_image')
                     _remaining(start)
                     return subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

@@ -220,11 +220,19 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 require(isinstance(run_terminal,SessionWitness) and run_terminal.bridge is not None
                         and runtime.detached is not None,'driver_observed_binding_missing')
             with runtime:
-                runtime.verify_live()
+                if initial:
+                    from .guest_baseline import _remaining
+                    business_end=run_terminal.end-CLEANUP_SECONDS
+                    _remaining(business_end)
+                    runtime.verify_live(end=business_end)
+                    _remaining(business_end)
+                else:
+                    runtime.verify_live()
                 if check_resource:
                     binding_uncertain=True
                     if initial:
-                        check_resource(run_terminal.end-CLEANUP_SECONDS)
+                        check_resource(business_end)
+                        _remaining(business_end)
                     else:
                         check_resource()
                     binding_uncertain=False
@@ -239,6 +247,8 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                         http.accepted_peer=runtime.accepted_peer
                 watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
+                    if initial:
+                        _remaining(business_end)
                     create_attempted = True
                     if first is not None:
                         response = first.create(http, capabilities)
