@@ -55,13 +55,25 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
                 raise ValueError('helper_authority_binding')
             prepared=stack.enter_context(serve_run(prepared,lease,end))
         stack.callback(prepared.sock.close)
-        from .station_deployment import _Deployment
+        from .station_deployment import _Deployment, CLEANUP_SECONDS
         from .first_site import Site
         coordinator=getattr(prepared,'coordinator',None)
         local=coordinator and type(getattr(coordinator.plan.station,'host',None)) is Site
+        business=end-CLEANUP_SECONDS if local or absolute_end is not None else end
+        if time.monotonic()>=business:
+            raise ValueError('driver_run_provider_deadline')
         def reserve():
-            stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
-            prepared.exchange('ready',{},end)
+            nonlocal end,business
+            # The reservation binds the total lifetime (including teardown).
+            # Site.reserve independently caps issuance at the business edge.
+            if time.monotonic()>=business:
+                raise ValueError('driver_run_provider_deadline')
+            start=dict(startup_end=business) if local else {}
+            stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end,**start))
+            if local:
+                end=min(end,coordinator.lifetime)
+                business=end-CLEANUP_SECONDS
+            prepared.exchange('ready',{},business)
             if (coordinator and type(coordinator.plan.station) is _Deployment
                     and coordinator.plan.station.observed_caps
                     and not callable(getattr(coordinator.ticket,'observe_android',None))):
@@ -72,7 +84,7 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             raise ValueError('driver_run_native_unavailable')
         sid=native.console_session()
         if type(sid)!=int or sid<0:raise ValueError('resource_console_unavailable')
-        choice=_RunChoice(serial,stable,native.console_session,sid,min(end,time.monotonic()+25),threading.get_ident())
+        choice=_RunChoice(serial,stable,native.console_session,sid,min(business,time.monotonic()+25),threading.get_ident())
         choice.pending()
         native.perform_run_resource(choice)
         choice.check()
@@ -87,21 +99,20 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
         if local:
             reserve()
             live()
-        reader=stack.enter_context(runtime.measurement_runtime(end,scratch))
+        reader=stack.enter_context(runtime.measurement_runtime(business,scratch))
         live()
         sealed=_peer_protocol(prepared)
-        launch={}
+        launch={} if business==end else dict(startup_end=business)
         if sealed and coordinator and type(coordinator.plan.station) is _Deployment:
             from .local_operator import Transfer, selected
             if selected(coordinator.plan.station.grant):
-                launch['operator']=Transfer(coordinator,serial,end)
+                launch['operator']=Transfer(coordinator,serial,business)
                 if local:
                     from .local_first import check_forwards
-                    from .station_deployment import CLEANUP_SECONDS
                     def current():
                         live()
-                        launch['operator'].current(lease,end)
-                    check_forwards(serial,capabilities['appium:systemPort'],end-CLEANUP_SECONDS,current)
+                        launch['operator'].current(lease,business)
+                    check_forwards(serial,capabilities['appium:systemPort'],business,current)
         with host_owner(lease,platform_tools,end,sealed=sealed,**launch) as endpoint:
             if sealed:
                 from .owned_adb import _Endpoint
@@ -111,8 +122,8 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             if {'appium:adbPort','appium:remoteAdbHost','appium:suppressKillServer'} & capabilities.keys():
                 raise ValueError('driver_endpoint_override')
             with _selected_scope(serial,lease,prepared,live,end,endpoint=endpoint,runtime=reader,
-                                 authorization=authorization) as binding:
-                binding[0]()
+                                 authorization=authorization,startup_end=business) as binding:
+                binding[0](business)
                 if sealed != (binding[1].bridge is not None):
                     raise ValueError('driver_peer_unverified')
                 from .driver_runtime import require_owned_downstream
@@ -121,10 +132,10 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
                 if sealed and type(station) is _Deployment and station.observed_caps:
                     from .router_witness import RouterWitness
                     bridge.owner.router=RouterWitness(stack,bridge)
-                    require_owned_downstream(runtime,capabilities,end,bridge=bridge,reader=reader)
+                    require_owned_downstream(runtime,capabilities,business,bridge=bridge,reader=reader)
                 else:
-                    require_owned_downstream(runtime,{**capabilities,**options},end)
-                binding[0]()
+                    require_owned_downstream(runtime,{**capabilities,**options},business)
+                binding[0](business)
                 capabilities.update(options)
                 yield binding
 
@@ -142,7 +153,9 @@ def _peer_protocol(channel):
 
 
 @contextmanager
-def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,authorization=None):
+def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,authorization=None,startup_end=None):
+    start=end if startup_end is None else min(end,startup_end)
+    startup={} if start==end else dict(startup_end=start)
     with ExitStack() as stack:
         from .station_runtime import IssuedTicket
         owner=getattr(sources,'coordinator',None)
@@ -150,24 +163,24 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
         if type(ticket) is IssuedTicket:
             if owner.authority is not ticket.generation or owner.state!='ready':
                 raise ValueError('driver_station_binding')
-            selection=ticket.selection(endpoint,lease,serial,live,end)
+            selection=ticket.selection(endpoint,lease,serial,live,end,**startup)
         else:
-            selection = (endpoint.selection(serial,live,end) if endpoint is not None else
-                         retained_selection(serial,live,lambda _:None,end))
+            selection = (endpoint.selection(serial,live,start) if endpoint is not None else
+                         retained_selection(serial,live,lambda _:None,start))
         sock,reply,guard,_=stack.enter_context(selection)
         tid=reply.get('transport_id')
         if reply.get('reply')!='OKAY' or type(tid)!=int or not 0<tid<2**64:
             raise ValueError('resource_transport_unconfirmed')
         guard();live()
-        witness=stack.enter_context(watch_selection(lease,sock,tid,end))
+        witness=stack.enter_context(watch_selection(lease,sock,tid,end,**startup))
         if type(sources) is RunProviderChannel and hasattr(sources,'coordinator'):
-            sources.coordinator.attach(endpoint,sock,tid,guard)
+            sources.coordinator.attach(endpoint,sock,tid,guard,**startup)
         # The provider must independently constrain the driver's own ADB I/O
         # to this selection, verify the installed helpers and arm terminal
         # observation. Holding a second ADB socket alone cannot do this.
         peer=endpoint.address if endpoint is not None else sock.getpeername()
         stack.enter_context(sources.phase('bind',dict(transport=tid,local=list(sock.getsockname()),
-                                                     peer=peer),'unbind',end))
+                                                     peer=peer),'unbind',end,**startup))
         active=True
         measurement=None
         def check(send_end=None):
@@ -206,7 +219,7 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             check.commit=sources.coordinator.commit
             check.permission=sources.coordinator.permission
         try:
-            check()
+            check(start)
             # Additional build veto only. The coordinator's downstream
             # transport binding and independent terminal source remain required.
             options={} if endpoint is None else {'endpoint':endpoint}
@@ -214,16 +227,16 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
                 options['runtime']=runtime
             if authorization is not None:
                 from .deployment_identity import selected_identity
-                final=selected_identity(sources,end)
+                final=selected_identity(sources,start)
                 if final is not None:
                     options['deployment']=final
             def measure(limit):
                 return observe_builds(serial,lease,sock,tid,check,limit,**options)
             if authorization is not None:
                 measurement=verify_preinstalled_helpers(sources,lease=lease,authorization=authorization,
-                    endpoint=endpoint,transport=tid,check=check,measure=measure,end=end)
+                    endpoint=endpoint,transport=tid,check=check,measure=measure,end=start)
             else:
-                measurement=measure(end)
+                measurement=measure(start)
             measurement.handoff()
             check(measurement.deadline)
             from .helper_terminal import SessionWitness
@@ -231,7 +244,7 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             terminal=SessionWitness(lease.verification_key,sources,check,end)
             if authorization is not None and _peer_protocol(sources):
                 if type(ticket) is IssuedTicket:
-                    ticket.prepare_observer(end)
+                    ticket.prepare_observer(start)
                 from .peer_bridge import PeerBridge
                 terminal.bridge=PeerBridge(sources.coordinator,serial,check,end)
             yield check,terminal

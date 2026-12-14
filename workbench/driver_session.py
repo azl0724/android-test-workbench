@@ -223,7 +223,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 runtime.verify_live()
                 if check_resource:
                     binding_uncertain=True
-                    check_resource()
+                    if initial:
+                        check_resource(run_terminal.end-CLEANUP_SECONDS)
+                    else:
+                        check_resource()
                     binding_uncertain=False
                 server_deadline = (run_terminal.end if managed else
                                    time.monotonic()+limits['max_seconds']+CLEANUP_SECONDS)

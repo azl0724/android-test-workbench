@@ -426,7 +426,10 @@ class IssuedTicket(OwnedTicket):
         return super().revoke()
 
     @contextmanager
-    def selection(self,endpoint,lease,serial,live,end):
+    def selection(self,endpoint,lease,serial,live,end,*,startup_end=None):
+        cleanup_end=end
+        if startup_end is not None:
+            end=min(end,startup_end)
         self.require_observers()
         self.check(end)
         require(self.armed and type(endpoint) is _Endpoint and endpoint.sealed is True
@@ -489,7 +492,7 @@ class IssuedTicket(OwnedTicket):
                             and not self.observer_close.locked()):
                         import sys
                         primary=sys.exc_info()[1]
-                        try:self.close_pending(end)
+                        try:self.close_pending(cleanup_end)
                         except BaseException:
                             if primary is None:raise
                 finally:

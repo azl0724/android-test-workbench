@@ -59,6 +59,7 @@ def prepare(profile):
 class Coordinator:
     def __init__(self, plan, lease, end):
         self.plan, self.lease, self.end = plan, lease, end
+        self.lifetime=end
         self.key = lease.verification_key
         self.state = 'new'
         self.selected = None
@@ -78,7 +79,7 @@ class Coordinator:
                  and self.lease.key==self.plan.resource==self.plan.station.resource
                  and self.plan.station.grant==self.plan.grant)
 
-    def attach(self, endpoint, sock, tid, verify_peer):
+    def attach(self, endpoint, sock, tid, verify_peer, *, startup_end=None):
         self.stable()
         _require(self.state=='ready' and self.selected is None and
                  threading.get_ident()==self.plan.thread and type(tid) is int and 0<tid<2**64)
@@ -87,7 +88,7 @@ class Coordinator:
         self.sealed = type(endpoint) is _Endpoint and endpoint.sealed is True
         if self.sealed:
             _require(sock.family==socket.AF_UNIX and endpoint.address[0]=='sealed-unix')
-            verify_peer(self.end)
+            verify_peer(self.end if startup_end is None else min(self.end,startup_end))
         else:
             owned_adb_options(endpoint.address)
             _require(sock.getpeername()==endpoint.address)
@@ -134,8 +135,20 @@ class Coordinator:
         if op=='reserve':
             _require(self.state=='new' and fields==dict(resource=self.plan.resource,lease=self.key))
             self.state='reserving'
-            self.ticket=self.plan.station.reserve(self.lease,self.end)
+            from .first_site import Site
+            from .station_deployment import CLEANUP_SECONDS
+            lifetime=self.end
+            if type(getattr(self.plan.station,'host',None)) is Site:
+                # A shorter wire wait must not shrink the Observer cleanup
+                # permit. Only the local Site enforces this exact split itself.
+                _require(self.end in (self.lifetime,self.lifetime-CLEANUP_SECONDS))
+                lifetime=self.lifetime
+            self.ticket=self.plan.station.reserve(self.lease,lifetime)
             _require(self.ticket is not None)
+            if type(getattr(self.plan.station,'host',None)) is Site:
+                # The issued record stores integer nanoseconds. Never pass
+                # a pre-encoding float beyond that bound to ready or release.
+                self.lifetime=min(self.lifetime,self.ticket.raw.end)
             self.authority=self.ticket.generation
             _require(type(self.authority) is ServiceGeneration)
             self.state='reserved'
@@ -214,10 +227,10 @@ class Coordinator:
                     try:
                         result=self.request(op,fields)
                     finally:
-                        self.end=session_end
+                        self.end=min(session_end,self.lifetime)
                     raw=json.dumps([seq,op,result],allow_nan=False,separators=(',',':')).encode()
                     _require(len(raw)<=16384)
-                    deadline=min(limit,session_end)
+                    deadline=min(limit,self.end)
                     wire=struct.pack('!I',len(raw))+raw
                     if op in ('bind','check','helper_authority','started','terminal'):
                         endpoint,_,_=self.selected

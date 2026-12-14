@@ -76,8 +76,8 @@ class RunProviderChannel:
             raise
 
     @contextmanager
-    def phase(self,begin,fields,finish,end):
-        try:self.exchange(begin,fields,end)
+    def phase(self,begin,fields,finish,end,*,startup_end=None):
+        try:self.exchange(begin,fields,end if startup_end is None else min(end,startup_end))
         except BaseException as exc:
             if begin=='reserve':
                 exc.driver_provider_release={'status':'unconfirmed','reason':'reservation_unknown'}

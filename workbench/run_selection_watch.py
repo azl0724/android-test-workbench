@@ -78,25 +78,29 @@ def _watch(control):
 
 
 @contextmanager
-def watch_selection(lease, selected, tid, end):
+def watch_selection(lease, selected, tid, end, *, startup_end=None):
     """An additional veto; never substitute this lifetime for the ADB owner's."""
+    start=end if startup_end is None else min(end,startup_end)
     key = lease.verification_key
     directory, lock = os.fstat(lease.dirfd), os.fstat(lease.fd)
-    if not key or type(tid) is not int or not 0 < tid < 2**64 or time.monotonic() >= end:
+    if not key or type(tid) is not int or not 0 < tid < 2**64 or time.monotonic() >= start:
         raise ValueError('selection_watch_binding')
     raw = _INIT.pack(end, directory.st_dev, directory.st_ino, lock.st_dev, lock.st_ino,
                      tid, bytes.fromhex(lease.key), hashlib.sha256(key.encode()).digest())
     local, remote = socket.socketpair()
     with local, remote:
         from .station_worker import interpreter
-        child = subprocess.Popen([interpreter(), '-I', '-S', '-B', str(Path(__file__).resolve())],
+        command=[interpreter(), '-I', '-S', '-B', str(Path(__file__).resolve())]
+        if time.monotonic()>=start:
+            raise ValueError('selection_watch_binding')
+        child = subprocess.Popen(command,
                                  stdin=selected, stdout=remote, stderr=subprocess.DEVNULL,
                                  cwd=lease.directory, close_fds=True, env={})
         remote.close()
         try:
-            local.settimeout(max(0, end - time.monotonic()))
+            local.settimeout(max(0, start - time.monotonic()))
             local.sendall(raw)
-            pid, nonce = _HELLO.unpack(_receive(local, _HELLO.size, end))
+            pid, nonce = _HELLO.unpack(_receive(local, _HELLO.size, start))
             if pid != child.pid:
                 raise ValueError('selection_watch_process')
             generation = hashlib.sha256(raw + nonce).digest()
@@ -123,7 +127,7 @@ def watch_selection(lease, selected, tid, end):
                     local.close()
                     raise
 
-            check(end)
+            check(start)
             yield check
         finally:
             local.close()

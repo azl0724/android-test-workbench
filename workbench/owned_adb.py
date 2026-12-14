@@ -80,8 +80,10 @@ def _connect_once(sock, serial, guard, deadline):
 
 
 @contextmanager
-def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
+def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None, startup_end=None):
     """Offer bounded host operations on the pinned child's listener only."""
+    start=deadline if startup_end is None else min(deadline,startup_end)
+    _remaining(start)
     check(sys.platform == 'darwin' and platform.machine() == 'arm64', 'owned_adb_platform')
     key = lease.verification_key
     running = False
@@ -103,7 +105,7 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
         pool = SealedListener() if sealed else None
         if pool:
             try:
-                listener = stack.enter_context(pool.prepared(deadline))
+                listener = stack.enter_context(pool.prepared(start))
             except (ImportError, OSError):
                 raise ValueError('owned_adb_pool_unavailable') from None
             address = pool.address
@@ -134,13 +136,14 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
         child = None
         try:
             lock=lease._verification_lock
-            check(lock.acquire(timeout=_remaining(deadline)), 'guest_read_deadline')
+            check(lock.acquire(timeout=_remaining(start)), 'guest_read_deadline')
             try:
                 if pool:
                     pool.check_queue()
                 active()
                 def launch():
                     active()
+                    _remaining(start)
                     return subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL,
@@ -149,7 +152,7 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
                 if operator is None:
                     child=launch()
                 else:
-                    with operator.launch(lease,path,deadline):
+                    with operator.launch(lease,path,start):
                         child=launch()
             finally:
                 lock.release()
@@ -160,13 +163,15 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
                 return _peer(sock, image, until)
 
             @contextmanager
-            def connected(limit, *, cleanup=False):
+            def connected(limit, *, cleanup=False, retained=False):
                 limit = min(limit, deadline)
                 active()
                 check(running and child.poll() is None and listener.getsockname() == local, 'owned_adb_exited')
                 with (pool.take(cleanup=cleanup) if pool else socket.create_connection(address, timeout=_remaining(limit))) as sock:
                     def current(call_end=limit):
-                        until=min(limit,call_end)
+                        # Only the held selection can be rechecked by an
+                        # explicit later cleanup call. Never extend a send.
+                        until=min(deadline if retained else limit,call_end)
                         _remaining(until)
                         active()
                         check(running and child.poll() is None and sock.getpeername() == local
@@ -212,7 +217,7 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
                       'owned_adb_target')
                 limit=min(limit,deadline)
                 live()
-                with connected(limit) as (sock,current):
+                with connected(limit,retained=startup_end is not None) as (sock,current):
                     def final():
                         current()
                         check(select.select([sock], [], [sock], 0) == ([], [], []),
@@ -252,20 +257,21 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
                     both.retained=retained
                     yield sock, both
 
-            def version():
-                with connected(deadline) as (sock,current):
+            def version(limit=deadline):
+                limit=min(limit,deadline)
+                with connected(limit) as (sock,current):
                     def final():
                         current()
                         check(select.select([sock], [], [sock], 0) == ([], [], []),
                               'owned_adb_unexpected_reply')
                     guard = wire_guard(lease, key, generation=generation, final=final)
-                    _service(sock, 'host:version', deadline, guard)
-                    check(_recv(sock, 8, deadline) == b'00040029', 'owned_adb_protocol')
+                    _service(sock, 'host:version', limit, guard)
+                    check(_recv(sock, 8, limit) == b'00040029', 'owned_adb_protocol')
                     active()
-                    with generation.sending(deadline):
+                    with generation.sending(limit):
                         check(child.poll() is None, 'owned_adb_exited')
                         return '0029'
-            version()
+            version(start)
             yield _Endpoint(version,selected,measurement,generation,address,sealed,initial if sealed else None)
         finally:
             running = False

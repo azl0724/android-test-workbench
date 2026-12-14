@@ -16,12 +16,14 @@ from .peer_bridge import PeerBridge, _require
 def admitted(runtime, reader, bridge, caps, end):
     """Arm exactly one launch from an independently activated station."""
     from .driver_runtime import ManagedAppium
-    from .station_deployment import _Deployment, _encode, _sha
+    from .station_deployment import _Deployment, _encode, _sha, CLEANUP_SECONDS
     _require(type(runtime) is ManagedAppium and runtime.detached is None and runtime.process is None
              and type(bridge) is PeerBridge and bridge.owner.sealed and bridge.phase=='unused'
              and bridge.owner.state=='after' and bridge.owner.ticket is bridge.ticket
-             and bridge.owner.selected is bridge.selected and bridge.end==end)
+             and bridge.owner.selected is bridge.selected)
     station=bridge.owner.plan.station
+    _require(end==(bridge.end-CLEANUP_SECONDS if getattr(station,'initial_only',False) is True
+                   else bridge.end))
     _require(type(station) is _Deployment and station.issued.locked() and station.pid==os.getpid()
              and station.resource==bridge.owner.lease.key
              and (station.navigation==() if getattr(station,'initial_only',False) is True else station.navigation)
@@ -53,7 +55,7 @@ def _managed(runtime, reader, bridge, caps, end):
         def accepted(connection,deadline):
             # Verify this TCP connection, not a port probe. A completed
             # connect can precede accept on the inherited listener.
-            limit=min(deadline,end)
+            limit=min(deadline,bridge.end)
             while True:
                 _remaining(limit)
                 _require(process.poll() is None and runtime.process is process)
@@ -78,11 +80,15 @@ def _managed(runtime, reader, bridge, caps, end):
 def launched(reader, bridge, caps, end, *, runtime=None):
     _require(sys.platform == 'darwin' and type(bridge) is PeerBridge)
     end = min(bridge.end, end)
+    # An admitted child must remain available for DELETE after startup
+    # closes. Standalone probes retain their original, shorter lifetime.
+    lifetime=bridge.end if runtime is not None else end
     verify_code_before(reader.runtime, reader.candidate, reader.node, end, reader_core=reader.reader_core)
     from .router_witness import RouterWitness
     with bridge.child_pipes() as pipes, socket.socket() as listener, ExitStack() as stack:
         router=bridge.owner.router if runtime is not None else RouterWitness(stack,bridge)
         _require(type(router) is RouterWitness and router.bridge is bridge and router.fds)
+        _remaining(end)
         listener.bind(('127.0.0.1', 0))
         listener.listen(8)
         port = listener.getsockname()[1]
@@ -109,7 +115,9 @@ def launched(reader, bridge, caps, end, *, runtime=None):
                 for s in (*pipes, listener, client):
                     s.close()
                 parent.settimeout(_remaining(end))
-                parent.sendall(json.dumps([caps, int(_remaining(end)*1000)], allow_nan=False).encode()+b'\n')
+                payload=json.dumps([caps,int(_remaining(lifetime)*1000)],allow_nan=False).encode()+b'\n'
+                _remaining(end)
+                parent.sendall(payload)
                 ready = f'{port}\n'.encode()
                 _require(_recv(parent, len(ready), end) == ready)
                 _require(listener_owned(child.pid, port, timeout=min(2, _remaining(end))))
@@ -118,7 +126,7 @@ def launched(reader, bridge, caps, end, *, runtime=None):
                 _remaining(end)
                 yield child, f'http://127.0.0.1:{port}'
                 parent.shutdown(socket.SHUT_WR)
-                _require(child.wait(timeout=min(2, _remaining(end))) == 0)
+                _require(child.wait(timeout=min(2, _remaining(lifetime))) == 0)
             finally:
                 if child is not None and child.poll() is None:
                     _reap(child)

@@ -44,8 +44,14 @@ class FirstSiteTests(unittest.TestCase):
                 prep=Preparation(plan,lease.key,plan.grant,os.getpid(),threading.get_ident())
                 # Replace the cryptographic boundary only; no live-signer test.
                 with patch.object(owner,'_issue',return_value=b'opaque') as issue,serve_run(prep,lease,end) as ch:
-                    with ch.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),'release',end):
-                        ch.exchange('ready',{},end)
+                    business=end-dep.CLEANUP_SECONDS
+                    with ch.phase('reserve',dict(resource=lease.key,lease=lease.verification_key),
+                                  'release',end,startup_end=business):
+                        lifetime=ch.coordinator.lifetime
+                        self.assertEqual(lifetime,min(end,ch.coordinator.ticket.raw.end))
+                        self.assertGreater(lifetime,business)
+                        self.assertEqual(ch.coordinator.ticket.run_ns,int(end*1e9))
+                        ch.exchange('ready',{},lifetime-dep.CLEANUP_SECONDS)
                         owner.check_ticket(plan,ch.coordinator.ticket,end)
                         with self.assertRaises(ValueError):plan.reserve(lease,end)
                         with self.assertRaises(ValueError):owner.check_ticket(plan,object(),end)

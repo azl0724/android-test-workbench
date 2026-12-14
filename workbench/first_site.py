@@ -121,19 +121,38 @@ class Site:
 
     def _issue(self,channel,ttl,expected,end):
         from . import _mac_attended
-        with self.lease._claim_lock(end,time.monotonic), self.plan.reservation.decision:
+        # Reservation owns the lease mutex. During the first inventory the
+        # caller already holds verification_claim while awaiting this worker.
+        # Fence that proof on the original selection and BOTH generations.
+        ticket=self.ticket
+        def fence():
+            if not channel:
+                require(ticket is None and ttl==0)
+                return self.lease._claim_lock(end,time.monotonic)
+            require(ticket is not None and ticket is self.ticket and ticket._lease is self.lease
+                    and ticket.raw is self.raw and ticket._reading and ticket.reads==0
+                    and ticket.observer_pending and not ticket.observer_close.locked())
+            return ticket._evidence(end)
+        def validate():
             self._live(end)
+            if channel:
+                require(ticket.observer_pending and not ticket.observer_close.locked()
+                        and ticket.raw.generation is ticket.generation is self.raw.origin)
+                ticket.bootstrap.check(*ticket.first,end)
+        with fence(), self.plan.reservation.decision:
+            validate()
             signature=_mac_attended._first_issue(self.point,self.commitments,channel,ttl)
         dep._verify(self.plan.public,expected,signature,lambda:dep._budget(end))
-        self._live(end)
-        return signature
+        with fence(), self.plan.reservation.decision:
+            validate()
+            return signature
 
     def reserve(self,plan,lease,end):
         from .station_exchange import _BoundReservation
         from .station_runtime import IssuedTicket, _activation_frame
         require(plan is self.plan and plan.resource==lease.key and self.once.acquire(False))
         state=plan.reservation
-        limit=min(self.end,end,time.monotonic()+10)
+        limit=min(min(self.end,end)-dep.CLEANUP_SECONDS,time.monotonic()+10)
         with lease._claim_lock(limit,time.monotonic), state.decision:
             require(not state.cancelled and state.owner is None and lease.verification_key)
             self.lease,self.key=lease,lease.verification_key
