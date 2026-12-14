@@ -54,7 +54,7 @@ class GuestCliTests(unittest.TestCase):
         # Transport regression only. Production authority denial is tested
         # separately with the real CLI and no authority substitution.
         from workbench.guest_baseline import ServiceGeneration
-        with patch('workbench.mac_guest_preflight._service_owner_generation',side_effect=ServiceGeneration),patch('workbench.reader_config.verify_original_resource'),patch.dict(os.environ,HOME=str(self.root)),patch('workbench.mac_guest_preflight._platform_pin',return_value=tree_digest(platform)):
+        with patch('workbench.mac_guest_preflight._service_owner_generation',side_effect=ServiceGeneration),patch('workbench.reader_config.verify_original_resource',return_value=None),patch.dict(os.environ,HOME=str(self.root)),patch('workbench.mac_guest_preflight._platform_pin',return_value=tree_digest(platform)):
             for mode,replace,narrow,mismatch in [('run',False,False,False),('retest',False,False,False),
                     ('run',False,True,False),('retest',False,True,False),('run',False,True,True),
                     ('run',True,False,False)]:

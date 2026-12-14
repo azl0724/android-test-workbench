@@ -14,14 +14,17 @@ SCOPE = {'schema':'workbench-guest-read/1','package':PACKAGE,
          'operation':'registered-runner-and-helper-presence'}
 
 
-def verify_original_resource(package, profile):
-    """Pre-I/O admission for both CLI config formats, not a file-mode check.
-
-    No independently provisioned mapping from this task/grant to the
-    original device exists in this build. Do not trust a second local file,
-    the selector in either profile, or the server's echo as its own issuer.
-    """
-    raise ValueError('guest_original_resource_authority_unavailable')
+def verify_original_resource(package, profile, *, component=False, qt=False):
+    """No session-profile fallback and no issuer or policy from the caller."""
+    from . import station_deployment as dep
+    if not dep._RELEASE_POLICY:
+        from .device_lease import LeaseBlocked
+        raise LeaseBlocked('guest_original_resource_authority_unavailable')
+    require(package == PACKAGE and set(profile)=={'serial','runtime'}
+            and set(profile['runtime'])=={'sdk'})
+    checked(dict(SCOPE,serial=profile['serial'],sdk=profile['runtime']['sdk']),package)
+    from .reader_registration import authorize
+    return authorize(profile,component=component,qt=qt)
 
 
 def require(ok):

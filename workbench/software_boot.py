@@ -11,6 +11,7 @@ from .deployment_identity import _measure, _stamp, require
 # Public points sealed into BOTH reviewed images. No default enrollment.
 _ROOTS = {}
 PREFIX = 'software-local-test-v2:'
+READER = PREFIX + 'reader-v2:'
 _DER = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200')
 
 
@@ -23,7 +24,11 @@ def pem(point):
     return b'-----BEGIN PUBLIC KEY-----\n'+base64.encodebytes(_DER+point)+b'-----END PUBLIC KEY-----\n'
 
 
-def enrolled(policy, grant, public, release, end):
+def enrolled(policy, grant, public, release, end, *, reader=False):
+    require(grant.startswith(READER) == reader)
+    if reader:
+        import re
+        require(re.fullmatch(re.escape(READER) + r'[0-9a-f]{64}', grant))
     local = grant.startswith(PREFIX)
     require(local == (policy in _ROOTS))
     if not local:

@@ -243,11 +243,12 @@ def deployment_preflight():
     if envelope=='present_unverified' and custody and policy:
         try:
             _,grant,public,_,_,key,generation,_=_enrollment()
-            from .software_boot import enrolled
-            enrolled(key,grant,public,generation.proof[0],time.monotonic()+2)
+            from .software_boot import enrolled, READER
+            enrolled(key,grant,public,generation.proof[0],time.monotonic()+2,
+                     reader=grant.startswith(READER))
             generation.commit(None)
         except Exception:pass
-        else:status='enrollment_verified'
+        else:status='reader_only' if grant.startswith(READER) else 'enrollment_verified'
     return dict(release_envelope=envelope if status=='blocked' else 'verified',
                 release_policy=policy,station_builtin=station,custodian_linked=custody,status=status)
 

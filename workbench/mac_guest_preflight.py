@@ -116,8 +116,11 @@ def _service_owner_generation():
     raise GuestBaselineError('guest_service_owner_generation_unavailable')
 
 
-def read_preflight(profile, limits, *, qt_release=False):
+def read_preflight(profile, limits, *, qt_release=False, grant=None):
     check(sys.platform=='darwin','guest_mac_peer_verifier_unavailable')
+    if grant is not None:grant.check()
+    elif '_workbench_station_v1' in sys.builtin_module_names:
+        raise GuestBaselineError('guest_original_resource_authority_unavailable')
     generation=_service_owner_generation()
     check(type(generation) is ServiceGeneration,'guest_generation_required')
     serial=profile['serial']
@@ -136,7 +139,12 @@ def read_preflight(profile, limits, *, qt_release=False):
         image_stable()
         binary=os.fstat(exe.fileno())
         deadline=time.monotonic()+min(30,limits['max_seconds'])
+        if grant is not None:
+            deadline=min(deadline,grant.end)
+            grant.check()
         with _ReadOnlyLease(serial) as lease, closing(select.kqueue()) as watch:
+            if grant is not None:
+                grant.claim(lease,component=False,qt=qt_release)
             _remaining(deadline)
             owner=None
             key=lease.verification_key
@@ -146,6 +154,9 @@ def read_preflight(profile, limits, *, qt_release=False):
                 check(not revoked and key==lease.verification_key and lease.acquired and not lease.finished,
                       'guest_lease_changed')
                 image_stable()
+                if grant is not None:
+                    lease.check_station()
+                    grant.check()
                 revoked=bool(watch.control(None,1,0))
                 if revoked:generation.revoke()
                 check(not revoked,'guest_service_changed')
@@ -182,4 +193,5 @@ def read_preflight(profile, limits, *, qt_release=False):
             # This phase dispatched only reads; never call session finish with
             # fabricated DELETE/server confirmations. Unknown errors quarantine.
             lease.finish_read_only_preflight()
+            if grant is not None:grant.check()
             return facts

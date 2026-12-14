@@ -34,7 +34,7 @@ unknown), not a restorable baseline. Until the original operator has trusted,
 generation-bound observations covering the authorized resource, relevant
 session/forwards and helper ownership under the same lock, retain quarantine.
 
-**Current CLI status:** both configuration formats stop before the local
+**Unenrolled guest preflight:** both configuration formats stop before the local
 lease and connection with `guest_original_resource_authority_unavailable`.
 The operator-issued selection records intent, not an independently verified
 issuer-to-original-device binding. The commands below describe the layers;
@@ -55,14 +55,48 @@ must also pass strict all-architecture Google signature verification and
 match the kernel-observed accepted peer's mapped executable vnode. This is
 not the standalone Google platform-tools distribution.
 
-An independently read private resource-ledger revision is evidence for the
-dispatcher, not a locally authenticated grant to the CLI. The current CLI has
-no registered interface to ask that dispatcher for a one-use decision binding
-the exact ledger revision, selected endpoint, task, package, allowed reads and
-attempt. A private file supplied by the caller, copied page text, or public
-comment is not that interface. Do not serialize the resource into Git, use a
-prior selection as a substitute, or enable the CLI until an actual handoff
-from the established issuer can be independently verified.
+### Explicit software reader deployment (not a session enrollment)
+
+The sealed host accepts a narrow config, never trust material. Its two exact
+argument shapes after the executable are:
+
+* `inspect-quarantine --guest-read-config CONFIG --attended-launcher-component`
+  (one user-0 launcher read, retained Qt selection, original lock, journal and
+  native presence; exit 2 even when observed); or
+* `run --package com.pengyou.cloneapp --guest-read-preflight --guest-read-config CONFIG --output DIR`
+  with optional final `--guest-qtscrcpy-peer`. This separate operation requires
+  a cooperating service owner. The shared server supplies no such generation;
+  do not retry it to establish ownership.
+
+Use the existing private station link contract. The resource digest must
+match the approved exact selector. The grant is
+`software-local-test-v2:reader-v2:` followed by the lowercase SHA-256 of
+the independently maintained current ledger revision's exact bytes.
+The digest is not authority. The approved release binds the final image,
+resource, station public key and grant. The existing two distinct software
+points are sealed for that policy. A reader grant never authorizes a session,
+nor does a session grant authorize a read. Deployment check status
+`reader_only` intentionally does not pass session admission.
+
+Before lock acquisition, `reader_registration.py` writes a private exclusive
+`reader-<SHA256(body)>.request` in the operator lease directory. The exact
+compact JSON array binds task, issue, package, read and peer type, resource,
+revision grant, image, pin, policy, SDK path digest, fresh attempt nonce and
+absolute local monotonic expiry. Under the lock a second request binds the
+first digest to the fresh lease key or recovery lock/state stamps and digest.
+Both rounds and observation share one 30 s ceiling. Component presence also
+retains its earlier 25 s ceiling. A new attempt needs new decisions.
+
+The existing current-record and scope approvers must independently reconstruct
+and check those bytes against the live ledger, operator selection, deployment,
+approved reads, expiry and held generation before authorizing. No blind
+signing. The private sibling `.approval` must contain in order a one-byte
+length and DER ECDSA/SHA-256 signature over `WRC2` + body, then the same
+encoding over `WRA2` + body by the other key. Replacing or removing a response
+invalidates subsequent checks. This is local continuity, not atomic revocation
+of already dispatched device work. No issuer, production pins, approvals,
+resources or automatic signer ship in the public build. Source-mode attended
+recovery remains a distinct existing diagnostic, not proof of enrollment.
 
 For the rev1 handoff the dispatcher has corroborated the owner's selected
 resource; this is human-readable evidence, not a decision the local process

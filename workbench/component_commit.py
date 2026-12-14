@@ -188,7 +188,7 @@ def _reason(exc):
         'component_audit_detached'} else 'component_unconfirmed'
 
 
-def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None):
+def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_end=None):
     """save(record, last_check) checks immediately before exposing the audit."""
     attempt=None
     with ExitStack() as scope:
@@ -197,6 +197,9 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None):
                     or hashlib.sha256(serial.encode()).hexdigest()!=resource):
                 raise ValueError('component_binding')
             deadline=time.monotonic()+25
+            if read_end is not None:
+                deadline=min(deadline,read_end)
+                _remaining(deadline)
             stage('lock_check')
             stable()
             stage('native_import')

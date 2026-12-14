@@ -153,7 +153,7 @@ def interpret(raw,receipt=None):
     return no('component_audit_unverified')
 
 
-def observe(lease,directory,name,opened,defer,serial,stable,record):
+def observe(lease,directory,name,opened,defer,serial,stable,record,*,read_end=None):
     from .component_commit import observe_and_publish,_InvalidPublication
     # O_EXCL is the only namespace mutation. Never reopen, truncate, rename,
     # link, or unlink this name, even to recover from cancellation.
@@ -232,7 +232,8 @@ def observe(lease,directory,name,opened,defer,serial,stable,record):
         save(failure,lambda:None)
     else:
         try:
-            live=observe_and_publish(serial,lease.key,guard,save,stage=trace)
+            limits={} if read_end is None else {'read_end':read_end}
+            live=observe_and_publish(serial,lease.key,guard,save,stage=trace,**limits)
             if live.get('status')!='observed':opening=None
         except (OSError,ValueError,KeyboardInterrupt) as exc:
             opening=None

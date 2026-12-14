@@ -313,8 +313,8 @@ def execute(args, device_factory=AndroidDevice):
                     if 'operation_scope' in profile:
                         raise ValueError('driver_once_guest_scope')
                 from .reader_config import verify_original_resource
-                verify_original_resource(package,profile)
-                facts=read_preflight(profile,limits,qt_release=True) if qt_peer else read_preflight(profile,limits)
+                grant=verify_original_resource(package,profile,qt=qt_peer)
+                facts=read_preflight(profile,limits,qt_release=qt_peer,grant=grant)
             except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
                 raise ValueError('guest_preflight_io_unverified') from exc
             result['guest_read_preflight']={'packages':facts,'session_created':False}
@@ -493,7 +493,14 @@ def main(argv=None):
             from .lease_recovery import inspect_quarantine
             try:
                 profile,_=load(args.guest_read_config,PACKAGE)
+                grant=None
+                if '_workbench_station_v1' in sys.builtin_module_names:
+                    from .reader_config import verify_original_resource
+                    if not args.attended_launcher_component:
+                        raise LeaseBlocked('station_command_scope')
+                    grant=verify_original_resource(PACKAGE,profile,component=True,qt=True)
                 reason=inspect_quarantine(DeviceLease(profile['serial']),
+                                          component_grant=grant,
                                           nomination=profile['serial'] if args.attended_resource_nomination else None,
                                           helper_serial=profile['serial'] if args.attended_helper_signals else None,
                                           observe_process=args.observe_automation_process,
@@ -523,7 +530,8 @@ def main(argv=None):
                 summary='；部分观察：包名、入口、版本已获取；桌面标签未获取' if reason=='identity_partial_launcher_label_unavailable' else ''
                 print('quarantine_retained: '+reason+summary,file=sys.stderr)
             except LeaseBlocked as exc:print(str(exc),file=sys.stderr)
-            except (OSError,ValueError,TypeError,KeyError):print('lease_recovery_input_unavailable',file=sys.stderr)
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                print('lease_recovery_input_unavailable',file=sys.stderr)
             return 2
         if args.command=='init-guest-read':
             from .reader_config import initialize

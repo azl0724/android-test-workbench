@@ -49,13 +49,17 @@ def _audit_fd_handoff():
 
 
 def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
-                       component_serial=None, observe_process=False, helper_serial=None, nomination=None):
+                       component_serial=None, observe_process=False, helper_serial=None, nomination=None,
+                       component_grant=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
     not authentication of the historical writer or its device-side effects.
     """
     with ExitStack() as stack:
+        if component_grant is not None:
+            if component_serial is None:raise LeaseBlocked('mixed_observation')
+            component_grant.claim(lease,component=True,qt=True)
         def opened(path,flags,**kwargs):
             fd=os.open(path,flags|os.O_NOFOLLOW|os.O_NONBLOCK,**kwargs)
             stack.callback(os.close,fd)
@@ -80,6 +84,7 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         if raw not in [(json.dumps(v)+'\n').encode() for v in valid]:
             raise LeaseBlocked('lease_recovery_unrecognized_state')
         def stable():
+            if component_grant is not None:component_grant.check()
             if (not os.path.samestat(os.fstat(directory),os.stat(lease.directory,follow_symlinks=False))
                 or not os.path.samestat(os.fstat(lock),os.stat(lname,dir_fd=directory,follow_symlinks=False))
                 or stamp(before)!=stamp(os.stat(name,dir_fd=directory,follow_symlinks=False))
@@ -94,6 +99,10 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:pass
         else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
+        if component_grant is not None:
+            component_grant.bind_recovery(stamp(os.fstat(lock)),stamp(before),
+                                          hashlib.sha256(raw).hexdigest())
+            stable()
         if sum((bool(read_installed_identity),attended_serial is not None,selection_serial is not None,
                 component_serial is not None, bool(observe_process), helper_serial is not None,
                 nomination is not None))>1:raise LeaseBlocked('mixed_observation')
@@ -136,7 +145,8 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
         audit=lease.key+'.reconcile.'+secrets.token_hex(12)
         if component_serial is not None:
             from .component_journal import observe
-            return observe(lease,directory,audit,opened,_audit_fd_handoff,component_serial,stable,record)
+            limits={} if component_grant is None else {'read_end':component_grant.end}
+            return observe(lease,directory,audit,opened,_audit_fd_handoff,component_serial,stable,record,**limits)
         tmp=audit+'.tmp'
         out=opened(tmp,os.O_WRONLY|os.O_EXCL|os.O_CREAT,mode=0o600,dir_fd=directory)
         try:
