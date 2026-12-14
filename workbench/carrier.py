@@ -242,7 +242,12 @@ class InventoryPort:
         from .peer_bridge import role_query,role_read
         with ExitStack() as checked:
             probe,commit,verify=selected(checked,*scope,run_end,self.send,end)
-            _service(probe,role_query(True),end,commit)
+            query=role_query(True)
+            from .first_site import Site
+            if type(getattr(owner.plan,'host',None)) is Site:
+                from .first_site import observer_check
+                query+=observer_check(final.observer)
+            _service(probe,query,end,commit)
             baseline=role_read(probe,end,True)
             verify()
             with self.ticket._evidence(end):
@@ -262,8 +267,13 @@ class InventoryPort:
             raise ValueError('carrier_withdrawn')
         grant=owner.attest(offer.hello,reply,end)
         from .software_boot import PREFIX, verify_channel
+        from .first_site import Site
         software=grant[:5]==b'WBLA2'
-        require(software==getattr(owner.plan,'grant','').startswith(PREFIX))
+        if type(getattr(owner.plan,'host',None)) is Site:
+            require(not software and grant[:5]==b'WBLA1')
+            owner.plan.host.check_ticket(owner.plan,self.ticket,end)
+        else:
+            require(software==getattr(owner.plan,'grant','').startswith(PREFIX))
         require(grant[:37]==(b'WBLA2' if software else b'WBLA1')+self.channel.digest
                 and grant[37:101]==message[42:106])
         if software:

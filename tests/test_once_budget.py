@@ -1,5 +1,5 @@
 """CLI + real DeadlineHTTP counter and parser; synthetic wire, no listener or issuer."""
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, ExitStack
 import copy
 import io
 import json
@@ -17,6 +17,15 @@ from workbench.peer_observation import Observations, TARGET
 from workbench.station_deployment import _Deployment
 from workbench.ui_elements import ELEMENT, FIELDS, decode_elements, fingerprint
 from workbench.ui_http import DeadlineHTTP
+
+
+class MockPort:
+    def __init__(self,port):self.port=port
+    def __enter__(self):return self
+    def __exit__(self,*args):pass
+    def bind(self,address):
+        if address!=self.getsockname():raise ValueError('unexpected_bind')
+    def getsockname(self):return ('127.0.0.1',self.port)
 
 
 class BudgetTests(unittest.TestCase):
@@ -118,12 +127,29 @@ class BudgetTests(unittest.TestCase):
 
         @contextmanager
         def session(profile,limits,root,journal):
-            h=DeadlineHTTP('http://127.0.0.1:4723',journal,limits['max_seconds'],limits['max_actions'])
+            end=time.monotonic()+limits['max_seconds']
+            h=DeadlineHTTP('http://127.0.0.1:4723',journal,limits['max_seconds'],limits['max_actions'],
+                           lifecycle_end=end if initial else None)
             h.peer_bridge=bridge
             h.resource_guard=lambda end:end
-            with patch('workbench.ui_http.socket',SimpleNamespace(socket=Wire,AF_INET=2,SOCK_STREAM=1)):
+            with ExitStack() as stack, patch('workbench.ui_http.socket',SimpleNamespace(socket=Wire,AF_INET=2,SOCK_STREAM=1)):
                 try:
-                    reply=h.request('POST','/session',{'capabilities':{}},category='recovery')
+                    if initial:
+                        from workbench.local_first import LocalFirstSession
+                        from workbench.driver_session import once_intent, session_inputs
+                        from workbench.device_lease import DeviceLease
+                        private=f.root/'locks'
+                        stack.enter_context(patch('workbench.device_lease.operator_root',return_value=private))
+                        stack.enter_context(patch('workbench.local_first._idle'))
+                        stack.enter_context(patch('workbench.local_first.socket',SimpleNamespace(
+                            socket=Mock(return_value=MockPort(profile['system_port'])),AF_INET=2,SOCK_STREAM=1)))
+                        lease=stack.enter_context(DeviceLease(profile['serial'],private))
+                        first=stack.enter_context(LocalFirstSession(profile,limits,lease,
+                            once_intent(profile,limits),end).reserve())
+                        h.accepted_peer=lambda connection,limit:None
+                        reply=first.create(h,session_inputs(profile,limits)[2])
+                    else:
+                        reply=h.request('POST','/session',{'capabilities':{}},category='recovery')
                     sid=reply['value']['sessionId']
                     try:
                         cleanup=dict(session=fingerprint(sid))
@@ -133,7 +159,8 @@ class BudgetTests(unittest.TestCase):
                             if fault=='session':cleanup['session']=fingerprint('other')
                         yield h,sid,dict(clean=True,cleanup_status=cleanup)
                     finally:
-                        reply=h.request('DELETE','/session/'+sid,cleanup=True,category='cleanup')
+                        reply=(first.delete(h,'/session/'+sid) if initial else
+                               h.request('DELETE','/session/'+sid,cleanup=True,category='cleanup'))
                         self.assertEqual((reply,h.cleanup_exchange[-1]),({'value':None},200))
                 finally:
                     h.close()

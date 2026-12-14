@@ -128,11 +128,17 @@ class Identity:
     observer: tuple
     paths: tuple
     stamps: tuple
+    local_site: object=None
 
     def current(self,end):
         dep._budget(end)
-        require(self.policy in dep._RELEASE_POLICY and
-                _stamps(self.paths,end)==self.stamps)
+        if self.local_site is not None:
+            from .first_site import Site
+            require(type(self.local_site) is Site and self.local_site.final is self)
+            self.local_site.commit(end)
+        else:
+            require(self.policy in dep._RELEASE_POLICY)
+        require(_stamps(self.paths,end)==self.stamps)
         dep._budget(end)
 
 

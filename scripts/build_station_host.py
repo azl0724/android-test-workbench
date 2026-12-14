@@ -21,7 +21,7 @@ component_commit.py component_journal.py custody_server.py carrier.py deployment
 driver_errors.py driver_runtime.py driver_runtime_pin.json driver_session.py
 driver_toolchain_pin.json explore.py guest_baseline.py helper_admission.py
 helper_terminal.py identity_observation.py lease_recovery.py lifecycle_evidence.py
-local_operator.py local_run_provider.py mac_bootstrap.py mac_guest_preflight.py observed_html.py observed_trace.py owned_adb.py
+first_site.py local_first.py local_operator.py local_run_provider.py mac_bootstrap.py mac_guest_preflight.py observed_html.py observed_trace.py owned_adb.py
 owned_appium_child.mjs owned_appium_child.py peer_bridge.py peer_observation.py
 probes.py qt_adb_release.py reader_config.py reader_scratch.py recovery_helpers.py
 recovery_identity.py recovery_listener.py report.py resource_nomination.py
@@ -94,7 +94,9 @@ def _checked_seal(image, original):
     return seal
 
 
-def build(out, *, exchange_inputs=None):
+def build(out, *, exchange_inputs=None, first=False):
+    if first and exchange_inputs is not None:
+        raise ValueError('incompatible_host_modes')
     if (sys.platform != 'darwin' or platform.machine() != 'arm64'
             or sys.implementation.name != 'cpython' or sys.version_info[:2] != (3, 12)
             or not sys.flags.isolated or not sys.flags.no_site):
@@ -129,7 +131,8 @@ def build(out, *, exchange_inputs=None):
             inputs[rel] = hashlib.sha256(data).hexdigest()
     worker = Path(sys.executable).resolve(strict=True)
     worker_sha = _file(worker, worker=True)[0]
-    original = _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link)
+    original = _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link,
+                        **({'first':True} if first else {}))
     if exchange_inputs is not None and original is None:
         raise ValueError('station_review_changed')
     seal = _checked_seal(image,original)
@@ -144,7 +147,7 @@ def build(out, *, exchange_inputs=None):
     print('station-build-seal', json.dumps(seal, sort_keys=True))
 
 
-def _compile(image, payload, inputs, worker, worker_sha, link):
+def _compile(image, payload, inputs, worker, worker_sha, link, *, first=False):
     prefix = Path(sys.base_prefix).resolve(strict=True)
     stdlib = prefix/'lib/python3.12'
     entry = (f'PAYLOAD = {inputs!r}\nWORKER = {str(worker)!r}\n'
@@ -164,6 +167,7 @@ def _compile(image, payload, inputs, worker, worker_sha, link):
         if link is not None:
             link.check_inputs(Path(tmp),staged)
         subprocess.run(['/usr/bin/xcrun', 'clang', '-arch', 'arm64', '-fobjc-arc',
+                        *(['-DWB_FIRST_SESSION'] if first else []),
                         '-I'+sysconfig.get_path('include'), '-I'+tmp,
                         str(MAC/'station_main.c'), str(MAC/'station_release.c'), str(MAC/'station_runtime.c'),
                         '-DWB_MANAGED_CUSTODIAN', '-DWB_SERVER_DECISIONS', str(MAC/'station_opener.c'),
@@ -197,6 +201,8 @@ def _compile(image, payload, inputs, worker, worker_sha, link):
 if __name__ == '__main__':
     if len(sys.argv)==2 and sys.argv[1] and not sys.argv[1].startswith('-'):
         build(Path(sys.argv[1]))
+    elif len(sys.argv)==3 and sys.argv[1]=='--first-observation':
+        build(Path(sys.argv[2]),first=True)
     elif (len(sys.argv)==4 and sys.argv[1]=='--link-exchange'
           and all(arg and not arg.startswith('-') for arg in sys.argv[2:])):
         try:

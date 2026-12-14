@@ -404,6 +404,9 @@ class _Deployment:
     issued: threading.Lock=field(default_factory=threading.Lock,compare=False)
 
     def reserve(self,lease,end):
+        from .first_site import Site
+        if type(getattr(self,'host',None)) is Site:
+            return self.host.reserve(self,lease,end)
         from .station_runtime import IssuedTicket
         key=lease.verification_key
         state=self.reservation

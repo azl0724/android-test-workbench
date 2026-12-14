@@ -22,6 +22,9 @@ from .ui_profile import owned_adb_options
 
 
 def _installed_station(profile):
+    from .first_site import enabled, prepare_site
+    if enabled():
+        return prepare_site(profile)
     from .station_deployment import load
     return load(profile)
 

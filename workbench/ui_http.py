@@ -77,6 +77,7 @@ class DeadlineHTTP:
         self.delete_accepted = False
         self.creation_nonce = None
         self.resource_guard = None
+        self.first_scope = None
         self.accepted_peer = None
         self.peer_bridge = None
         self._focus_reader = None
@@ -174,6 +175,8 @@ class DeadlineHTTP:
                 self.creation_nonce = None
             if self.closed:
                 raise Halt("transport_closed")
+            if self.first_scope is not None:
+                self.first_scope.authorize(self, method, route, payload, category, cleanup)
             if cleanup:
                 self.cleanup_exchange = None
                 self.cleanup_limit = None

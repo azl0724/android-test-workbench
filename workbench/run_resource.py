@@ -26,10 +26,15 @@ class _RunChoice(_Nomination):
 
 
 @contextmanager
-def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,authorization,scratch):
+def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,authorization,scratch,
+              absolute_end=None):
     # Only the internal verifier's result reaches this interface. Pre-arm
     # the independent identity, transport and terminal sources *before* LA.
     end=time.monotonic()+limit
+    if absolute_end is not None:
+        end=min(end,absolute_end)
+        if time.monotonic()>=end:
+            raise ValueError('driver_run_provider_deadline')
     if type(prepared) not in (Preparation,RunProviderChannel):
         raise ValueError('driver_run_coordinator_unavailable')
     if type(authorization) is not str or not authorization.strip():
@@ -50,14 +55,18 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
                 raise ValueError('helper_authority_binding')
             prepared=stack.enter_context(serve_run(prepared,lease,end))
         stack.callback(prepared.sock.close)
-        stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
-        prepared.exchange('ready',{},end)
         from .station_deployment import _Deployment
+        from .first_site import Site
         coordinator=getattr(prepared,'coordinator',None)
-        if (coordinator and type(coordinator.plan.station) is _Deployment
-                and coordinator.plan.station.observed_caps
-                and not callable(getattr(coordinator.ticket,'observe_android',None))):
-            raise ValueError('driver_android_observer_unavailable')
+        local=coordinator and type(getattr(coordinator.plan.station,'host',None)) is Site
+        def reserve():
+            stack.enter_context(prepared.phase('reserve',{'resource':lease.key,'lease':key},'release',end))
+            prepared.exchange('ready',{},end)
+            if (coordinator and type(coordinator.plan.station) is _Deployment
+                    and coordinator.plan.station.observed_caps
+                    and not callable(getattr(coordinator.ticket,'observe_android',None))):
+                raise ValueError('driver_android_observer_unavailable')
+        if not local:reserve()
         from . import _mac_attended as native
         if not callable(getattr(native,'perform_run_resource',None)):
             raise ValueError('driver_run_native_unavailable')
@@ -75,6 +84,9 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             current=native.console_session()
             if type(current)!=int or current!=sid:raise ValueError('resource_console_changed')
         live()
+        if local:
+            reserve()
+            live()
         reader=stack.enter_context(runtime.measurement_runtime(end,scratch))
         live()
         sealed=_peer_protocol(prepared)
@@ -83,6 +95,13 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
             from .local_operator import Transfer, selected
             if selected(coordinator.plan.station.grant):
                 launch['operator']=Transfer(coordinator,serial,end)
+                if local:
+                    from .local_first import check_forwards
+                    from .station_deployment import CLEANUP_SECONDS
+                    def current():
+                        live()
+                        launch['operator'].current(lease,end)
+                    check_forwards(serial,capabilities['appium:systemPort'],end-CLEANUP_SECONDS,current)
         with host_owner(lease,platform_tools,end,sealed=sealed,**launch) as endpoint:
             if sealed:
                 from .owned_adb import _Endpoint

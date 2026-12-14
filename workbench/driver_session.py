@@ -132,11 +132,18 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
         require(guest_transport is None, 'driver_once_guest_scope')
         intent = once_intent(profile, limits)
     paths = {k: Path(v) for k, v in profile["runtime"].items()}
+    from .first_site import enabled
+    prepared=None
+    if enabled():
+        require(guest_transport is None and profile.get('_initial_only') is True, 'local_first_scope')
+        # Match the current operator record before executing any tool from
+        # the request's runtime paths. No retry through a different station.
+        prepared=prepare_run_channel(profile)
+        require(type(prepared) is Preparation, 'local_first_scope')
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
     verify_toolchain(paths["sdk"], paths["java"])
-    prepared=None
-    if guest_transport is None:
+    if guest_transport is None and prepared is None:
         # No resource occupation until the independent station is available.
         prepared=prepare_run_channel(profile)
     managed = type(prepared) is Preparation and type(prepared.station) is _Deployment
@@ -148,6 +155,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 'driver_once_station_binding')
     if managed:
         check_task_budget(limits['max_seconds'])
+        from .first_site import Site
+        if type(getattr(prepared.station,'host',None)) is Site:
+            require(profile.get('_initial_only') is True,'local_first_scope')
+            prepared.station.host.confirm(profile,prepared.station)
     error = None
     cleanup_errors = []
     def cleanup_failure(phase, exc, reason=None):
@@ -155,6 +166,11 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
     state = {"clean": False}
     if guest_transport is not None:
         baseline_deadline=time.monotonic()+min(5,limits['max_seconds'])
+    initial = profile.get('_initial_only') is True
+    first = None
+    first_end = time.monotonic()+limits['max_seconds'] if initial else None
+    if initial and managed and type(getattr(prepared.station,'host',None)) is Site:
+        first_end=min(first_end,prepared.station.host.end)
     with DeviceLease(profile["serial"]) as lease, ExitStack() as bindings:
         if guest_transport is not None:
             # Internal resource coordinator only, never a profile capability.
@@ -183,11 +199,16 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
         terminal_verified = False
         watchdog = None
         runtime = ManagedAppium(**paths, directory=root / "runtime-private")
+        if initial:
+            from .local_first import LocalFirstSession
+            first = bindings.enter_context(LocalFirstSession(
+                profile, limits, lease, intent, first_end).reserve())
         if profile['package']=='com.pengyou.cloneapp':
             from .run_resource import bound_run
             check_resource,run_terminal=bindings.enter_context(bound_run(
                 profile['serial'],lease,prepared,limits['max_seconds'],paths['sdk']/'platform-tools',
-                capabilities, runtime=runtime, authorization=profile.get('authorization_ref'), scratch=scratch))
+                capabilities, runtime=runtime, authorization=profile.get('authorization_ref'), scratch=scratch,
+                **({'absolute_end':first_end} if initial else {})))
         binding_uncertain=False
         try:
             if managed:
@@ -216,9 +237,12 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                 watchdog = ProcessDeadline(runtime.process,max(0,server_deadline-time.monotonic()))
                 try:
                     create_attempted = True
-                    response = http.request("POST", "/session", {"capabilities": {"alwaysMatch":
-                        capabilities,
-                        "firstMatch": [{}]}}, category="recovery")
+                    if first is not None:
+                        response = first.create(http, capabilities)
+                    else:
+                        response = http.request("POST", "/session", {"capabilities": {"alwaysMatch":
+                            capabilities,
+                            "firstMatch": [{}]}}, category="recovery")
                     value = response.get("value") if isinstance(response, dict) else None
                     require(isinstance(value, dict) and isinstance(value.get("sessionId"), str) and
                             value["sessionId"], "session_identity_missing")
@@ -234,7 +258,8 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
                     watchdog.shorten(CLEANUP_SECONDS)
                     try:
                         if session and not binding_uncertain:
-                            response = http.request("DELETE", session, category="cleanup", cleanup=True)
+                            response = (first.delete(http, session) if first is not None else
+                                        http.request("DELETE", session, category="cleanup", cleanup=True))
                             exchange = http.cleanup_exchange
                             cleanup_confirmed = (response == {"value":None} and
                                 isinstance(exchange,tuple) and len(exchange)==4 and

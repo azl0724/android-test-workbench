@@ -50,7 +50,20 @@ except Exception:
 
 from workbench.cli import main, parser
 
-if sys.argv[1:] == ['--check-build']:
+if sys.argv[1:] == ['--check-first-site']:
+    from workbench.first_site import enabled, prepare_site
+    from workbench.local_operator import inputs, source
+    root=Path(sys.executable).parent/'first-session'
+    if not enabled():stop('first_site_mode_required')
+    if not root.is_dir():stop('first_site_registration_missing')
+    try:
+        original=source(root/'CONFIG',root/'JOURNAL',root/'RECEIPT',initial=True)
+        profile,_=inputs(original,root/'PROFILE',root/'TASK')
+        prepare_site(profile)
+    except Exception:
+        stop('first_site_input_unverified')
+    print('first-site public binding checked; no issuance, lease, session or device')
+elif sys.argv[1:] == ['--check-build']:
     import subprocess
     from workbench.station_deployment import _builtin, _RELEASE_NAME, _NAME
     if not callable(_builtin(_RELEASE_NAME).approval):

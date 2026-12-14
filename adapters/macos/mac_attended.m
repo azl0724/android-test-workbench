@@ -211,7 +211,62 @@ static PyObject *channelDerive(PyObject *self,PyObject *args) {
         return PyBytes_FromStringAndSize(shared.bytes,32);
     }
 }
+#ifdef WB_FIRST_SESSION
+#include <libproc.h>
+#include "local_first_keys.h"
+/* No path, key selector or arbitrary data signing API. Only the two Android
+ * observer records can be encoded by this isolated, explicit build. */
+static PyObject *firstIssue(PyObject *unused, PyObject *args) {
+    const char *point,*hashes,*channel;
+    Py_ssize_t n,m,k;
+    unsigned long long ttl;
+    if (!PyArg_ParseTuple(args,"y#y#y#K",&point,&n,&hashes,&m,&channel,&k,&ttl)) return NULL;
+    if (n!=65 || point[0]!=4 || m!=64 || !((k==0 && !ttl) ||
+        (k==32 && ttl && ttl<=60000000000ULL))) goto fail;
+    @autoreleasepool {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        if(proc_pidpath(getpid(),path,sizeof path)<=0) goto fail;
+        char *tail=strrchr(path,'/');
+        if(!tail || strcmp(tail,"/workbench-host")) goto fail;
+        *tail=0;
+        int parent=wb_private_dir(AT_FDCWD,path);
+        if(parent<0) goto fail;
+        int dir=wb_private_dir(parent,"local-first-keys");
+        close(parent);
+        if(dir<0) goto fail;
+        SecKeyRef key=wb_open_key(dir,"issuer",[NSData dataWithBytes:point length:n]);
+        close(dir);
+        if(!key) goto fail;
+        NSMutableData *message=[NSMutableData data];
+        if(k){
+            uint64_t remaining=CFSwapInt64HostToBig(ttl);
+            [message appendBytes:"WBLA1" length:5];
+            [message appendBytes:channel length:32];
+            [message appendBytes:hashes length:64];
+            [message appendBytes:&remaining length:8];
+        } else {
+            NSMutableString *ack=[NSMutableString stringWithString:@"[\"workbench.custody-ack/1\",\"redeem\",\""];
+            for(int i=0;i<64;i++){
+                if(i==32) [ack appendString:@"\",\""];
+                [ack appendFormat:@"%02x",(unsigned char)hashes[i]];
+            }
+            [ack appendString:@"\"]"];
+            [message appendData:[ack dataUsingEncoding:NSASCIIStringEncoding]];
+        }
+        NSData *proof=CFBridgingRelease(SecKeyCreateSignature(key,
+            kSecKeyAlgorithmECDSASignatureMessageX962SHA256,(__bridge CFDataRef)message,NULL));
+        CFRelease(key);
+        if(proof) return PyBytes_FromStringAndSize(proof.bytes,proof.length);
+    }
+fail:
+    PyErr_SetString(PyExc_ValueError,"first_site_issuer_unavailable");
+    return NULL;
+}
+#endif
 static PyMethodDef methods[]={
+#ifdef WB_FIRST_SESSION
+    {"_first_issue",firstIssue,METH_VARARGS,NULL},
+#endif
     {"_channel_key",channelKey,METH_NOARGS,NULL},
     {"_channel_derive",channelDerive,METH_VARARGS,NULL},
     {"sealed_queue",sealedQueue,METH_VARARGS,NULL},

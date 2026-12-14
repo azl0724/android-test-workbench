@@ -28,6 +28,9 @@ def admitted(runtime, reader, bridge, caps, end):
              and station.observed_caps==_sha(_encode(caps))
              and reader.runtime==runtime.runtime and reader.node==runtime.node
              and reader.candidate==runtime.candidate and reader.reader_core is not None)
+    from .first_site import Site
+    if type(getattr(station,'host',None)) is Site:
+        station.host.check_ticket(station,bridge.ticket,end)
     bridge.check(end)
     runtime.detached=_managed(runtime, reader, bridge, dict(caps), end)
 

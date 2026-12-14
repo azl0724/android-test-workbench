@@ -97,6 +97,20 @@ def bind_at_console(directory, binding, config):
     return bind_pair(directory,binding,serial,runtime=runtime,port=port,home=home,navigation=navigation)
 
 
+def verified_exchange(directory, *, development):
+    from scripts import build_exchange_object
+    check(type(development) is bool)
+    path = directory/'exchange.o'
+    supplied = op._private(path,32*1024*1024)
+    _object(path)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)/'client'
+        build_exchange_object.build(out,development=development,quiet=True)
+        check((out/'exchange.o').read_bytes()==supplied)
+    check(op._private(path,32*1024*1024)==supplied)
+    return dep._sha(supplied)
+
+
 def tables(directory, binding, reviewed, *, development=False):
     # Public inputs only. The approved digest is provided at private build
     # time. It cannot authorize execution or replace signed deployment checks.
@@ -113,9 +127,7 @@ def tables(directory, binding, reviewed, *, development=False):
     end=time.monotonic()+5
     check(len({dep._key_identity(key,end) for key in (release,station,*map(pem,roots))})==4)
     tag=raw('station.tag',128)
-    digest=dep._sha(raw('exchange.o',32*1024*1024))
-    _object(directory/'exchange.o')
-    check(dep._sha(raw('exchange.o',32*1024*1024))==digest)
+    digest=verified_exchange(directory,development=development)
     policy=dep._sha(release),dep._sha(dep._encode([*dep._DOMAIN,dep._sha(station),resource,grant]))
     uid=os.getuid()
     base=op.operator_root().parent/'operator-once'
@@ -123,10 +135,6 @@ def tables(directory, binding, reviewed, *, development=False):
     check(uid==os.geteuid() and len(os.fsencode(socket))<104)
     if development:
         check(op.first_grant(grant) and tag==key_digest(b'workbench.directory-issuer/1'+_point(station)))
-        from scripts import build_exchange_object
-        with tempfile.TemporaryDirectory() as tmp:
-            build_exchange_object.build(Path(tmp)/'client',development=True,quiet=True)
-            check(dep._sha((Path(tmp)/'client/exchange.o').read_bytes())==digest)
     domain='workbench.first-development/1' if development else 'workbench.private-operator-build/1'
     scope=dep._encode([domain,*policy,dep._sha(points),
                        dep._sha(tag),digest,uid,socket,journal,intent])
