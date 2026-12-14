@@ -100,11 +100,13 @@ def _budget(end, cap=2):
 
 
 def _image(end=None):
+    _budget(end)
     from .mac_guest_preflight import _mapped_image
     _require(sys.platform=='darwin' and sys.flags.isolated and sys.flags.no_site
              and {_NAME, _RELEASE_NAME} <= set(sys.builtin_module_names))
     with Path(sys.executable).resolve(strict=True).open('rb') as stream:
         before=os.fstat(stream.fileno())
+        _budget(end)
         cutoff=time.monotonic()+2
         _require(_mapped_image(os.getpid(),before,min(cutoff,end) if end is not None
                                else cutoff)==os.getpid())
@@ -135,6 +137,7 @@ def _key_identity(public,end=None):
     result=subprocess.run(['/usr/bin/openssl','pkey','-pubin','-pubout','-outform','DER'],
                           input=public,env={'LC_ALL':'C'},stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,timeout=_budget(end),close_fds=True)
+    _budget(end)
     _require(result.returncode==0 and result.stdout)
     return _sha(result.stdout)
 
@@ -179,7 +182,9 @@ class _ReleaseGeneration:
     def commit(self,end):
         # No openssl/conversion or provider lookup after the final fence.
         _budget(end)
-        _require(_builtin(_RELEASE_NAME).approval()==self.proof and _files()==self.files)
+        _require(_builtin(_RELEASE_NAME).approval()==self.proof)
+        _budget(end)
+        _require(_files()==self.files)
         _budget(end)
 
 
@@ -188,9 +193,11 @@ def _launcher(end=None):
     # no measured image, invocation, lease or device data goes to this reader.
     _budget(end)
     files=_files()
+    _budget(end)
     image=_image(end)
     _budget(end)
     proof=_builtin(_RELEASE_NAME).approval()
+    _budget(end)
     _require(type(proof) is tuple and len(proof)==4)
     public,scope,pin,signature=proof
     _require(type(public) is bytes and len(public)<=8192
@@ -200,9 +207,12 @@ def _launcher(end=None):
     policy=(_sha(public),scope)
     _require(policy in _RELEASE_POLICY)
     _verify(public,_encode([*_RELEASE,*policy,image,pin]),signature,lambda: _budget(end))
+    _budget(end)
     # The station is not initialized until the measured final image is approved.
     _require(_image(end)==image and policy in _RELEASE_POLICY)
+    _budget(end)
     key=_key_identity(public,end)
+    _budget(end)
     generation=_ReleaseGeneration(files,proof)
     generation.commit(end)
     return image,pin,policy,key,generation,_builtin(_NAME)
@@ -212,6 +222,7 @@ def _enrollment(end=None):
     image,approved,policy,release_key,generation,host=_launcher(end)
     _budget(end)
     resource,grant,public=host.enrollment()
+    _budget(end)
     _require(type(resource) is str and re.fullmatch('[0-9a-f]{64}',resource)
              and type(grant) is str and grant.strip() and len(grant)<=160
              and type(public) is bytes and len(public)<=8192
@@ -219,6 +230,7 @@ def _enrollment(end=None):
     pin=_sha(_encode([*_DOMAIN,image,_sha(public),resource,grant]))
     scope=_sha(_encode([*_DOMAIN,_sha(public),resource,grant]))
     _require(scope==policy[1] and pin==approved and release_key!=_key_identity(public,end))
+    _budget(end)
     # Conversion may block. Reconfirm the mapping and the exact signed
     # generation, not just the previously derived scope digest.
     _require(_image(end)==image and policy in _RELEASE_POLICY)
@@ -253,18 +265,28 @@ def deployment_preflight():
                 release_policy=policy,station_builtin=station,custodian_linked=custody,status=status)
 
 
-def load(profile):
+def load(profile, *, end=None):
     if not _RELEASE_POLICY:return None
+    def cutoff(seconds):
+        # Step caps may shorten, never renew, the caller's absolute budget.
+        now=time.monotonic()
+        if end is None:return now+seconds
+        _require(now<end)
+        return min(end,now+seconds)
     try:
+        _budget(end)
         # Build the local restrictions from the same snapshot whose digest
         # the launcher must independently authorize, never the mutable CLI.
         raw=_encode(profile)
         profile=json.loads(raw)
-        resource,grant,public,image,pin,policy,generation,host=_enrollment()
+        _budget(end)
+        resource,grant,public,image,pin,policy,generation,host=_enrollment(end)
+        _budget(end)
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
         from .software_boot import enrolled
-        software=enrolled(policy,grant,public,generation.proof[0],time.monotonic()+2)
+        software=enrolled(policy,grant,public,generation.proof[0],cutoff(2))
+        _budget(end)
         initial=profile.get('_initial_only') is True
         _require(not initial or software)
         if software:
@@ -281,12 +303,17 @@ def load(profile):
                                                          profile['activity'],profile['system_port'])))
         from .deployment_identity import for_host
         final=for_host(policy,generation.proof[0],public,resource,grant,command,_sha(raw),image,
-                       time.monotonic()+10)
-        generation.commit(None)
-        final.current(None)
-        return _Deployment(host,resource,grant,public,(image,pin),policy,generation,command,_sha(raw),os.getpid(),
+                       cutoff(10))
+        _budget(end)
+        generation.commit(end)
+        _budget(end)
+        final.current(end)
+        _budget(end)
+        plan=_Deployment(host,resource,grant,public,(image,pin),policy,generation,command,_sha(raw),os.getpid(),
                            final=final,navigation=_navigation(profile),observed_caps=caps_digest,
                            initial_only=initial)
+        _budget(end)
+        return plan
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
 

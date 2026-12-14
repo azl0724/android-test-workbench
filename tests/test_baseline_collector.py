@@ -19,6 +19,56 @@ from workbench.local_operator import FIRST_PREFIX
 
 
 class CollectorTests(unittest.TestCase):
+    def test_host_image_stops_before_release_read_at_cutoff(self):
+        clock=[100.]
+        def measure(end):
+            self.assertEqual(end,101.)
+            clock[0]=end
+            return 'a'*64
+        with patch.object(time,'monotonic',side_effect=lambda:clock[0]), \
+             patch.object(dep,'_files',return_value=()), \
+             patch.object(dep,'_image',side_effect=measure) as image, \
+             patch.object(dep,'_builtin') as release:
+            with self.assertRaises(ValueError):dep._enrollment(101.)
+            image.assert_called_once_with(101.)
+            release.assert_not_called()
+
+    def test_load_shared_cutoff_and_legacy_caps(self):
+        from workbench import deployment_identity as ids, software_boot as sw
+        profile=dict(serial='fixture',authorization_ref='test',_invocation={'command':'run'},
+                     schema='android-ui-device/1',package=dep._DOMAIN[-2],
+                     data_scope='read_only',_task_digest='a'*64)
+        policy=('b'*64,'c'*64)
+        release=dep._ReleaseGeneration((),(b'',))
+        final=bc.Identity('d'*64,1,policy,(),(),(),(),())
+        chain=['enrollment','software','identity','commit','current']
+        for stop in [*chain,'healthy','legacy']:
+            with self.subTest(stop=stop), ExitStack() as stack:
+                clock=[100.]
+                seen=[]
+                def step(name,end,value=None):
+                    seen.append((name,end))
+                    if name==stop:clock[0]=101.
+                    return value
+                enrollment=(dep._sha(b'fixture'),'test',b'','','',policy,release,None)
+                for obj,key,fn in [
+                    (time,'monotonic',lambda:clock[0]),(dep,'_RELEASE_POLICY',{policy}),
+                    (dep,'_enrollment',lambda end:step('enrollment',end,enrollment)),
+                    (sw,'enrolled',lambda *args:step('software',args[-1])),
+                    (ids,'for_host',lambda *args:step('identity',args[-1],final)),
+                    (dep._ReleaseGeneration,'commit',lambda self,end:step('commit',end)),
+                    (bc.Identity,'current',lambda self,end:step('current',end))]:
+                    stack.enter_context(patch.object(obj,key,fn))
+                if stop in chain:
+                    with self.assertRaisesRegex(ValueError,'driver_station_enrollment_unverified'):
+                        dep.load(profile,end=101.)
+                    self.assertEqual(seen,[(k,101.) for k in chain[:chain.index(stop)+1]])
+                else:
+                    plan=dep.load(profile) if stop=='legacy' else dep.load(profile,end=101.)
+                    self.assertIs(plan.final,final)
+                    caps=[None,102.,110.,None,None] if stop=='legacy' else [101.]*5
+                    self.assertEqual(seen,list(zip(chain,caps)))
+
     def exercise(self,fault):
         with ExitStack() as stack:
             root=Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -36,7 +86,7 @@ class CollectorTests(unittest.TestCase):
             for mod,name,value in [
                 (bc,'source',lambda *a,**k:(lease.key,None,grant)),
                 (bc,'inputs',lambda *a:({'serial':'fixture'},'intent')),
-                (dep,'load',lambda profile:plan),(dep,'_RELEASE_POLICY',{policy}),
+                (dep,'load',lambda profile,*,end:plan),(dep,'_RELEASE_POLICY',{policy}),
                 (dep._ReleaseGeneration,'commit',lambda self,end:None),
                 (bc,'operator_root',lambda:root)]:
                 stack.enter_context(patch.object(mod,name,value))
@@ -50,12 +100,13 @@ class CollectorTests(unittest.TestCase):
             gen=ServiceGeneration()
             streams=[]
             replies=[]
+            workers=[]
             def reply(peer):
                 peer.settimeout(2)
                 request=peer.recv(36,socket.MSG_WAITALL)
                 if not request:return
-                if not all(o.admission.locked() for o in owners):return
                 replies.append(request)
+                if not all(o.admission.locked() for o in owners):return
                 if fault=='no_reply':return
                 wire=b'WBIR'+(bytes(32) if fault=='stale' else request[4:])
                 raw=''.join(f'{name} {uid} 20 (NONEXISTENT)\n'
@@ -67,14 +118,26 @@ class CollectorTests(unittest.TestCase):
                 streams.append(stack.enter_context(left))
                 stack.enter_context(right)
                 worker=threading.Thread(target=reply,args=(right,))
+                workers.append(worker)
                 worker.start()
                 stack.callback(worker.join,3)
             def run():
-                return bc.collect((),(),bound,gen,owners,tuple(streams),
-                                  time.monotonic()+(.05 if fault in ('busy','no_reply') else 1))
+                end=time.monotonic()+(.05 if fault in ('busy','no_reply') else 1)
+                if fault=='expired_load':
+                    def late(profile,**kwargs):
+                        self.assertEqual(kwargs,dict(end=end))
+                        stack.enter_context(patch.object(time,'monotonic',return_value=end))
+                        return plan
+                    stack.enter_context(patch.object(dep,'load',late))
+                    stack.enter_context(patch.object(bc,'operator_root',side_effect=AssertionError))
+                return bc.collect((),(),bound,gen,owners,tuple(streams),end)
             if fault:
                 with self.assertRaises((ValueError,TimeoutError)):run()
-                if fault in ('session','forward','omitted','withdrawn','busy'):self.assertFalse(replies)
+                if fault in ('session','forward','omitted','withdrawn','busy','expired_load'):
+                    for worker in workers:
+                        worker.join(1)
+                        self.assertFalse(worker.is_alive())
+                    self.assertFalse(replies)
             else:
                 self.assertEqual(run(),'current_idle_observed_quarantine_retained')
                 self.assertEqual(len(set(replies)),2)
@@ -87,5 +150,5 @@ class CollectorTests(unittest.TestCase):
                 lease.inspect_prior_state()
 
     def test_scoped_reader_and_live_inventories(self):
-        for fault in (None,'session','forward','omitted','withdrawn','busy','stale','no_reply'):
+        for fault in (None,'session','forward','omitted','withdrawn','busy','stale','no_reply','expired_load'):
             with self.subTest(fault=fault):self.exercise(fault)

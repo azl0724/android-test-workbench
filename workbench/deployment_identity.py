@@ -63,11 +63,14 @@ def _stamp(path):
 
 
 def _measure(path,end,limit=None):
+    dep._budget(end)
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     with os.fdopen(fd,'rb') as stream:
         require(stat.S_ISREG(os.fstat(fd).st_mode))
         if limit:
+            dep._budget(end)
             data=stream.read(limit+1)
+            dep._budget(end)
             require(0<len(data)<=limit)
             return data
         h=hashlib.sha256()
@@ -79,6 +82,7 @@ def _measure(path,end,limit=None):
 
 
 def image(path,end):
+    dep._budget(end)
     def code(*args):
         out=subprocess.run(['/usr/bin/codesign',*args,str(path)],capture_output=True,
                            env={'LC_ALL':'C','PATH':'/usr/bin:/bin'},check=True,
@@ -111,6 +115,7 @@ class Identity:
 
 def verified(policy,release,public,resource,grant,uid,listener,command,intent,end,
              *,owner=None):
+    dep._budget(end)
     # Runtime roots come from each process's own executable, not caller paths.
     executable=Path(sys.executable).resolve(strict=True)
     require(sys.platform=='darwin' and sys.flags.isolated and sys.flags.no_site
@@ -119,13 +124,17 @@ def verified(policy,release,public,resource,grant,uid,listener,command,intent,en
             and policy==(dep._sha(release),dep._sha(dep._encode(
                 [*dep._DOMAIN,dep._sha(public),resource,grant])))
             and dep._key_identity(public,end)!=dep._key_identity(release,end))
+    dep._budget(end)
     paths=tuple(executable.with_name(name) for name in _FILES)
     stamps=tuple(map(_stamp,paths))
     from .mac_guest_preflight import _mapped_image
+    dep._budget(end)
     require(_mapped_image(os.getpid(),executable.stat(),end)==os.getpid())
+    dep._budget(end)
     data=_measure(paths[0],end,16384)
     signature=_measure(paths[1],end,1024)
     dep._verify(release,data,signature,lambda:dep._budget(end))
+    dep._budget(end)
     m=json.loads(data)
     require(type(m) is dict and type(m.get('epoch')) is int and 0<m['epoch']<2**63
             and command in ('run','retest') and _digest(intent)
@@ -143,7 +152,9 @@ def verified(policy,release,public,resource,grant,uid,listener,command,intent,en
                   key_ref_digest=m['key_ref_digest'],mac=images,android=m['android'],
                   runtime=[b.sha256 for b in _BUILDS])
     from .software_boot import manifest
+    dep._budget(end)
     manifest(expected,policy,paths[2:],end)
+    dep._budget(end)
     require(data==dep._encode(expected))
     identity=Identity(dep._sha(data),m['epoch'],policy,tuple(map(tuple,images)),
                       builds,tuple(m['android'][3]),paths,stamps)

@@ -61,7 +61,9 @@ class _Collector:
                  and first_grant(p.grant) and p.final.digest==b.deployment
                  and p.final.policy==p.policy and not p.reservation.cancelled)
         p.final.current(end)
+        _remaining(end)
         p.release.commit(end)
+        _remaining(end)
         for entry in self.owners:
             entry.lifetime.check_live()
             _require(not entry.outstanding)
@@ -167,7 +169,8 @@ def collect(original, pair, expected, generation, owners, streams, end):
         _remaining(end)
         profile,intent=inputs(reference,*pair)
         _remaining(end)
-        plan=dep.load(profile)
+        plan=dep.load(profile,end=end)
+        _remaining(end)
         lease=DeviceLease(profile['serial'],operator_root())
         _require(plan.intent==intent and plan.resource==lease.key==reference[0]
                  and plan.grant==reference[2] and type(plan.release) is dep._ReleaseGeneration)
