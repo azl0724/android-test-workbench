@@ -14,13 +14,27 @@ final class ObserverCorrelation {
     static boolean finish(ObservationAttempt attempt, IBinder boundRemoteToken, String innerSession,
                           String challenge, IBinder[] tokens, String createdId, String deletedId,
                           long entered, long created, long scheduled) {
-        if (attempt == null) return false;
+        return receipt(attempt, boundRemoteToken, innerSession, challenge, tokens, createdId,
+                deletedId, entered, created, scheduled) != null;
+    }
+
+    static Map<String,Object> receipt(ObservationAttempt attempt, IBinder boundRemoteToken, String innerSession,
+                          String challenge, IBinder[] tokens, String createdId, String deletedId,
+                          long entered, long created, long scheduled) {
+        if (attempt == null) return null;
         try {
             if (boundRemoteToken == null || tokens == null || tokens.length != 3
-                    || boundRemoteToken instanceof android.os.Binder) return false;
-            for (IBinder token : tokens) if (token != boundRemoteToken) return false;
-            return ordered(attempt.terminal(boundRemoteToken), challenge, innerSession, createdId, deletedId,
-                           entered, created, scheduled);
+                    || boundRemoteToken instanceof android.os.Binder) return null;
+            for (IBinder token : tokens) if (token != boundRemoteToken) return null;
+            Map<String,Object> marks = attempt.terminal(boundRemoteToken);
+            if (!ordered(marks, challenge, innerSession, createdId, deletedId,
+                    entered, created, scheduled)) return null;
+            Map<String,Object> copy = new java.util.LinkedHashMap<>(marks);
+            copy.put("session", innerSession);
+            copy.put("bound", entered);
+            copy.put("created", created);
+            copy.put("deletePrepared", scheduled);
+            return java.util.Collections.unmodifiableMap(copy);
         } finally {
             attempt.close();
         }

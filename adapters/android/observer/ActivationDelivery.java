@@ -26,6 +26,9 @@ final class ActivationDelivery implements AutoCloseable {
     private byte[] next;
     private Observation before, after;
     private boolean closed;
+    private String secondChallenge;
+    private ObserverService.Binding selected;
+    private final AtomicBoolean deletion = new AtomicBoolean();
 
     ActivationDelivery(ObserverApplication.Attempt reserved, String challenge,
                        long localCutoff, CancellationSignal leaseWithdrawal) {
@@ -141,6 +144,7 @@ final class ActivationDelivery implements AutoCloseable {
             synchronized (this) {
                 current();
                 require(!closed && before != null && now() < localCutoff);
+                secondChallenge = challenge;
                 after = result;
                 return result;
             }
@@ -162,7 +166,44 @@ final class ActivationDelivery implements AutoCloseable {
         before = after = null;
         ObserverService.Binding bound = attempt.observed();
         current();
+        selected = bound;
         return bound;
+    }
+
+    // Owner-local only. Generation and session are from the already
+    // authenticated launch and creation, never inferred from the receipt.
+    static byte[] deletionFrame(String challenge, String generation, String session)
+            throws GeneralSecurityException {
+        require(challenge.matches("[a-f0-9]{64}") && generation.length() > 0
+                && generation.length() <= 128 && session.matches("[A-Za-z0-9_-]{1,128}"));
+        ByteBuffer frame = ByteBuffer.allocate(69 + session.length());
+        frame.putInt(0x57424431);
+        Observation.digest(frame, challenge);
+        frame.put(MessageDigest.getInstance("SHA-256").digest(
+                generation.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        frame.put((byte)session.length()).put(session.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        return frame.array();
+    }
+
+    byte[] receivedDelete(android.os.Bundle original, String generation, String session, byte[] wire)
+            throws GeneralSecurityException {
+        ObserverService.Binding owner;
+        byte[] expectedFrame;
+        synchronized (this) {
+            require(!closed && selected != null && !withdrawal.isCanceled()
+                    && deletion.compareAndSet(false, true));
+            owner = selected;
+            expectedFrame = deletionFrame(secondChallenge, generation, session);
+            require(MessageDigest.isEqual(expectedFrame, wire));
+        }
+        // The binding enforces the original lease cutoff, not the shorter
+        // inventory cutoff. Do not hold the delivery monitor across Binder.
+        owner.deletedReply(original, session);
+        synchronized (this) {
+            require(!closed && !withdrawal.isCanceled());
+            return ByteBuffer.allocate(36).putInt(0x57424132)
+                    .put(MessageDigest.getInstance("SHA-256").digest(expectedFrame)).array();
+        }
     }
 
     @Override public void close() {

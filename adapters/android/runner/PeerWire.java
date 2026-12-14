@@ -19,7 +19,28 @@ final class PeerWire {
     static final String SERVER = "io.appium.uiautomator2.server";
     static final String OBSERVER = "workbench.diagnostics.observer";
     static final int HELLO = 0x574201, PROVE = 0x574202, EVENT = 0x574203;
-    static final int ADMIT_CREATE = 0x574204;
+    static final int ADMIT_CREATE = 0x574204, DELETE_RECEIVED = 0x574205;
+
+    static void acknowledge(IBinder remote, IBinder token, long end, IBinder invitation, String session) {
+        require(remote != null && !(remote instanceof Binder) && now() < end);
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(KEY);
+            data.writeStrongBinder(token);
+            data.writeLong(end);
+            data.writeStrongBinder(invitation);
+            data.writeString(session);
+            require(now() < end && remote.transact(DELETE_RECEIVED, data, reply, 0)
+                    && !reply.hasFileDescriptors());
+            reply.readException();
+            require(reply.readInt() == DELETE_RECEIVED && reply.dataAvail() == 0 && now() < end);
+        } catch (RemoteException failure) {
+            throw new IllegalStateException("handoff_transport_lost");
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
     private static final int TF_ACCEPT_FDS = 0x10;
 
     static void envelope(Parcel data, int flags, boolean oneWay) {

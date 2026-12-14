@@ -113,6 +113,11 @@ API = {
                     if(mode.equals("wrong-proof"))d.q.set(3,new Binder());
                     if(mode.equals("trailing"))d.writeInt(1);
                 }
+                if(c==0x574205){
+                    if(mode.equals("receipt-token"))d.q.set(1,new Binder());
+                    if(mode.equals("receipt-id"))d.q.set(4,"wrong");
+                    if(mode.equals("receipt-late"))SystemClock.now=10000;
+                }
                 if(c==0x574203){
                     frames++;
                     if(mode.equals("instance") && frames==2)d.q.set(1,new Binder());

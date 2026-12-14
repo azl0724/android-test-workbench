@@ -36,6 +36,19 @@ final class RunnerLink extends Binder {
     }
 
     @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+        if (code == DELETE_RECEIVED) {
+            require(reply != null);
+            envelope(data, flags, false);
+            IBinder token = data.readStrongBinder();
+            require(data.readLong() == end && data.readStrongBinder() == invitation);
+            String session = data.readString();
+            require(data.dataAvail() == 0);
+            caller(runner.getTargetContext(), SERVER, OBSERVER, end);
+            RunnerSource.received(this, token, session);
+            reply.writeNoException();
+            reply.writeInt(code);
+            return true;
+        }
         require(code == PROVE);
         envelope(data, flags, true);
         require(data.readStrongBinder() == inbox && data.readLong() == end);
@@ -55,7 +68,12 @@ final class RunnerLink extends Binder {
         send(inbox, ADMIT_CREATE, token, end, invitation, null);
     }
 
-    void checkDeadline() { require(now() < end); }
+    void checkDeadline() { require(inbox.isBinderAlive() && now() < end); }
+
+    long waitSlice() {
+        checkDeadline();
+        return Math.min(TimeUnit.MILLISECONDS.toNanos(10), end - now());
+    }
 
     // Bounded grace for local teardown only. Never used for evidence or IPC.
     boolean cleanupTimely() { return now() - end < TimeUnit.SECONDS.toNanos(1); }

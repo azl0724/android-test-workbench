@@ -26,7 +26,7 @@ public class DetachedProtocolCase {
         collisions++;
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         String mode = Binder.mode = args[0];
         Build.VERSION.SDK_INT = 34;
         SystemClock.now = 1;
@@ -51,6 +51,18 @@ public class DetachedProtocolCase {
             Binder.uid = 42;
             try (RunnerSource scope = RunnerSource.enter(runner, server,
                     mode.equals("missing") ? new Bundle() : launch)) {
+                if (mode.equals("no-bind")) {
+                    try {
+                        RunnerSource.creating(runner, server);
+                        throw new AssertionError("pre-bind create");
+                    } catch (IllegalStateException expected) { }
+                    scope.awaitBinding(server, () -> {
+                        SystemClock.now=10000;
+                        return false;
+                    });
+                    throw new AssertionError("late bind");
+                }
+                scope.awaitBinding(server, () -> !mode.equals("bind-lost") || Binder.frames == 0);
                 if (mode.equals("revoked")) owner.close();
                 CreateBoundary.revoke = scope::close;
                 if (mode.equals("existing-o")) CreateBoundary.ActivityOrientationListener.instance.start();
@@ -94,7 +106,13 @@ public class DetachedProtocolCase {
                 Binder.uid = 42;
                 CreateBoundary.delete(session,"s");
                 Binder.uid = 43;
+                if (mode.equals("no-receipt")) {
+                    SystemClock.now = 10000;
+                    scope.awaitDeleteReceipt();
+                    throw new AssertionError("missing delete receipt");
+                }
                 owner.deletedReply("s");
+                scope.awaitDeleteReceipt();
             }
             if (!mode.equals("no-death")) {
                 Binder.dead = true;
@@ -108,7 +126,7 @@ public class DetachedProtocolCase {
         if ((mode.endsWith("-before") || mode.endsWith("-after")) && collisions != 1)
             throw new AssertionError("missing overlap");
         if (healthy && (CreateBoundary.clears != 1 || CreateBoundary.inactive() != 2
-                || CreateBoundary.scheduled != 1)) throw new AssertionError("cleanup lost");
+                || CreateBoundary.scheduled != 0)) throw new AssertionError("cleanup lost");
         if (existing || partial) {
             if (!failed || Binder.frames != 1 || Binder.admissions != 1) throw new AssertionError();
             if (existing) {
@@ -137,7 +155,9 @@ public class DetachedProtocolCase {
                     || CreateBoundary.shutdowns != shutdown)
                 throw new AssertionError("cleanup "+CreateBoundary.inactive()+"/"+CreateBoundary.scheduled);
         }
-        int count = healthy || expiry || mode.equals("instance") || mode.equals("session")
+        if (mode.equals("no-bind") && Binder.frames != 0)
+            throw new AssertionError("premature bind");
+        int count = healthy || expiry || mode.equals("no-receipt") || mode.startsWith("receipt-") || mode.equals("instance") || mode.equals("session")
                 || mode.equals("no-death") ? 1 : 0;
         if (CreateBoundary.resets != count || CreateBoundary.assignments != count
                 || CreateBoundary.listeners != 2*count) throw new AssertionError("effects: "+mode);

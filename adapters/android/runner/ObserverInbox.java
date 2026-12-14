@@ -23,6 +23,7 @@ final class ObserverInbox extends Binder implements AutoCloseable {
     private final IBinder[] tokens = new IBinder[3];
     private final long[] times = new long[3];
     private String created, deleted, secondChallenge;
+    private IBinder callback;
 
     ObserverInbox(Context owner, long deadline) {
         context = owner.getApplicationContext();
@@ -76,6 +77,7 @@ final class ObserverInbox extends Binder implements AutoCloseable {
                 require(data.dataAvail() == 0);
                 long at = now();
                 gate.begin(Step.HELLO, null, null, at, at);
+                callback = token;
                 gate.commit(now());
                 send(token, PROVE, this, end, invitation, null);
                 return true;
@@ -139,17 +141,20 @@ final class ObserverInbox extends Binder implements AutoCloseable {
             gate.begin(Step.DELETED_REPLY, tokens[0], session, at, at);
             attempt.deleted(tokens[0]);
             gate.commit(now());
+            acknowledge(callback, tokens[0], end, invitation, session);
         } catch (RuntimeException failure) {
             close();
             throw failure;
         }
     }
 
-    boolean finish(String session) {
+    boolean finish(String session) { return receipt(session) != null; }
+
+    Map<String,Object> receipt(String session) {
         try {
             long at = now();
             gate.begin(Step.FINISH, tokens[0], session, at, at);
-            boolean result = ObserverCorrelation.finish(attempt, tokens[0], session,
+            Map<String,Object> result = ObserverCorrelation.receipt(attempt, tokens[0], session,
                     secondChallenge, tokens, created, deleted, times[0], times[1], times[2]);
             gate.commit(now());
             return result;

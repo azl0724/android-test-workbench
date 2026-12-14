@@ -4,6 +4,8 @@ This is NOT a grant for an external listener, an Appium endpoint, or a way to
 turn a guest preflight into a session. Only the inherited listener is allowed.
 """
 import hashlib
+import ipaddress
+import threading
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -35,9 +37,32 @@ class _Endpoint:
     generation: ServiceGeneration
     address: tuple
     sealed: bool = False
+    initial: object = None
 
     def __call__(self):
         return self.version()
+
+
+def _connect_once(sock, serial, guard, deadline):
+    # A smart-socket request, not a TCP retry guarantee or hardware identity.
+    # Only a canonical numeric endpoint is admissible; no resolver fallback.
+    address, sep, port = serial.rpartition(':')
+    check(sep and re.fullmatch('[1-9][0-9]{0,4}',port) and int(port)<=65535
+          and re.fullmatch('[0-9.]+',address), 'owned_adb_target')
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        raise ValueError('owned_adb_target') from None
+    check(str(ip)==address and not (ip.is_multicast or ip.is_unspecified or ip.is_loopback
+          or ip.is_reserved or ip.is_link_local),'owned_adb_target')
+    _service(sock,'host:connect:'+serial,deadline,guard)
+    size=_recv(sock,4,deadline)
+    expected=('connected to '+serial).encode('ascii')
+    check(re.fullmatch(b'[0-9a-fA-F]{4}',size) and int(size,16)==len(expected)
+          and _recv(sock,len(expected),deadline)==expected,'owned_adb_connect_unconfirmed')
+    sock.settimeout(_remaining(deadline))
+    check(sock.recv(1)==b'', 'owned_adb_connect_unconfirmed')
+    _remaining(deadline)
 
 
 @contextmanager
@@ -128,6 +153,25 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                             select.select([], [], [], min(.02, _remaining(limit)))
                     yield sock, current
 
+            attempted=threading.Lock()
+            def initial(serial, live, limit, permit):
+                check(sealed and callable(permit) and type(serial) is str
+                      and hashlib.sha256(serial.encode()).hexdigest()==lease.key
+                      and attempted.acquire(False),'owned_adb_target')
+                limit=min(limit,deadline)
+                with connected(limit) as (sock,current):
+                    def final():
+                        current()
+                        generation.check_live()
+                        check(select.select([sock], [], [sock], 0)==([],[],[]),
+                              'owned_adb_unexpected_reply')
+                    guard=wire_guard(lease,key,live,generation=generation,final=final,
+                                     permission=lambda until: permit(sock,until))
+                    _connect_once(sock,serial,guard,limit)
+                    live()
+                    generation.check_live()
+                    _remaining(limit)
+
             @contextmanager
             def selected(serial, live, limit, *, permit=None):
                 check(not sealed or callable(permit),'owned_adb_ticket_required')
@@ -180,7 +224,7 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                         check(child.poll() is None, 'owned_adb_exited')
                         return '0029'
             version()
-            yield _Endpoint(version,selected,measurement,generation,address,sealed)
+            yield _Endpoint(version,selected,measurement,generation,address,sealed,initial if sealed else None)
         finally:
             running = False
             try:

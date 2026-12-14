@@ -171,7 +171,8 @@ class InventoryTests(unittest.TestCase):
             boundary, ROOT/'tests/DetachedProtocolCase.java')
         flags = [kind+'-'+phase for kind in ('flags','direction','fd','extra')
                  for phase in ('hello','prove','event','admit')]
-        for case in ('healthy','certificate','uid','invitation','instance','revoked','expired',
+        for case in ('no-bind','bind-lost','no-receipt','receipt-token','receipt-id','receipt-late',
+                     'healthy','certificate','uid','invitation','instance','revoked','expired',
                      'duplicate-before','duplicate-after','closed-before','closed-after',
                      'expire-single','expire-before','expire-after','expire-changed',
                      'expire-post','expire-stale','expire-replaced','expire-clear','expire-delayed',

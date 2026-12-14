@@ -113,7 +113,7 @@ class Coordinator:
             _require(self.ticket.generation is self.authority and (self.sealed or sock.getpeername()==endpoint.address)
                      and select.select([sock],[],[sock],0)==([],[],[]))
             _remaining(limit)
-            yield
+            yield self.authority.check_live
 
     @contextmanager
     def commit(self, limit, *, binding=False):

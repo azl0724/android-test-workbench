@@ -16,6 +16,7 @@ import time
 
 from .guest_baseline import ServiceGeneration
 from .owned_adb import _Endpoint
+from .mac_bootstrap import MacBootstrapTicket, lifetime_receipt
 from .station_deployment import (_INTENT, _CancelDeferred, _check_dispatch, _encode,
                                  _enrollment, _local_cancel, _verify)
 
@@ -375,6 +376,12 @@ class IssuedTicket(OwnedTicket):
         self._reading=False
         self._activation=activation
         self._needs_activation=activation is not None
+        self.bootstrap=MacBootstrapTicket(self.generation,resource,key,run_ns)
+        self.delete_receipt=None
+        self.private_lifetime=None
+        self.runner_result=None
+        self.observer_pending=False
+        self.observer_close=threading.Lock()
         self._inventory_link=None
         self.inventory=None
         self.watch=None
@@ -392,6 +399,9 @@ class IssuedTicket(OwnedTicket):
         # Recheck the underlying custody port, not just the wrapper. This
         # also runs after raw.current and launch lookup in launch_peer.
         super().require_observers()
+        if self._needs_activation:
+            for hook in ('activation_stream','close_observer'):
+                require(callable(getattr(self.raw,hook,None)))
         for name in ('installed_on','bind','current','launch_peer','unbind','release','revoke'):
             require(callable(getattr(self.raw,name,None)))
 
@@ -440,8 +450,17 @@ class IssuedTicket(OwnedTicket):
                 require(dispatched is None and type(sock) is socket.socket
                         and sock.family==socket.AF_UNIX and sock.fileno()>=0)
                 dispatched=sock
-                yield
+                yield self.generation.check_live
 
+        if self._needs_activation and endpoint.initial is not None:
+            # The original lease/console, sealed daemon and redeemed ticket
+            # are necessary even for initial transfer. No policy is enabled
+            # by this code; the child sandbox still denies outbound traffic.
+            endpoint.initial(serial,live,end,permit)
+            require(dispatched is not None)
+            # One separate write permit for tport. The endpoint has spent
+            # its connect slot, and selection() itself is one-shot.
+            dispatched=None
         with endpoint.selection(serial,live,end,permit=permit) as result:
             sock,reply,guard,_=result
             tid=reply.get('transport_id')
@@ -450,11 +469,13 @@ class IssuedTicket(OwnedTicket):
                 validate(end)
                 require(sock is dispatched and reply.get('reply')=='OKAY'
                         and type(tid) is int and 0<tid<2**64)
+                self.bootstrap.bind(lease,endpoint,sock,tid,end)
                 self.first=(endpoint,sock,tid)
                 self._lease=lease
             try:
                 yield result
             finally:
+                self.bootstrap.stop()
                 self.first=None
                 self._lease=None
 
@@ -472,18 +493,25 @@ class IssuedTicket(OwnedTicket):
                     and self.phase=='bound' and self.first is first
                     and self.selected[0] is endpoint and self.selected[1] is sock
                     and self.selected[2]==tid and time.monotonic()<end)
+            self.bootstrap.check(endpoint,sock,tid,end)
             yield
 
     def bind(self,endpoint,sock,tid,end):
         require(self.first is not None and self.first[0] is endpoint
                 and self.first[1] is sock and self.first[2]==tid)
+        self.bootstrap.check(endpoint,sock,tid,end)
         return super().bind(endpoint,sock,tid,end)
 
     def current(self,endpoint,tid,end):
-        if self.first is None or not super().current(endpoint,tid,end):
-            return False
-        # A provider call can consume the rest of the signed window.
-        self.check(end)
+        try:
+            if self.first is None or not super().current(endpoint,tid,end):
+                self.bootstrap.stop()
+                return False
+            self.check(end)
+            self.bootstrap.check(endpoint,self.first[1],tid,end)
+        except BaseException:
+            self.bootstrap.stop()
+            raise
         return True
 
     def _first_read(self,read,context,challenge,end):
@@ -514,6 +542,7 @@ class IssuedTicket(OwnedTicket):
                     frame=b'WBI1'+bytes.fromhex(challenge)+len(frame).to_bytes(2,'big')+frame
                     link=hashlib.sha256(frame).digest()
                 require(time.monotonic()<end)
+                self.observer_pending=True
                 self._activation=None
                 delivered=True
                 return frame
@@ -593,13 +622,71 @@ class IssuedTicket(OwnedTicket):
             self._reading=False
         return rows
 
+    def unbind(self,end):
+        # Observer ownership begins before POST. An ambiguous activation
+        # still needs its own teardown even when no Runner ever existed.
+        if self.observer_pending:
+            self.check(end)
+            require(self.first is not None and self.observer_close.acquire(False))
+            require(self.raw.close_observer(self.first[0],self.first[1],self.first[2],
+                                            self.key,end) is True)
+            self.check(end)
+            self.observer_pending=False
+        return super().unbind(end)
+
+    def prepare_observer(self,end):
+        require(self.reads==2 and self.watch is not None and not self.launched)
+        if self._needs_activation:
+            self._retain_stream('observer',end)
+
+    def _retain_stream(self,role,end):
+        # Only the original custody object may hand over its authenticated
+        # stream; no descriptor or challenge is supplied by the CLI.
+        endpoint,sock,tid=self.context(end)
+        get=self.raw.activation_stream
+        stream=get(role,endpoint,sock,tid,self.key,self.watch,end)
+        with self._evidence(end):
+            self.bootstrap.retain(role,stream,end)
+
+    def confirm_peer_delete(self,handle,g,sid,end):
+        require(self.started is not None and not self.exited and self.delete_receipt is None
+                and handle is self.handle and g==self.peer_generation and sid==self.session
+                and self.watch is not None)
+        if not self._needs_activation:
+            # Non-redeemed laboratory station uses its own instance
+            # transport. Never fall back from a sealed WBR1 attempt.
+            with self._evidence(end):
+                require(self.delete_receipt is None)
+                self.delete_receipt='unknown'
+            require(self.raw.confirm_peer_delete(handle,g,sid,end) is True)
+            with self._evidence(end):
+                self.delete_receipt='confirmed'
+            return True
+        lease=self._lease
+        with lease._claim_lock(end,time.monotonic):
+            lease.check_station()
+            with self._evidence(end):
+                require(self.delete_receipt is None)
+                self.delete_receipt='unknown'
+                digest=self.bootstrap.confirm_delete(self.watch,g,sid,end)
+        # Never wait for a response under either generation lock. A local
+        # write is not a receipt, and a receipt is not terminal evidence.
+        self.bootstrap.acknowledged(digest,end)
+        with self._evidence(end):
+            self.delete_receipt='confirmed'
+        return True
+
     def launch_peer(self,endpoint,tid,key,end):
         require(self.reads==2 and self.watch is not None)
+        if self._needs_activation:
+            require(len(self.bootstrap.streams)==2)
         return super().launch_peer(endpoint,tid,key,end)
 
     def peer_instance(self,endpoint,tid,key,end):
         handle,g,digest=super().peer_instance(endpoint,tid,key,end)
         require(type(g) is str and g.strip())
+        if self._needs_activation and self.peer_generation is None:
+            self._retain_stream('runner',end)
         with self._evidence(end):
             require(self.peer_generation in (None,g))
             self.peer_generation=g
@@ -644,7 +731,12 @@ class IssuedTicket(OwnedTicket):
                     and events[START_LENGTH:START_LENGTH+2]==[
                         ['peer_delete',self.peer_generation],['exit',self.peer_generation]]
                     and _owned_stops(events[START_LENGTH+2:],self.peer_generation))
+            evidence=(self.watch,*times)
+            if self._needs_activation:
+                require(self.delete_receipt=='confirmed' and self.runner_result is not None)
+                evidence=lifetime_receipt(row.get('correlation'),self.watch,self.session,times)
             with self._evidence(end):
+                self.private_lifetime=evidence
                 self.terminal=True
         # Keep the private lifetime challenge and monotonic samples local.
         return dict(instance=self.handle,endpoint=endpoint,lease=self.key,transport=tid,
@@ -652,9 +744,14 @@ class IssuedTicket(OwnedTicket):
 
     def observe_peer_exit(self,end):
         require(self.session is not None and not self.exited)
+        result=None
+        if self._needs_activation:
+            require(self.delete_receipt=='confirmed')
+            result=self.bootstrap.finish_runner(end)
         handle,g,sid=super().observe_peer_exit(end)
         self.context(end)
         require(g==self.peer_generation and sid==self.session)
         with self._evidence(end):
+            self.runner_result=result
             self.exited=True
         return handle,g,sid

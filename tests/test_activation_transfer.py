@@ -292,6 +292,10 @@ public class Ingress {
         return out;
     }
     public static void main(String[] a) throws Exception {
+        if (a[0].equals("deleted")) {
+            System.out.write(ActivationDelivery.deletionFrame(challenge,"G","inner"));
+            return;
+        }
         if (a[0].equals("project")) {
             java.util.Map<String,Object> batch = new java.util.HashMap<>();
             java.util.Map<String,Object> rows = new java.util.HashMap<>();
@@ -466,6 +470,9 @@ public class Ingress {
                     src/'OwnedPeerWatch.java', *sorted(src.glob('*/*.java')), case)
         data = b'body', b'proof', b'opaque'
         hashes = ''.join(hashlib.sha256(x).hexdigest() for x in data[:2])
+        self.assertEqual(subprocess.check_output(['java','-cp',f.out,'workbench.runner.Ingress',
+                                                'deleted'],timeout=5),
+                         b'WBD1'+bytes.fromhex('a'*64)+hashlib.sha256(b'G').digest()+b'\x05inner')
         record, challenge = self.record(f.out)
         commitments = ''.join(hashlib.sha256(x).hexdigest() for x in (b'intent', b'reservation'))
         subprocess.run(['java','-cp',f.out,'workbench.runner.Ingress',

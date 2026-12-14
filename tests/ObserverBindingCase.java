@@ -188,6 +188,7 @@ public final class ObserverBindingCase extends Context {
                 Object server=new Object(), session=new Object();
                 Binder.uid=42;
                 try (RunnerSource runner=RunnerSource.enter(instrument,server,original)) {
+                    runner.awaitBinding(server, () -> true);
                     RunnerSource.creating(instrument,server);
                     runner.allocated(session,"one","one");
                     runner.created(session,"one","one");
@@ -199,7 +200,7 @@ public final class ObserverBindingCase extends Context {
                     if (!b.equals(owner.createdReply(original,"one").get("challenge")))
                         throw new AssertionError("wrong watch");
                     Binder.uid=42;
-                    RunnerSource.deleting(instrument,server,session,"one").deleteScheduled(true);
+                    RunnerSource.deleting(instrument,server,session,"one").deletePrepared();
                     Binder.uid=43;
                     if (mode.equals("owned-revoke")) owner.close();
                     if (mode.equals("owned-session") || mode.equals("owned-revoke")) {
@@ -221,8 +222,18 @@ public final class ObserverBindingCase extends Context {
                             || result != mode.equals("finish-before"))
                         throw new AssertionError(mode+" matched="+result);
                 } else if (!mode.equals("owned-cycle")) denied(() -> owner.finishCorrelation(original,"one"));
-                else if (!owner.finishCorrelation(original,"one"))
-                    throw new AssertionError("wrong correlation");
+                else {
+                    java.util.Map<String,Object> raw=owner.finishReceipt(original,"one");
+                    if (!"one".equals(raw.get("session")) || !b.equals(raw.get("challenge")))
+                        throw new AssertionError("wrong correlation");
+                    long previous=0;
+                    for (String field : new String[]{"bound","opened","created","started",
+                            "deletePrepared","deleted","dead"}) {
+                        long observed=(Long)raw.get(field);
+                        if (observed<=previous) throw new AssertionError("wrong order: "+field);
+                        previous=observed;
+                    }
+                }
                 denied(() -> owner.finishCorrelation(original,"one"));
             }
             break;
@@ -273,8 +284,10 @@ public final class ObserverBindingCase extends Context {
                     denied(() -> RunnerSource.enter(new android.app.Instrumentation(),new Object(),argsForRunner));
                     break;
                 }
+                Object activeServer = new Object();
                 try (RunnerSource runner=RunnerSource.enter(new android.app.Instrumentation(),
-                        new Object(),argsForRunner)) {
+                        activeServer,argsForRunner)) {
+                    runner.awaitBinding(activeServer, () -> true);
                     if (Binder.frames!=1 || Binder.listener==null) throw new AssertionError("no ENTER");
                 }
             }

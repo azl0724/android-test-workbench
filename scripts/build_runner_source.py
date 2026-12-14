@@ -10,9 +10,15 @@ UPSTREAM = ROOT / "references/appium-android/packages/uiautomator2-server"
 SOURCE = ROOT / "adapters/android/runner"
 HANDLERS = "main/java/io/appium/uiautomator2/handler/"
 PINS = {
+    "main/java/io/appium/uiautomator2/server/AndroidServer.java": (
+        "055e8c9f68ff57ac26aa58a06170af86a481d48a8757db50869a8609ec90d228",
+        "967564d48ca183157efa1e1fcaf9b68f0b724dd4ce27645991e915e15c9b1f24"),
+    "main/java/io/appium/uiautomator2/http/HttpServer.java": (
+        "2100c65fd62eb1e5cb909934707d0c16aca9219d4731d43d511d8ba4337f9296",
+        "d38be0f9b56d5d148aaed7c2a685a9d34c94835549390ee0610e758a6698fc6b"),
     "androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java": (
         "94f55733d2de0f12d21a40543f76ba586500ad29e3e689f615d74da7e5deec51",
-        "58af9dd5a9bf04ae9e70ad24c72d5d18fe0be912c8509dbcb504aa06582107ee"),
+        "bc8a03fe50323403e67c9bf675ec365e5d0c8b419edb816239e45a59dba51717"),
     "main/java/io/appium/uiautomator2/model/settings/Settings.java": (
         "cbf74b952c3dbf083c4e479dbeb1b0c1f4fcf5cd7b81d609db149cf902a2584f",
         "81363fdbc909bf10c9e86c3a6b4cbbb5e412737afbe083abfdfa64a5721580ba"),
@@ -24,13 +30,13 @@ PINS = {
         "1965f9adf6bca4a63ffa10f09a0b9fd207fb2bb0c22088594bdcb169258cd6fd"),
     "main/java/io/appium/uiautomator2/server/ServerInstrumentation.java": (
         "40cc0322ad98112e54930366a1e338e5b34d1c66a40d2dc7351cb139bac0b6a5",
-        "8afa1bac277a04735da59043ef0a3eeb0a4179996138195e3a83e59552a636ff"),
+        "e5861840ca1af24d98c97f8661871df67ed3588840ba96cb73ad8acc531e83f5"),
     HANDLERS + "NewSession.java": (
         "36da8bcd539d5ba30c94aaf1c911b380eae67c9549a9a4bcdbc7d531a7e97a5a",
-        "c3816032660e474e4830825a60c5281c9ac6832cb812b93646fe47f66120c340"),
+        "0cbcb957ce9ad093129e1543b4ffb31589793acc471217a53b9dd50e6577e8dd"),
     HANDLERS + "DeleteSession.java": (
         "0ef2af385bc368fc769ace67517df4aff49b48a3e41ca94aa1ecaae6014fe5ab",
-        "cc7c480eaa0db7070bcd41c3123676554b2af00b2a8df50a9c59be69659dbd9c"),
+        "75d2da18cb35a95bb96f30579c9c218dae7f938f3c6d1d9cbfc9baffafd97668"),
 }
 
 

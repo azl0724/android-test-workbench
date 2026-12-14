@@ -147,6 +147,14 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
         active=True
         measurement=None
         def check(send_end=None):
+            try:
+                return checked(send_end)
+            except BaseException:
+                if type(ticket) is IssuedTicket:
+                    ticket.bootstrap.stop()
+                raise
+
+        def checked(send_end=None):
             if not active:raise ValueError('driver_run_binding_released')
             limit=end if send_end is None else min(end,send_end)
             def identity():
@@ -193,6 +201,8 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             measurement.handoff()
             terminal=SessionWitness(lease.verification_key,sources,check,end)
             if authorization is not None and _peer_protocol(sources):
+                if type(ticket) is IssuedTicket:
+                    ticket.prepare_observer(end)
                 from .peer_bridge import PeerBridge
                 terminal.bridge=PeerBridge(sources.coordinator,serial,check,end)
             yield check,terminal

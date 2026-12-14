@@ -137,12 +137,14 @@ class PeerBridge:
         self.outer_session = None
         self.control = None
         self.lifecycle = 'unused'
+        self.delete_receipt = 'unused'
 
     @contextmanager
     def child_pipes(self):
         """The only complete descriptor set for the detached Appium child."""
         _require(all(callable(getattr(self.ticket, name, None)) for name in
-                     ('launch_peer', 'peer_instance', 'owns_peer', 'observe_peer_exit')))
+                     ('launch_peer', 'peer_instance', 'owns_peer', 'confirm_peer_delete',
+                      'observe_peer_exit')))
         with self.pipes() as wire, self.dispatch_pipes() as auth, self.observation_pipe() as reads:
             host, child = socket.socketpair()
             with host, child:
@@ -154,6 +156,8 @@ class PeerBridge:
         endpoint, held, tid = self.selected
         phase = 'exit' if exiting else 'launch'
         _require(self.lifecycle == ('running' if exiting else 'unused'))
+        if exiting:
+            _require(self.delete_receipt == 'confirmed')
         expected = json.dumps([phase, self.session if exiting else _CREATE],
                               separators=(',', ':')).encode() + b'\n'
         watched = [outer, held]
@@ -332,7 +336,19 @@ class PeerBridge:
             identity()
             reply = _encode(b'HTTP/1.1 200 OK', answer)
         local.setblocking(False)
+        controlled_delete = deleting and self.control is not None
+        if controlled_delete:
+            # Only a complete inner 200/null for this session can cause the
+            # Observer to notify this Runner. Never wait for the outer reply
+            # (or for the Observer under the coordinator's send lock).
+            with commit():
+                _require(self.lifecycle == 'running' and self.delete_receipt == 'unused')
+                self.delete_receipt = 'unknown'
+            _require(ticket.confirm_peer_delete(self.instance, self.generation,
+                                                self.session, end) is True)
         with commit():
+            if controlled_delete:
+                self.delete_receipt = 'confirmed'  # not evidence of peer exit
             _require(local.send(reply) == len(reply))
             self.session = self.session if deleting else sid
         if deleting and self.control is not None:
@@ -365,6 +381,12 @@ class PeerBridge:
                     sockets = [held, local, target] + watch
                     _require(select.select(sockets, [], sockets, 0) == ([], [], []))
                     _remaining(limit)
+                    from .station_runtime import IssuedTicket
+                    if type(ticket) is IssuedTicket:
+                        _require(not ticket.bootstrap.retiring)
+                        ticket.bootstrap.check(endpoint,held,tid,limit)
+                        if ticket._needs_activation:
+                            _require(len(ticket.bootstrap.streams)==3)
                     if http:
                         self.attempted.append(frame.split(b' ',1)[0].decode())
                         if nav_delivery is not None:nav_delivery['downstream_write']='unknown'

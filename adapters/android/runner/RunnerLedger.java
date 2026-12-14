@@ -29,6 +29,16 @@ final class RunnerLedger {
         }
     }
 
+    synchronized void bound(long at) {
+        check(state == State.OPEN && next == 0 && at >= times[0]);
+        times[0] = at;
+    }
+
+    synchronized void received(String acknowledged) {
+        check(state == State.SCHEDULED && !evidenceLost && next == 3 && id.equals(acknowledged));
+        state = State.CLOSED;
+    }
+
     synchronized Reservation reserve(Object runner, Object owner) {
         // A competing request has no claim on the original attempt or its cleanup.
         if (state != State.OPEN) throw new IllegalStateException("runner_create_spent");

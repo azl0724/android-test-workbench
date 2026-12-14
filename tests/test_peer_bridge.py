@@ -49,6 +49,12 @@ class Ticket(Station):
         self.handle=object()
         return self.handle
 
+    def confirm_peer_delete(self,handle,generation,sid,end):
+        assert handle is self.handle and generation=='G' and sid=='uia2-7'
+        self.events.append('receipt')
+        if self.mode=='lost-confirm':raise TimeoutError()
+        return False if self.mode=='refused-confirm' else True
+
     def observe_peer_exit(self,end):
         self.events.append('exit')
         return (self.handle if self.mode!='lost-exit' else object(),
@@ -263,7 +269,7 @@ pidof() {
                                  (result,'match\n' if not result else '',''))
 
     def test_child_requires_both_station_hooks(self):
-        for missing in ('launch_peer','observe_peer_exit'):
+        for missing in ('launch_peer','observe_peer_exit','confirm_peer_delete'):
             station=Ticket('healthy')
             setattr(station,missing,None)
             with self.scope(Endpoint('healthy'),station) as (terminal,end):
@@ -271,6 +277,53 @@ pidof() {
                     with terminal.bridge.child_pipes():self.fail('child handoff')
                 self.assertEqual(terminal.bridge.phase,'unused')
                 self.assertNotIn('launch',station.events)
+
+    def test_child_delete_receipt_precedes_exit_only_for_complete_inner_success(self):
+        from workbench.peer_bridge import _CREATE, _frame
+        for mode in ('healthy','accepted','short','lost-confirm','refused-confirm','lost-exit'):
+            endpoint,station=Endpoint('healthy'),Ticket(mode)
+            with self.subTest(mode=mode),self.scope(endpoint,station) as (terminal,end),ExitStack() as stack:
+                b=terminal.bridge
+                pipes=stack.enter_context(b.child_pipes())
+                outer,client=socket.socketpair()
+                stack.enter_context(outer)
+                stack.enter_context(client)
+                def launch():
+                    pipes[-1].sendall(b'["launch","'+_CREATE.encode()+b'"]\n')
+                    if _recv(pipes[-1],16,end)==b'["launch",true]\n':
+                        pipes[0].sendall(wire(POST,BODY))
+                child=threading.Thread(target=launch)
+                child.start()
+                b.exchange(end,outer=outer)
+                child.join(2)
+                self.assertFalse(child.is_alive())
+                self.assertIn(b'uia2-7',_frame(pipes[0],end)[2])
+                terminal.started(station,'/session/fixture',station.creation,end)
+                endpoint.mode=mode
+                pipes[1].sendall(wire(DELETE,b''))
+                confirmed=mode in ('healthy','lost-exit')
+                if confirmed:
+                    def exited():
+                        if _frame(pipes[1],end)[2]==b'{"value":null}':
+                            pipes[-1].sendall(b'["exit","uia2-7"]\n')
+                    child=threading.Thread(target=exited)
+                    child.start()
+                if mode=='healthy':
+                    b.exchange(end,outer=outer)
+                    self.assertEqual(b.lifecycle,'exited')
+                else:
+                    with self.assertRaises((ValueError,TimeoutError)):b.exchange(end,outer=outer)
+                    self.assertEqual(b.phase,'uncertain')
+                if confirmed:
+                    child.join(2)
+                    self.assertFalse(child.is_alive())
+                    self.assertLess(station.events.index('receipt'),station.events.index('exit'))
+                else:
+                    self.assertFalse(select.select([pipes[1]],[],[],0)[0])
+                with self.assertRaises(ValueError):b.exchange(end,outer=outer)
+                self.assertEqual(endpoint.requests,[POST,DELETE])
+                self.assertEqual(station.events.count('receipt'),int(mode not in ('accepted','short')))
+                self.assertEqual(station.events.count('exit'),int(confirmed))
 
     def test_child_control_checks_digest_and_current_instance(self):
         from workbench.peer_bridge import _CREATE

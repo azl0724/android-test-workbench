@@ -264,11 +264,16 @@ public final class ObserverService extends Service {
         }
 
         boolean finishCorrelation(Bundle original, String session) {
-            boolean matched = observe(original, source -> source.finish(session));
+            return finishReceipt(original, session) != null;
+        }
+
+        // Android elapsed timestamps, not a -w exit or helper terminal.
+        Map<String,Object> finishReceipt(Bundle original, String session) {
+            Map<String,Object> matched = observe(original, source -> source.receipt(session));
             close();
             // Synchronous unbind can outlast the observation budget. Keep its
             // actual receipt, but only commit a timely correlation.
-            return matched && "unbound".equals(releaseStatus()) && now() < end;
+            return "unbound".equals(releaseStatus()) && now() < end ? matched : null;
         }
 
         String releaseStatus() { return receipt.releaseStatus(); }

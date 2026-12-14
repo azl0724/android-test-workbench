@@ -1,0 +1,178 @@
+"""Private attempt send capability, never a source of resource authority.
+
+The transport token alone is not a live stream. Pin each actual descriptor
+from its first custody handoff, reject replacement even with the same tport,
+and never clear a stop bit. No discovery, service startup or policy here.
+"""
+import hashlib
+import os
+import re
+import select
+import socket
+import threading
+import time
+
+from .guest_baseline import ServiceGeneration
+
+
+def _need(condition):
+    if not condition:
+        raise ValueError('bootstrap_continuity_lost')
+
+
+def _identity(stream):
+    _need(type(stream) is socket.socket and stream.family == socket.AF_UNIX
+          and stream.type == socket.SOCK_STREAM and stream.fileno() >= 0)
+    stat = os.fstat(stream.fileno())
+    return stream.fileno(), stat.st_dev, stat.st_ino
+
+
+class MacBootstrapTicket:
+    """Local part of one issued ticket; no independent ready() or grant."""
+    def __init__(self, generation, resource, key, end_ns):
+        _need(type(generation) is ServiceGeneration and type(end_ns) is int)
+        self.authority = generation
+        self.resource, self.key, self.end_ns = resource, key, end_ns
+        self.pid = os.getpid()
+        self.stopped = threading.Event()
+        self.bound = threading.Lock()
+        self.streams = ()
+        self.spent = set()
+        self.retiring = False
+
+    def stop(self):
+        # Does not release the lease or prevent attributable local cleanup.
+        self.stopped.set()
+
+    def bind(self, lease, endpoint, selected, tid, end):
+        # Called under lease -> daemon -> authority in IssuedTicket.selection.
+        _need(self.bound.acquire(False))
+        try:
+            _need(endpoint.sealed is True and type(tid) is int and 0 < tid < 2**64)
+            self.lease, self.endpoint, self.tid = lease, endpoint, tid
+            self.daemon = endpoint.generation
+            _need(type(self.daemon) is ServiceGeneration and self.daemon is not self.authority)
+            self.streams = ((selected, _identity(selected)),)
+            self.check(endpoint, selected, tid, end)
+        except BaseException:
+            self.stop()
+            raise
+
+    def check(self, endpoint, selected, tid, end):
+        try:
+            _need(not self.stopped.is_set() and self.pid == os.getpid() and self.streams
+                  and endpoint is self.endpoint and selected is self.streams[0][0]
+                  and type(tid) is int and tid == self.tid and endpoint.generation is self.daemon
+                  and self.lease.acquired and not self.lease.finished
+                  and self.lease.verification_key == self.key and self.lease.key == self.resource)
+            # No read or consume. HUP, including EOF behind buffered data,
+            # invalidates the attempt; the held selection must also be silent.
+            poll = select.poll()
+            # Once DELETE is committed no further business is permitted.
+            # Runner EOF is then expected. Its original descriptor remains
+            # pinned for the independent exit reader, never a new stream.
+            for index,(stream, identity) in enumerate(self.streams):
+                _need(_identity(stream) == identity)
+                if index == 2 and self.retiring:
+                    continue
+                poll.register(stream, select.POLLIN if stream is selected else 0)
+                if index and select.select([stream],[],[],0)[0]:
+                    _need(stream.recv(1,socket.MSG_PEEK | socket.MSG_DONTWAIT))
+            _need(not poll.poll(0))
+            self.daemon.check_live()
+            self.authority.check_live()
+            _need(not self.stopped.is_set() and time.monotonic() < end
+                  and time.monotonic_ns() < self.end_ns)
+        except BaseException:
+            self.stop()
+            raise
+
+    def retain(self, role, stream, end):
+        # Only the authenticated owner can attach the two original streams,
+        # in order, while holding both generations. Never accept a reconnect.
+        try:
+            _need((role,len(self.streams)) in (('observer',1),('runner',2)))
+            identity = _identity(stream)
+            _need(all(s is not stream and prior != identity for s,prior in self.streams))
+            self.streams += ((stream, identity),)
+            self.check(self.endpoint,self.streams[0][0],self.tid,end)
+        except BaseException:
+            self.stop()
+            raise
+
+    def confirm_delete(self, challenge, generation, session, end):
+        # The caller holds the same send permit as for the peer. Only the
+        # fixed receipt may go to the original, already authenticated channel.
+        _need(len(self.streams)==3 and 'delete' not in self.spent)
+        _need(type(challenge) is str and re.fullmatch('[a-f0-9]{64}', challenge)
+              and type(generation) is str and 0 < len(generation) <= 128
+              and type(session) is str and re.fullmatch('[A-Za-z0-9_-]{1,128}',session))
+        frame=(b'WBD1'+bytes.fromhex(challenge)+hashlib.sha256(generation.encode()).digest()
+               +bytes([len(session)])+session.encode('ascii'))
+        stream=self.streams[1][0]
+        _need(not stream.getblocking() and select.select([stream],[],[stream],0)==([],[],[]))
+        self.check(self.endpoint,self.streams[0][0],self.tid,end)
+        self.spent.add('delete')
+        self.retiring=True
+        try:
+            _need(stream.send(frame)==len(frame))
+        except BaseException:
+            self.stop()
+            raise
+        return hashlib.sha256(frame).digest()
+
+    def acknowledged(self, digest, end):
+        from .guest_baseline import _recv
+        stream=self.streams[1][0]
+        try:
+            _need('delete' in self.spent and 'ack' not in self.spent)
+            self.spent.add('ack')
+            _need(_recv(stream,36,min(end,self.end_ns/1e9))==b'WBA2'+digest)
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            stream.setblocking(False)
+
+    def finish_runner(self, end):
+        """Consume the original shell-v2 -w stream once. Not proof of death.
+
+        The live channel owns the reader until handoff. No stdout is logged.
+        A full instrumentation result, shell exit and EOF are all required.
+        """
+        from .guest_baseline import _recv, _remaining
+        import struct
+        _need(self.retiring and 'ack' in self.spent and 'exit' not in self.spent)
+        self.spent.add('exit')
+        sock, identity = self.streams[2]
+        _need(_identity(sock) == identity)
+        deadline = min(end, self.end_ns / 1e9)
+        output = bytearray()
+        for _ in range(256):
+            kind, size = struct.unpack('<BI', _recv(sock, 5, deadline))
+            if kind == 3:
+                _need(size == 1 and _recv(sock, 1, deadline) == b'\0')
+                sock.settimeout(_remaining(deadline))
+                _need(sock.recv(1) == b'')
+                lines = output.splitlines()
+                _need(lines and lines[-1] == b'INSTRUMENTATION_CODE: -1'
+                      and sum(s.startswith(b'INSTRUMENTATION_CODE:') for s in lines) == 1
+                      and not any(s.startswith((b'INSTRUMENTATION_FAILED', b'INSTRUMENTATION_ABORTED',
+                                               b'INSTRUMENTATION_RESULT: shortMsg=')) for s in lines))
+                _remaining(deadline)
+                return hashlib.sha256(output).digest()
+            _need(kind == 1 and 0 < size <= 65536-len(output))
+            output.extend(_recv(sock, size, deadline))
+        raise ValueError('runner_exit_unconfirmed')
+
+
+def lifetime_receipt(record, watch, session, marks):
+    """Check the original cross-process receipt, not just derived phase labels."""
+    names=('bound','opened','created','started','deletePrepared','deleted','dead')
+    _need(type(record) is dict and set(record)=={'session','challenge',*names}
+          and record['challenge']==watch and record['session']==session)
+    times=tuple(record[name] for name in names)
+    _need(all(type(t) is int and 0<t<2**63 for t in times)
+          and all(a<b for a,b in zip(times,times[1:]))
+          and (times[1],times[3],times[5],times[6])==marks)
+    return watch,session,*times

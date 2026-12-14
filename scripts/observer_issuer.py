@@ -58,23 +58,21 @@ def approved_spki(root):
         _require(dep._sha(data) == inputs[path][0] and len(data) <= size)
         return data
 
-    release, scope, pin, signature = _envelope(read('station-release.v1', 9356))
-    policy = (dep._sha(release), scope)
+    # Scope approval is independent of all not-yet-built image digests.
+    # It is not a station-release.v1 and cannot authorize a launch.
+    release = read('release.pem',8192)
+    public = read('issuer.pem',8192)
+    resource = read('resource.sha256',64).decode('ascii')
+    grant = read('grant',640).decode('utf-8')
+    signature = read('observer-scope.sig',1024)
+    _require(re.fullmatch('[0-9a-f]{64}',resource) and grant.strip() and len(grant)<=160
+             and all(k.startswith(b'-----BEGIN PUBLIC KEY-----\n') for k in (public,release)))
+    fields = [dep._sha(public),resource,grant]
+    policy = (dep._sha(release),dep._sha(dep._encode([*dep._DOMAIN,*fields])))
     _require(policy in dep._RELEASE_POLICY)
-    image_path = root/'workbench-host'
-    inputs[image_path] = _file(image_path)
-    image = inputs[image_path][0]
     deadline = time.monotonic()+10
-    dep._verify(release, dep._encode([*dep._RELEASE, *policy, image, pin]),
-                signature, lambda: dep._budget(deadline))
-    public = read('issuer.pem', 8192)
-    resource = read('resource.sha256', 64).decode('ascii')
-    grant = read('grant', 640).decode('utf-8')
-    _require(re.fullmatch('[0-9a-f]{64}', resource) and grant.strip() and len(grant) <= 160
-             and public.startswith(b'-----BEGIN PUBLIC KEY-----\n'))
-    fields = [dep._sha(public), resource, grant]
-    _require(scope == dep._sha(dep._encode([*dep._DOMAIN, *fields]))
-             and pin == dep._sha(dep._encode([*dep._DOMAIN, image, *fields])))
+    message = dep._encode(['workbench.observer-build/1',*policy,*fields])
+    dep._verify(release,message,signature,lambda:dep._budget(deadline))
     der = subprocess.run(['/usr/bin/openssl','pkey','-pubin','-pubout','-outform','DER'],
                          input=public,env={'LC_ALL':'C'},capture_output=True,check=True,
                          timeout=dep._budget(deadline)).stdout
@@ -83,4 +81,4 @@ def approved_spki(root):
     _require(all(_file(path) == stamp for path, stamp in inputs.items())
              and policy in dep._RELEASE_POLICY)
     dep._budget(deadline)
-    return der, policy, image, pin
+    return der, policy, dep._sha(message), tuple(inputs.values())

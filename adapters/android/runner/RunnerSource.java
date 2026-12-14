@@ -12,11 +12,15 @@ public final class RunnerSource implements AutoCloseable {
     private static boolean spent;
     private final RunnerLedger ledger;
     private final RunnerLink link;
+    private final Object owner;
+    private java.util.function.BooleanSupplier bound;
+    private final java.util.concurrent.CountDownLatch receipt = new java.util.concurrent.CountDownLatch(1);
     // Minted here in the actual runner process, never obtained from arguments.
     private final Binder lifetime = new Binder();
 
     private RunnerSource(Instrumentation runner, Object server, RunnerLink link) {
         this.link = link;
+        this.owner = server;
         ledger = new RunnerLedger(runner, server, SystemClock.elapsedRealtimeNanos());
     }
 
@@ -28,13 +32,51 @@ public final class RunnerSource implements AutoCloseable {
         RunnerLink link = new RunnerLink(runner, args);
         RunnerSource scope = new RunnerSource(runner, server, link);
         synchronized (RunnerSource.class) { current = scope; }
-        try {
-            link.publish(RunnerLedger.Fact.ENTERED);
-            return scope;
-        } catch (RuntimeException failure) {
-            scope.close();
-            throw failure;
+        return scope;
+    }
+
+    public void beforeBind(Object server) {
+        synchronized (RunnerSource.class) {
+            PeerWire.require(current == this && owner == server && bound == null);
+            link.checkDeadline();
         }
+    }
+
+    public void awaitBinding(Object server, java.util.function.BooleanSupplier channel)
+            throws InterruptedException {
+        beforeBind(server);
+        while (!channel.getAsBoolean()) {
+            beforeBind(server);
+            java.util.concurrent.TimeUnit.NANOSECONDS.sleep(link.waitSlice());
+        }
+        beforeBind(server);
+        ledger.bound(PeerWire.now());
+        link.publish(RunnerLedger.Fact.ENTERED);
+        PeerWire.require(channel.getAsBoolean());
+        synchronized (RunnerSource.class) {
+            beforeBind(server);
+            bound = channel;
+        }
+    }
+
+    public void awaitDeleteReceipt() throws InterruptedException {
+        while (!receipt.await(link.waitSlice(), java.util.concurrent.TimeUnit.NANOSECONDS)) {
+            PeerWire.require(bound.getAsBoolean());
+        }
+        link.checkDeadline();
+    }
+
+    static synchronized void received(RunnerLink from, IBinder token, String session) {
+        RunnerSource scope = active();
+        PeerWire.require(scope.link == from && scope.lifetime == token);
+        scope.ledger.received(session);
+        from.checkDeadline();
+        scope.receipt.countDown();
+    }
+
+    private void requireBound() {
+        PeerWire.require(bound != null && bound.getAsBoolean());
+        link.checkDeadline();
     }
 
     private static RunnerSource active() {
@@ -47,6 +89,7 @@ public final class RunnerSource implements AutoCloseable {
         RunnerLedger.Reservation reservation;
         synchronized (RunnerSource.class) {
             scope = active();
+            scope.requireBound();
             reservation = scope.ledger.reserve(runner, server);
         }
         // Spend the local reservation before IPC. Never retry a lost grant.
@@ -54,7 +97,7 @@ public final class RunnerSource implements AutoCloseable {
             scope.link.admitCreate(scope.lifetime);
             synchronized (RunnerSource.class) {
                 PeerWire.require(current == scope);
-                scope.link.checkDeadline();
+                scope.requireBound();
                 scope.ledger.commit(reservation);
                 return scope;
             }
@@ -67,7 +110,7 @@ public final class RunnerSource implements AutoCloseable {
     public void beforeReset(Instrumentation runner, Object server) {
         synchronized (RunnerSource.class) {
             PeerWire.require(current == this && ledger.creating(runner, server));
-            link.checkDeadline();
+            requireBound();
         }
     }
 
@@ -109,8 +152,8 @@ public final class RunnerSource implements AutoCloseable {
         return current;
     }
 
-    public void deleteScheduled(boolean posted) {
-        ledger.scheduled(posted, SystemClock.elapsedRealtimeNanos());
+    public void deletePrepared() {
+        ledger.scheduled(true, SystemClock.elapsedRealtimeNanos());
         link.publish(RunnerLedger.Fact.DELETE_SCHEDULED);
     }
 

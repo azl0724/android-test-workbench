@@ -110,9 +110,11 @@ def wire_guard(lease,key,extra=None,*,generation=None,final=None,permission=None
             if extra:extra()
             if not key or not lease.acquired or lease.finished or key!=lease.verification_key:
                 raise GuestBaselineError('guest_lease_changed')
-            with (generation.sending(deadline) if generation is not None else nullcontext(),
-                  permission(deadline) if permission is not None else nullcontext()):
+            with ((generation.sending(deadline) if generation is not None else nullcontext()),
+                  (permission(deadline) if permission is not None else nullcontext()) as recheck):
                 if final:final()
+                if generation is not None:generation.check_live()
+                if recheck is not None:recheck()
                 if not lease.acquired or lease.finished or key!=lease.verification_key:
                     raise GuestBaselineError('guest_lease_changed')
                 _remaining(deadline)

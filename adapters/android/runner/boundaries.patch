@@ -11,7 +11,7 @@
 
  import androidx.test.ext.junit.runners.AndroidJUnit4;
 
-@@ -35,11 +39,14 @@
+@@ -35,11 +39,17 @@
      @Test
      public void startServer() throws InterruptedException {
          Logger.info( ">>>Entry point start<<<");
@@ -21,10 +21,13 @@
 -            shutdownLatch.await();
 +        ServerInstrumentation server = ServerInstrumentation.getInstance();
 +        try (RunnerSource scope = RunnerSource.enter(getInstrumentation(), server, androidx.test.platform.app.InstrumentationRegistry.getArguments())) {
-+            server.start();
-+            CountDownLatch shutdownLatch = server.getShutdownLatch();
-+            if (shutdownLatch != null) {
-+                shutdownLatch.await();
++            try {
++                server.startOwned(scope);
++                scope.awaitBinding(server, server::httpBound);
++                scope.awaitDeleteReceipt();
++            } finally {
++                // Expiry/loss takes the same local teardown, never a success receipt.
++                server.stopOwned(scope);
 +            }
          }
          Logger.info(">>>Entry point finish<<<");
@@ -111,7 +114,7 @@
 +                    retireStep.accept(() -> orientation.stopOwned(scope, owned));
 +                    Handler handler = new Handler(Looper.getMainLooper());
 +                    Runnable shutdown = () -> server.stopIf(owned);
-+                    if (!owned.getAsBoolean() || !handler.postDelayed(shutdown, 15))
++                    if (!owned.getAsBoolean() || !handler.postDelayed(shutdown, 0))
 +                        throw new IllegalStateException("runner_retirement_unconfirmed");
 +                } catch (RuntimeException cleanup) {
 +                    if (cleanup != primary) primary.addSuppressed(cleanup);
@@ -266,6 +269,15 @@
 
 --- a/app/src/main/java/io/appium/uiautomator2/server/ServerInstrumentation.java
 +++ b/app/src/main/java/io/appium/uiautomator2/server/ServerInstrumentation.java
+@@ -54,7 +54,7 @@
+     private final PowerManager powerManager;
+     private final int httpServerPort;
+     private final int mjpegServerPort;
+-    private HttpdThread httpServerThread;
++    private volatile HttpdThread httpServerThread;
+     private MjpegScreenshotServer mjpegScreenshotServerThread;
+     private PowerManager.WakeLock wakeLock;
+     private long wakeLockAcquireTimestampMs = 0;
 @@ -118,13 +118,18 @@
      }
 
@@ -286,20 +298,104 @@
                  stopMjpegServer();
                  releaseWakeLock();
                  stopHttpServer();
+@@ -139,20 +144,38 @@
+     }
+
+     public void start() {
++        throw new IllegalStateException("runner_scope_required");
++    }
++
++    private workbench.runner.RunnerSource owner;
++    public void stopOwned(workbench.runner.RunnerSource scope) {
++        stopIf(() -> scope != null && owner == scope);
++    }
++
++    public void startOwned(workbench.runner.RunnerSource scope) {
+         synchronized (WAKE_LOCK_TAG) {
+-            if (shutdownLatch != null) {
+-                return;
+-            }
++            if (scope == null || shutdownLatch != null || owner != null)
++                throw new IllegalStateException("runner_server_busy");
++            owner = scope;
+
+             Logger.info("Starting ServerInstrumentation");
+             Logger.info(String.format("buildConfig: %s", new Gson().toJson(BuildUtils.getBuildConfig())));
+             shutdownLatch = new CountDownLatch(1);
+-            acquireWakeLock(MAX_TEST_DURATION);
++            if (httpServerPort != ServerConfig.DEFAULT_SERVER_PORT)
++                throw new IllegalStateException("runner_port_mismatch");
++            scope.beforeBind(this);
+             startHttpServer();
+-            startMjpegServer();
++            // Workbench: no MJPEG or device wake-up.
+             //client to wait for io.appium.uiautomator2.server to up
+-            Logger.info("ServerInstrumentation started");
+-        }
++            Logger.info("HTTP listener startup requested");
++        }
++    }
++
++    public boolean httpBound() {
++        HttpdThread thread = httpServerThread;
++        if (thread == null || !thread.isAlive())
++            throw new IllegalStateException("runner_http_stopped");
++        return thread.server.isBound() && thread == httpServerThread;
+     }
+
+     @Nullable
+@@ -191,7 +214,7 @@
+             return;
+         }
+
+-        httpServerThread = new HttpdThread(this.httpServerPort);
++        httpServerThread = new HttpdThread(this.httpServerPort, () -> owner.beforeBind(this));
+         httpServerThread.start();
+     }
+
+@@ -299,17 +322,22 @@
+         private final AndroidServer server;
+         private Looper looper;
+
+-        public HttpdThread(int serverPort) {
++        public HttpdThread(int serverPort, Runnable beforeBind) {
+             // Create the io.appium.uiautomator2.server but absolutely do not start it here
+-            server = new AndroidServer(serverPort);
++            server = new AndroidServer(serverPort, beforeBind);
+         }
+
+         @Override
+         public void run() {
+             Looper.prepare();
+             looper = Looper.myLooper();
+-            server.start();
+-            Looper.loop();
++            try {
++                if (isInterrupted()) return;
++                server.start();
++                if (!isInterrupted()) Looper.loop();
++            } finally {
++                server.stop();
++            }
+         }
+
+         @Override
 --- a/app/src/main/java/io/appium/uiautomator2/handler/DeleteSession.java
 +++ b/app/src/main/java/io/appium/uiautomator2/handler/DeleteSession.java
-@@ -15,6 +15,10 @@
-  */
+@@ -16,8 +16,10 @@
 
  package io.appium.uiautomator2.handler;
-+
-+// Workbench review-only modification: scheduled stop is NOT a terminal receipt.
+
+-import android.os.Handler;
+-import android.os.Looper;
++// Workbench review-only modification: preparing a response does NOT stop the runner.
 +import workbench.runner.RunnerSource;
 +import static androidx.test.platform.app.InstrumentationRegistry.getInstrumentation;
++
 
- import android.os.Handler;
- import android.os.Looper;
-@@ -45,13 +49,15 @@
+ import java.util.Objects;
+
+@@ -45,20 +47,15 @@
          if (currentSession == null || !Objects.equals(sessionId, currentSession.getSessionId())) {
              throw new NoSuchDriverException(String.format("The session %s cannot be found", sessionId));
          }
@@ -309,20 +405,92 @@
          // Stop in reverse start order to unwrap nested accessibility listeners correctly.
          NotificationListener.getInstance().stop();
          ActivityOrientationListener.getInstance().stop();
-         // We'd like to shutdown the (HTTP) server after the delete
-         // session response is delivered to the client
+-        // We'd like to shutdown the (HTTP) server after the delete
+-        // session response is delivered to the client
 -        new Handler(Looper.getMainLooper()).postDelayed(
-+        boolean scheduled = new Handler(Looper.getMainLooper()).postDelayed(
-                 new Runnable() {
-                     @Override
-                     public void run() {
-@@ -59,6 +65,8 @@
-                     }
-                 }, 15
-         );
+-                new Runnable() {
+-                    @Override
+-                    public void run() {
+-                        ServerInstrumentation.getInstance().stop();
+-                    }
+-                }, 15
+-        );
 -        return new AppiumResponse(sessionId);
 +        AppiumResponse response = new AppiumResponse(sessionId);
-+        scope.deleteScheduled(scheduled);
++        // Arm the receipt barrier; the HTTP handler never waits for its own reply.
++        scope.deletePrepared();
 +        return response;
      }
  }
+--- a/app/src/main/java/io/appium/uiautomator2/http/HttpServer.java
++++ b/app/src/main/java/io/appium/uiautomator2/http/HttpServer.java
+@@ -30,8 +30,20 @@
+     private final int port;
+     private final List<IHttpServlet> handlers = new ArrayList<>();
+     private Thread serverThread;
++    private volatile Channel bound;
++    private volatile boolean failed;
+
+-    public HttpServer(int port) {
++    // Workbench: an actual active channel, never just the listening thread.
++    public boolean isBound() {
++        if (failed) throw new IllegalStateException("runner_bind_failed");
++        Channel ch = bound;
++        return ch != null && ch.isActive();
++    }
++
++    private final Runnable beforeBind;
++
++    public HttpServer(int port, Runnable beforeBind) {
++        this.beforeBind = beforeBind;
+         this.port = port;
+     }
+
+@@ -58,10 +70,23 @@
+                             .option(ChannelOption.TCP_NODELAY, true)
+                             .childHandler(new ServerInitializer(handlers));
+
+-                    Channel ch = bootstrap.bind(port).sync().channel();
++                    if (isInterrupted()) return;
++                    beforeBind.run();
++                    Channel ch = bootstrap.bind("127.0.0.1", port).sync().channel();
++                    if (!ch.isActive()) throw new IllegalStateException("runner_bind_failed");
++                    try {
++                        beforeBind.run();
++                    } catch (RuntimeException denied) {
++                        ch.close();
++                        throw denied;
++                    }
++                    bound = ch;
+                     ch.closeFuture().sync();
+                 } catch (InterruptedException ignored) {
+                 } finally {
++                    failed = true;
++                    Channel ch = bound;
++                    if (ch != null) ch.close();
+                     bossGroup.shutdownGracefully();
+                     workerGroup.shutdownGracefully();
+                 }
+--- a/app/src/main/java/io/appium/uiautomator2/server/AndroidServer.java
++++ b/app/src/main/java/io/appium/uiautomator2/server/AndroidServer.java
+@@ -22,8 +22,8 @@
+ public class AndroidServer {
+     private final HttpServer webServer;
+
+-    public AndroidServer(int port) {
+-        webServer = new HttpServer(port);
++    public AndroidServer(int port, Runnable beforeBind) {
++        webServer = new HttpServer(port, beforeBind);
+         init();
+         Logger.info("AndroidServer created on port " + port);
+     }
+@@ -36,6 +36,9 @@
+         webServer.start();
+     }
+
++    // Workbench: forward only the channel owned by this exact server.
++    public boolean isBound() { return webServer.isBound(); }
++
+     public void stop() {
+         webServer.stop();
+     }
