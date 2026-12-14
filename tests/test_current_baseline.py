@@ -1,5 +1,5 @@
 """Real temporary flock and framed local streams, no Android or live owner."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -127,3 +127,25 @@ class BaselineTests(unittest.TestCase):
         with patch.object(review.os,'fsync',side_effect=lambda fd:owner.generation.revoke()):
             with self.assertRaises(ValueError):review.assess(self.lease,self.expected,owner,time.monotonic()+1)
         self.retained()
+
+    def test_suppressed_failure_is_not_completion(self):
+        @contextmanager
+        def suppressing(scope):
+            with scope as value, suppress(ValueError, OSError):
+                yield value
+
+        for fault,reads in [('busy',1),('changed',2),('truncated',1),
+                            ('session',1),('forward',1),('sync',2)]:
+            with self.subTest(fault=fault):
+                owner=Fixture(self.lease,fault)
+                read,exclude=owner.read_idle,owner.exclude
+                if fault in ('busy','changed','truncated'):
+                    owner.read_idle=lambda *args:suppressing(read(*args))
+                else:
+                    owner.exclude=lambda *args:suppressing(exclude(*args))
+                with patch.object(review.os,'fsync',side_effect=(
+                        OSError('sync unavailable') if fault=='sync' else review.os.fsync)):
+                    with self.assertRaisesRegex(LeaseBlocked,'current_baseline_unverified'):
+                        review.assess(self.lease,self.expected,owner,time.monotonic()+1)
+                self.assertEqual((owner.reads,owner.closed),(reads,1))
+                self.retained()

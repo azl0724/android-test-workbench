@@ -82,9 +82,14 @@ def _sample(owner, bound, generation, challenge, stable, end):
     current()
     # The fixed reader owns the transport and must call current immediately
     # before sending. The returned stream starts at the first shell-v2 frame.
+    # An external __exit__ may suppress a failed read. Each round needs
+    # its own evidence of normal body completion, not just context exit.
+    read_complete = False
     with owner.read_idle(QUERY, challenge, current, end) as stream:
         ids = _idle_reply(stream, end, ROLES)
         _require(tuple(map(int, ids)) == bound.uids)
+        read_complete = True
+    _require(read_complete)
     current()
     _empty(owner.sessions(challenge, end), bound.sessions, challenge, 'sessions')
     current()
@@ -115,6 +120,7 @@ def assess(lease, expected, owner, deadline):
                       historical_terminal='unknown', decision='quarantine_retained',
                       attempt=nonce, lock=identity[1], state=identity[2])
         _remaining(end)
+        assessment_complete = False
         with owner.exclude(identity, end) as bound:
             _validate(bound, lease.key)
             _require(bound == expected)
@@ -141,6 +147,10 @@ def assess(lease, expected, owner, deadline):
                 stable()
                 generation.check_live()
                 _remaining(end)
+            assessment_complete = True
+        # Suppression of an inventory, audit or final-fence error by the
+        # owner cannot turn partial evidence into a successful observation.
+        _require(assessment_complete)
         stable()
         _remaining(end)
         return 'current_idle_observed_quarantine_retained'
