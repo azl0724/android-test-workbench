@@ -3,7 +3,20 @@ API = {
     'app.Instrumentation': '''public class Instrumentation {
         public android.content.Context getTargetContext(){return new android.content.Context();}
     }''',
+    'content.pm.ApplicationInfo': '''public class ApplicationInfo {
+        public static final int FLAG_INSTALLED=1;
+        public int uid,flags=1; public String packageName; public boolean enabled=true;
+    }''',
+    'content.pm.PermissionInfo': '''public class PermissionInfo {
+        public String name, packageName="workbench.diagnostics.observer";
+        public static final int PROTECTION_SIGNATURE=2;
+        public int protectionLevel=2;
+    }''',
     'content.pm.PackageManager': '''public class PackageManager {
+        public static final int PERMISSION_GRANTED=0;
+        public int checkPermission(String n,String p){return android.os.Binder.mode.equals("denied")?-1:0;}
+        public PermissionInfo getPermissionInfo(String n,int f) throws NameNotFoundException {
+            PermissionInfo p=new PermissionInfo(); p.name=n; return p;}
         public static class NameNotFoundException extends Exception {}
         public static final int GET_SIGNING_CERTIFICATES=1;
         public int getPackageUid(String name,int flags){return 42;}
@@ -14,13 +27,19 @@ API = {
         public PackageInfo getPackageInfo(String name,int flags) throws NameNotFoundException {
             PackageInfo info=new PackageInfo();
             info.applicationInfo.uid=name.equals("io.appium.uiautomator2.server")?42:43;
+            info.packageName=info.applicationInfo.packageName=name;
+            if(name.endsWith(".server") && android.os.Binder.mode.equals("disabled"))info.applicationInfo.enabled=false;
+            if(name.endsWith(".server") && android.os.Binder.mode.equals("uninstalled"))info.applicationInfo.flags=0;
+            if(android.os.Binder.mode.equals("observer-denied") && android.os.Process.myUid()==43
+                    && name.endsWith(".server"))android.os.Binder.mode="denied";
+            if(android.os.Binder.mode.equals("last-denied") && android.os.Process.myUid()==42
+                    && name.endsWith("observer"))android.os.Binder.mode="denied";
             return info;
         }
     }''',
     'content.pm.PackageInfo': '''public class PackageInfo {
         public String sharedUserId;
-        public static class App {public int uid;}
-        public App applicationInfo=new App();
+        public String packageName; public ApplicationInfo applicationInfo=new ApplicationInfo();
         public SigningInfo signingInfo=new SigningInfo();
     }''',
     'content.pm.Signature': 'public class Signature {}',

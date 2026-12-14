@@ -54,6 +54,28 @@ class BootTests(unittest.TestCase):
             a.sendall(self.boot.register(a,b'intent',self.end))
             retain(b,b'intent',self.gate,self.final,self.end)
 
+    def test_one_transcript_then_same_sender_stop(self):
+        self.activate()
+        a,b=socket.socketpair()
+        seen=[]
+        def echo_for_transport_only(digest,limit):
+            seen.append(digest)
+            return digest*4
+        with a,b:
+            a.sendall(self.boot.register(a,b'intent',self.end,authorize=echo_for_transport_only))
+            nonce,post=retain(b,b'intent',self.gate,self.final,self.end)
+            import hashlib
+            msg=(hashlib.sha256(b'intent').digest()+bytes.fromhex(self.final.digest)
+                 +struct.pack('!Q',9)+nonce+bytes(32)+bytes([4])+bytes(64))
+            reply=bytes(32)+bytes([4])+b'x'*64
+            digest=hashlib.sha256(b'workbench/carrier/1:mac:observer'+msg+reply).digest()
+            self.assertEqual(post(msg,reply,self.end),digest*4)
+            with self.assertRaises(ValueError):post(msg,reply,self.end)
+            self.assertEqual(seen,[digest])
+            self.boot.close(self.end)
+            self.assertTrue(self.boot.confirmed.is_set())
+            with self.assertRaises(ValueError):self.gate.check_live()
+
     def test_drain_before_receipt(self):
         self.register()
         with self.gate.sending(self.end):

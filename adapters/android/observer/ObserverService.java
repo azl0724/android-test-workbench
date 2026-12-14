@@ -69,7 +69,8 @@ public final class ObserverService extends Service {
         require(cutoff <= end);
         Context app = owner.getApplicationContext();
         require(OBSERVER.equals(app.getPackageName()) && Looper.myLooper() != Looper.getMainLooper()
-                && end > now() && end - now() <= TimeUnit.SECONDS.toNanos(30));
+                && end > now() && end - now() <= TimeUnit.SECONDS.toNanos(90)
+                && cutoff - now() <= TimeUnit.SECONDS.toNanos(30));
         Binding binding = new Binding(app, end);
         try {
             register.accept(binding);

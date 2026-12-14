@@ -23,6 +23,12 @@ class BootstrapTests(unittest.TestCase):
         f=self.f=fixtures.SelectionTests()
         self.addCleanup(f.doCleanups)
         f.setUp()
+        from dataclasses import replace
+        from contextlib import contextmanager
+        @contextmanager
+        def measurement(*args,**kwargs):
+            yield self.wire,self.boundary
+        f.ep=replace(f.ep,measurement=measurement)
         prior=f.ticket
         t=self.ticket=f.ticket=IssuedTicket(f.raw,f.key,prior.resource,prior.run_ns,
                          prior.identity,activation=b'fixture',original=prior.generation)
@@ -71,6 +77,15 @@ class BootstrapTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.confirm()
         self.reply.setblocking(False)
         with self.assertRaises(BlockingIOError):self.reply.recv(1)
+
+    def test_buffered_half_close_fences_original_send(self):
+        import struct
+        b=self.ticket.bootstrap
+        self.output.sendall(struct.pack('<BI',1,128)+b'partial')
+        b.check(self.f.ep,self.f.sock,7,self.f.end)
+        self.output.shutdown(socket.SHUT_WR)
+        self.deny()
+        self.assertTrue(b.stopped.is_set())
 
     def test_original_runner_eof(self):
         self.output.close()
@@ -197,3 +212,66 @@ class BootstrapTests(unittest.TestCase):
         for bad in ('example.invalid:5555','localhost:5555','0.0.0.0:0'):
             with self.assertRaises(ValueError):
                 _connect_once(a,bad,self.fail,self.f.end)
+
+    def bridge(self,stop):
+        import struct
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        from workbench.peer_bridge import PeerBridge
+        f=self.f
+        owner=SimpleNamespace(ticket=self.ticket,authority=self.ticket.generation,
+              state='after',lease=f.lease,selected=(f.ep,f.sock,7),commit=lambda _:nullcontext(),
+              plan=SimpleNamespace(thread=threading.get_ident()))
+        bridge=PeerBridge(owner,'synthetic',lambda _:None,f.end)
+        self.wire,self.remote=self.pair()
+        self.sent=[]
+        def identity():
+            if not self.sent:
+                def respond():
+                    self.sent.append(self.remote.recv(200))
+                    self.remote.sendall(b'OKAY'+struct.pack('=Q',7))
+                self.worker=threading.Thread(target=respond)
+                self.worker.start()
+            else:
+                stop()
+        self.boundary=identity
+        return bridge
+
+    def no_more_bytes(self):
+        self.worker.join(1)
+        self.assertEqual(self.sent[0][4:],b'host:tport:serial:synthetic')
+        self.remote.setblocking(False)
+        with self.assertRaises(BlockingIOError):self.remote.recv(1)
+
+    def launch_guard(self,stop):
+        import json
+        from workbench.peer_bridge import _CREATE
+        bridge=self.bridge(stop)
+        bridge.control,c=self.pair()
+        bridge.local=[]
+        c.sendall(json.dumps(['launch',_CREATE],separators=(',',':')).encode()+b'\n')
+        with self.assertRaises(ValueError):bridge._lifecycle(self.f.end,self.pair()[0],exiting=False)
+        self.no_more_bytes()
+
+    def test_final_identity_stop(self):
+        self.launch_guard(self.ticket.bootstrap.stop)
+
+    def test_final_identity_selection_loss(self):
+        self.launch_guard(self.f.peer.close)
+
+    def test_final_identity_revocation(self):
+        self.launch_guard(self.ticket.generation.revoke)
+
+    def test_http_commit_after_unread_half_close(self):
+        def stop():
+            self.output.sendall(b'\x01\x40\0\0\0part')
+            self.output.shutdown(socket.SHUT_WR)
+        bridge=self.bridge(stop)
+        bridge.instance=self.ticket.handle
+        bridge.generation='G'
+        self.f.raw.owns_peer.return_value=True
+        with bridge._transport(self.pair()[0],[],self.f.end,'after') as (sock,send,*_):
+            with self.assertRaises(ValueError):
+                send(sock,b'POST /session HTTP/1.1\r\n\r\n',self.f.end,http=True)
+        self.no_more_bytes()
+        self.assertFalse(bridge.attempted)

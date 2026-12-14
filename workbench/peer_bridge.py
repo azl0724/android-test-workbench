@@ -190,6 +190,11 @@ class PeerBridge:
                         identity()
                         sockets = [*pending, target]
                         _require(select.select(sockets, [], sockets, 0) == ([], [], []))
+                        from .station_runtime import IssuedTicket
+                        if type(ticket) is IssuedTicket:
+                            ticket.bootstrap.check(endpoint,held,tid,limit)
+                        endpoint.generation.check_live()
+                        owner.authority.check_live()
                         _remaining(limit)
                         _require(target.send(frame) == len(frame))
                 _service(sock, 'host:tport:serial:' + self.serial, end, send)

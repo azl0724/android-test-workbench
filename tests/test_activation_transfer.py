@@ -31,10 +31,10 @@ class TransferTests(unittest.TestCase):
         for changed in (False,True):
             f,_=self.bound()
             def receive(*args):
-                args[-3](inventory_record=True)
-                raise ValueError('lost_inventory')
+                args[-3]()
+                return Station('healthy').measured_batch(*args[-2:])
             f.raw.installed_on.side_effect=receive
-            with self.assertRaisesRegex(ValueError,'lost_inventory'):f.ticket.installed(f.end)
+            f.ticket.installed(f.end)
             f.raw.close_observer.return_value=True
             f.raw.generation.revoke()
             if changed:f.sock.close()
@@ -44,6 +44,28 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(f.ticket.observer_pending,changed)
             f.raw.release.assert_not_called()
             f.raw.launch_peer.assert_not_called()
+
+    def test_inventory_failure_drains_once(self):
+        for second in (False,True):
+            for confirmed in (False,True):
+                f,_=self.bound()
+                f.raw.close_observer.return_value=confirmed
+                def receive(*args):
+                    if len(args)==7:
+                        args[-3]()
+                        if second:return Station('healthy').measured_batch(*args[-2:])
+                    raise ValueError('inventory_primary')
+                f.raw.installed_on.side_effect=receive
+                if second:f.ticket.installed(f.end)
+                with self.assertRaisesRegex(ValueError,'inventory_primary'):
+                    f.ticket.installed(f.end)
+                f.raw.close_observer.assert_called_once()
+                self.assertEqual(f.ticket.observer_pending,not confirmed)
+                self.assertEqual(f.ticket.observer_receipt,'confirmed' if confirmed else 'unknown')
+                if not confirmed:
+                    self.assertEqual(f.ticket.cleanup_failure['phase'],'observer_close')
+                    with self.assertRaises(ValueError):f.ticket.unbind(f.end)
+                f.raw.close_observer.assert_called_once()
 
     def test_withdraw_while_waiting_to_accept(self):
         self.race(False)
@@ -485,7 +507,8 @@ public class Ingress {
         src = android.SRC
         android.run('javac','--release','8','-cp',f.out,'-d',f.out,
                     *f.watch_sources(ipc=True,extra=api),src/'FixedHelperInventory.java',
-                    src/'OwnedPeerWatch.java', *sorted(src.glob('*/*.java')), case)
+                    src/'OwnedPeerWatch.java', *sorted(f for f in src.glob('*/*.java')
+                        if f.name!='BootstrapInstrumentation.java'), case)
         data = b'body', b'proof', b'opaque'
         hashes = ''.join(hashlib.sha256(x).hexdigest() for x in data[:2])
         self.assertEqual(subprocess.check_output(['java','-cp',f.out,'workbench.runner.Ingress',

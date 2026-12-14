@@ -22,12 +22,41 @@ def _require(ok):
         raise ValueError('station_exchange_unconfirmed')
 
 
-class _Dormant:
+class _BoundReservation:
     """Local reservation identity, not a device capability or ready ticket."""
     def __init__(self, plan, body, proof, claim):
         self.generation = ServiceGeneration()
         self.plan, self.body, self.proof = plan, body, proof
         self.key, self.end = claim[13], claim[16]/1e9
+
+    def withdraw(self):
+        port=getattr(self,'port',None)
+        if port is not None:port.withdraw()
+
+    def bind(self,endpoint,sock,tid,end):
+        _require(self.port.ticket.first==(endpoint,sock,tid) and not hasattr(self,'bound'))
+        self.bound=endpoint,sock,tid
+        return self.current(endpoint,tid,end)
+
+    def current(self,endpoint,tid,end):
+        _require(endpoint is self.bound[0] and tid==self.bound[2] and not self.port.stop.is_set())
+        self.plan.final.current(end)
+        self.port.ticket.bootstrap.check(*self.bound,end)
+        if self.port.reader is not None:self.port.reader.check()
+        return True
+
+    def installed_on(self,endpoint,sock,tid,key,*args):
+        from .helper_admission import PACKAGES
+        _require(key==self.key and self.bound==(endpoint,sock,tid))
+        take,challenge,end=(None,*args) if len(args)==2 else args
+        self.current(endpoint,tid,end)
+        batch=self.port.pull(challenge,end,take)
+        self.current(endpoint,tid,end)
+        return batch,{name:self.plan.grant for name in PACKAGES}
+
+    def close_observer(self,endpoint,sock,tid,key,end):
+        _require(key==self.key and self.bound==(endpoint,sock,tid))
+        return self.port.close(end)
 
     def revoke(self):
         return self.plan.revoke_reservation(self.plan.resource,self.key,
@@ -94,7 +123,7 @@ def dispatch(op,body,proof,ticket,end,resource,grant,public,authenticate):
         _require(type(plan) is dep._Deployment and plan.policy[1]==scope
                  and plan.public==public and plan.nonce==claim[14] and plan.pin[1]==claim[7])
         if op==1:
-            _require(type(ticket) is _Dormant and ticket.plan is plan and ticket.body is body
+            _require(type(ticket) is _BoundReservation and ticket.plan is plan and ticket.body is body
                      and ticket.proof is proof)
         else:
             _require(ticket is None)
@@ -128,10 +157,10 @@ def dispatch(op,body,proof,ticket,end,resource,grant,public,authenticate):
         attach=None
         if op==1:
             def attach(peer):
-                retain(peer,body,ticket.generation,final,end)
+                ticket.boot,ticket.attest=retain(peer,body,ticket.generation,final,end,withdraw=ticket.withdraw)
         reply = _transfer(sock,frame,commit,end,retain=attach)
     # station_provider and CustodyServer still verify the detached bytes
     # and arbitrate delivery. No peer-supplied object crosses this boundary.
     if op==0:
-        return reply,_Dormant(plan,body,reply,claim)
+        return reply,_BoundReservation(plan,body,reply,claim)
     return reply

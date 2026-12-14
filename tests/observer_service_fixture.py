@@ -31,6 +31,10 @@ SERVICE_API = {
         public String targetPackage="io.appium.uiautomator2.server";
     }''',
     'content.pm.PackageManager': '''public class PackageManager {
+        public static final int PERMISSION_GRANTED=0;
+        public int checkPermission(String n,String p){return 0;}
+        public PermissionInfo getPermissionInfo(String n,int f) throws NameNotFoundException {
+            PermissionInfo p=new PermissionInfo(); p.name=n; return p;}
         public static String mode="";
         public static Runnable during,finalRead;
         public static int registrations;

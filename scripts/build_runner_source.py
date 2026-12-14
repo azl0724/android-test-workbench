@@ -96,6 +96,7 @@ def compile_observer(out, sdk, *, service=False, measure=digest):
                     SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
                     SOURCE/'HandoffState.java',
                     *([SOURCE/'discovery/Discovery.java', SOURCE/'discovery/ObserverDiscovery.java',
+                       base/'observer/BootstrapInstrumentation.java',base/'observer/Carrier.java',
                        base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java',
                        base/'observer/RedemptionProof.java',base/'observer/ObserverActivation.java',
                        base/'observer/ObserverApplication.java',base/'observer/ActivationDelivery.java']

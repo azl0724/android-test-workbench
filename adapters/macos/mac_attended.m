@@ -7,6 +7,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <Security/AuthSession.h>
+#import <Security/Security.h>
 #include <unistd.h>
 #include <time.h>
 #include "sealed_listener.h"
@@ -162,7 +163,57 @@ static PyObject *performComponent(PyObject *self,PyObject *op){return performSco
 static PyObject *performHelpers(PyObject *self,PyObject *op){return performScoped(op,WBHelpers);}
 static PyObject *performResource(PyObject *self,PyObject *op){return performScoped(op,WBResource);}
 static PyObject *performRunResource(PyObject *self,PyObject *op){return performScoped(op,WBRunResource);}
+// One transient P-256 key per bootstrapped channel. Never consult a
+// keychain, export the private scalar, or provide a signing operation.
+typedef struct { SecKeyRef key; } CarrierKey;
+static void disposeCarrier(PyObject *cap) {
+    CarrierKey *p=PyCapsule_GetPointer(cap,"WB.channel");
+    if (p) { if (p->key) CFRelease(p->key); free(p); }
+}
+static PyObject *channelKey(PyObject *self,PyObject *unused) {
+    @autoreleasepool {
+        NSDictionary *attributes=@{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+            (__bridge id)kSecAttrKeySizeInBits:@256,(__bridge id)kSecAttrIsPermanent:@NO};
+        CarrierKey *p=calloc(1,sizeof *p);
+        if (!p) return PyErr_NoMemory();
+        p->key=SecKeyCreateRandomKey((__bridge CFDictionaryRef)attributes,NULL);
+        if (!p->key) { free(p); return fail("carrier_ephemeral"); }
+        PyObject *cap=PyCapsule_New(p,"WB.channel",disposeCarrier);
+        if (!cap) { CFRelease(p->key); free(p); return NULL; }
+        SecKeyRef pub=SecKeyCopyPublicKey(p->key);
+        NSData *data=pub?CFBridgingRelease(SecKeyCopyExternalRepresentation(pub,NULL)):nil;
+        if (pub) CFRelease(pub);
+        if (data.length!=65) { Py_DECREF(cap); return fail("carrier_public"); }
+        return Py_BuildValue("Ny#",cap,(const char *)data.bytes,(Py_ssize_t)data.length);
+    }
+}
+static PyObject *channelDerive(PyObject *self,PyObject *args) {
+    PyObject *cap;
+    const char *bytes;
+    Py_ssize_t len;
+    if (!PyArg_ParseTuple(args,"Oy#",&cap,&bytes,&len)) return NULL;
+    CarrierKey *p=PyCapsule_GetPointer(cap,"WB.channel");
+    if (!p) return NULL;
+    SecKeyRef local=p->key;
+    if (!local) return fail("carrier_spent");
+    p->key=NULL;
+    @autoreleasepool {
+        NSDictionary *attrs=@{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+            (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPublic,
+            (__bridge id)kSecAttrKeySizeInBits:@256};
+        SecKeyRef peer=len==65 && bytes[0]==4 ? SecKeyCreateWithData(
+            (__bridge CFDataRef)[NSData dataWithBytes:bytes length:65],(__bridge CFDictionaryRef)attrs,NULL):NULL;
+        NSData *shared=peer?CFBridgingRelease(SecKeyCopyKeyExchangeResult(local,
+            kSecKeyAlgorithmECDHKeyExchangeStandard,peer,(__bridge CFDictionaryRef)@{},NULL)):nil;
+        if (peer) CFRelease(peer);
+        CFRelease(local);
+        if (shared.length!=32) return fail("carrier_point");
+        return PyBytes_FromStringAndSize(shared.bytes,32);
+    }
+}
 static PyMethodDef methods[]={
+    {"_channel_key",channelKey,METH_NOARGS,NULL},
+    {"_channel_derive",channelDerive,METH_VARARGS,NULL},
     {"sealed_queue",sealedQueue,METH_VARARGS,NULL},
     {"sealed_peer",sealedPeer,METH_VARARGS,NULL},
     {"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},

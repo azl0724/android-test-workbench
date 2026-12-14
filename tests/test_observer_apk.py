@@ -16,7 +16,9 @@ class ObserverApkTests(unittest.TestCase):
     def check_manifest(self, root, level='signature'):
         self.assertEqual(root.get('package'),'workbench.diagnostics.observer')
         self.assertNotIn(NS+'sharedUserId',root.attrib)
-        self.assertEqual([node.tag for node in root],['uses-sdk','queries','permission','application'])
+        self.assertEqual([node.tag for node in root],['uses-sdk','queries','permission','application','instrumentation'])
+        self.assertEqual(root[4].attrib,{NS+'name':'workbench.runner.BootstrapInstrumentation',
+                                         NS+'targetPackage':'workbench.diagnostics.observer'})
         self.assertEqual(root[2].attrib,{NS+'name':'workbench.diagnostics.observer.permission.DISCOVER',
                                         NS+'protectionLevel':level})
         self.assertEqual(root[0].attrib,{NS+'minSdkVersion':'29',NS+'targetSdkVersion':'34'})
@@ -57,7 +59,8 @@ class ObserverApkTests(unittest.TestCase):
         lines = subprocess.check_output([analyzer,'dex','packages','--defined-only',apk],
                                         timeout=30,text=True).splitlines()
         classes = {line.split()[-1] for line in lines if line.startswith('C ')}
-        self.assertTrue({'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
+        self.assertTrue({'workbench.runner.Carrier','workbench.runner.BootstrapInstrumentation',
+                         'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
                          'workbench.runner.ObserverApplication$Attempt$Ingress',
                          'workbench.runner.ActivationDelivery',
                          'workbench.runner.ObserverDiscovery','workbench.runner.Discovery',

@@ -29,14 +29,14 @@ final class ObserverActivation implements AutoCloseable {
         long start = now();
         require(OBSERVER.equals(app.getPackageName()) && reservedCommitments != null
                 && reservedCommitments.length == 64 && localEnd > start
-                && localEnd - start <= TimeUnit.SECONDS.toNanos(30));
+                && localEnd - start <= TimeUnit.SECONDS.toNanos(90));
         expected = reservedCommitments.clone();
         end = localEnd;
     }
 
     // No caller-supplied key or lookup by alias. The independently approved
     // observer APK must seal the issuer's public SPKI. Absent in public builds.
-    private PublicKey enrolled() throws IOException, GeneralSecurityException {
+    static PublicKey enrolled(Context app) throws IOException, GeneralSecurityException {
         byte[] der = new byte[8193];
         int used = 0;
         try (InputStream input = app.getAssets().open("workbench/issuer.spki")) {
@@ -84,7 +84,7 @@ final class ObserverActivation implements AutoCloseable {
             spent = true;
         }
         byte[] ack = extract(frame, expected);
-        RedemptionProof.verify(enrolled(), hex(expected, 0), hex(expected, 32), ack);
+        RedemptionProof.verify(enrolled(app), hex(expected, 0), hex(expected, 32), ack);
         ObserverService.Binding opened = ObserverService.bindInventory(app, end, cutoff, candidate -> {
             synchronized (this) {
                 require(!closed && binding == null && now() < cutoff);

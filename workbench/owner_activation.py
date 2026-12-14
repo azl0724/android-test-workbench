@@ -1,6 +1,8 @@
 """One approved Owner boot, one authenticated Host generation. No signing API."""
 from pathlib import Path
 import os
+import hashlib
+import socket
 import secrets
 import select
 import stat
@@ -33,7 +35,7 @@ class Boot:
     def __init__(self,final,release,end):
         self.final,self.release,self.end=final,release,end
         self.pid=os.getpid()
-        self.body=dep._encode(['workbench.owner-boot/1',final.digest,final.epoch,
+        self.body=dep._encode(['workbench.owner-boot/2+WBLA1',final.digest,final.epoch,
                                *final.policy,self.pid,secrets.token_hex(32),
                                time.monotonic_ns(),int(end*1e9)])
         self.id=bytes.fromhex(dep._sha(self.body))
@@ -97,7 +99,7 @@ class Boot:
             path,stamp=self.approval
             require(_stamp(path)==stamp)
 
-    def register(self,peer,body,end):
+    def register(self,peer,body,end,*,authorize=None):
         # Called once under Receiver's delivery lock on the authenticated
         # redemption stream. No different stream may acknowledge this stop.
         self.check(end)
@@ -105,25 +107,50 @@ class Boot:
             require(self.state=='active' and self.sender is None)
             self._current()
             dep._budget(min(end,self.end-dep.CLEANUP_SECONDS))
+            self.authorize=authorize
             self.sender=peer.dup()
             self.tag=self.id+bytes.fromhex(dep._sha(body))
             self.watch=threading.Thread(target=self._watch,daemon=True)
             self.watch.start()
             return self.tag+struct.pack('!Q',int(self.end*1e9))
 
+    def _attest(self):
+        # Only consume a complete fixed request, while STOP is excluded.
+        # Never hold the arbiter over hardware or the approval lookup.
+        with self.lock:
+            require(self.state=='active' and self.authorize is not None)
+            request=self.sender.recv(302,socket.MSG_PEEK|socket.MSG_DONTWAIT)
+            require(request)
+            if len(request)<302:
+                return False
+            require(self.sender.recv(302,socket.MSG_DONTWAIT)==request)
+            authorize,self.authorize=self.authorize,None
+        data=request[4:]
+        prefix=self.tag[32:]+bytes.fromhex(self.final.digest)+struct.pack('!Q',self.final.epoch)+self.id
+        require(request[:4]==b'WBA3' and data[:104]==prefix
+                and data[136]==data[233]==4 and data[136:201]!=data[233:])
+        limit=min(self.end-dep.CLEANUP_SECONDS,time.monotonic()+2)
+        proof=authorize(hashlib.sha256(b'workbench/carrier/1:mac:observer'+data).digest(),limit)
+        with self.lock:
+            require(self.state=='active' and 109<len(proof)<=1133)
+            self._current()
+            send(self.sender,b'WBAP'+struct.pack('!H',len(proof))+proof,limit)
+        return True
+
     def _watch(self):
         try:
             # Unexpected input or channel loss is not a close acknowledgment.
             while True:
                 left=self.end-dep.CLEANUP_SECONDS-time.monotonic()
-                if left<=0 or select.select([self.sender],[],[],min(left,0.05))[0]:
-                    break
+                if left<=0:break
+                if select.select([self.sender],[],[],min(left,0.05))[0]:
+                    if not self._attest():time.sleep(0.002)
                 with self.lock:
                     if self.state!='active':return
                     self._current()
             with self.lock:
                 if self.state=='active':self.state='closing'
-        except (OSError,ValueError):
+        except Exception:
             with self.lock:
                 self.state='closing' if self.state=='active' else self.state
         finally:
@@ -158,7 +185,7 @@ class Boot:
             dep._budget(end)
 
 
-def retain(peer,body,generation,final,end):
+def retain(peer,body,generation,final,end,*,withdraw=None):
     # Host side; only on the already authenticated connection. No socket
     # address, identity, authority or absolute budget comes from the task.
     token=read(peer,72,end)
@@ -168,26 +195,59 @@ def retain(peer,body,generation,final,end):
     require(time.monotonic()<expires<=time.monotonic()+dep.OWNER_SECONDS)
     owned=peer.dup()
     pid=os.getpid()
+    received=threading.Event()
+    pending=threading.Event()
+    result=[]
+    once=threading.Lock()
+    def attest(hello,response,limit):
+        limit=min(limit,expires)
+        require(once.acquire(False) and len(hello)==201 and len(response)==97)
+        with generation.sending(limit):
+            live()
+            pending.set()
+            send(owned,b'WBA3'+hello+response,limit)
+        require(received.wait(dep._budget(limit,cap=3)) and len(result)==1)
+        generation.check_live()
+        dep._budget(limit)
+        return result.pop()
     def live():
         require(pid==os.getpid())
         final.current(expires)
         require(select.select([owned],[],[owned],0)==([],[],[]))
         dep._budget(expires)
+    revoked=threading.Event()
+    def fence():
+        require(generation.revoke_until(expires))
+        if withdraw is not None and not revoked.is_set():
+            revoked.set()
+            withdraw()
     def monitor():
         try:
             require(select.select([owned],[],[],max(0,expires-time.monotonic()))[0])
-            require(generation.revoke_until(expires))
-            frame=read(owned,100,expires)
+            # Never hide a pending STOP from live() by consuming it first.
+            if pending.is_set() and owned.recv(1,socket.MSG_PEEK)==b'W':
+                require(read(owned,4,expires)==b'WBAP')
+                size=struct.unpack('!H',read(owned,2,expires))[0]
+                require(109<size<=1133)
+                result.append(read(owned,size,expires))
+                received.set()
+                require(select.select([owned],[],[],max(0,expires-time.monotonic()))[0])
+            fence()
+            kind=read(owned,4,expires)
+            frame=kind+read(owned,96,expires)
             require(frame[:68]==b'STOP'+tag)
             send(owned,b'DONE'+frame[4:],expires)
         except (OSError,ValueError,TimeoutError):
             pass
         finally:
-            generation.revoke_until(expires)
+            try:fence()
+            except (OSError,ValueError):pass
+            received.set()
             owned.close()
     try:
         generation.attach_sender(live,end)
         threading.Thread(target=monitor,daemon=True).start()
+        return tag[:32],attest
     except BaseException:
         generation.revoke_until(end)
         owned.close()

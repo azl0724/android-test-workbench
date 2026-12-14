@@ -128,6 +128,19 @@ class SharedPlatformTests(unittest.TestCase):
         self.signature.side_effect = FileNotFoundError()
         self.deny('guest_toolchain_signature')
 
+    def test_other_toolchain_changes_during_signature(self):
+        self.meta.write_bytes(self.xml)
+        for paths in ((self.java,), (self.sdk/'platforms',), (self.sdk/'build-tools',),
+                      (self.sdk/'cmdline-tools',), (self.sdk/'platforms',self.java),
+                      (self.sdk,)):
+            def changed(*args, **kwargs):
+                for path in paths:(path/'drift').write_bytes(b'x')
+                return Mock(returncode=0)
+            self.signature.side_effect=changed
+            with self.subTest(paths=paths),self.assertRaises(runtime.RuntimeMismatch):
+                self.both()[0]()
+            for path in paths:(path/'drift').unlink()
+
     def test_change_during_signature_wait_is_not_admitted(self):
         self.meta.write_bytes(self.xml)
         def changed(*args, **kwargs):

@@ -270,7 +270,9 @@ class Receiver:
                         final.current(end)
                         self.issuer.activation.check(end)
                         if op==1:
-                            wire+=self.issuer.activation.register(peer,body,end)
+                            def authorize(transcript,limit):
+                                return self.issuer.carrier(body,proof,row,transcript,limit)
+                            wire+=self.issuer.activation.register(peer,body,end,authorize=authorize)
                         dep._budget(end)
                     _check(peer.send(wire)==len(wire))
                     self.attempt.commit(op,binding,reply)

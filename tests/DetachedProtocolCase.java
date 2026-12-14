@@ -63,6 +63,8 @@ public class DetachedProtocolCase {
                     throw new AssertionError("late bind");
                 }
                 scope.awaitBinding(server, () -> !mode.equals("bind-lost") || Binder.frames == 0);
+                if (mode.equals("late-denied")) Binder.mode="observer-denied";
+                if (mode.equals("late-disabled")) Binder.mode="disabled";
                 if (mode.equals("revoked")) owner.close();
                 CreateBoundary.revoke = scope::close;
                 if (mode.equals("existing-o")) CreateBoundary.ActivityOrientationListener.instance.start();
@@ -155,6 +157,10 @@ public class DetachedProtocolCase {
                     || CreateBoundary.shutdowns != shutdown)
                 throw new AssertionError("cleanup "+CreateBoundary.inactive()+"/"+CreateBoundary.scheduled);
         }
+        if ((mode.equals("disabled") || mode.equals("last-denied")) && Binder.frames!=0)
+            throw new AssertionError("unexpected entry");
+        if (mode.startsWith("late-") && Binder.frames!=1)
+            throw new AssertionError("missing prior entry");
         if (mode.equals("no-bind") && Binder.frames != 0)
             throw new AssertionError("premature bind");
         int count = healthy || expiry || mode.equals("no-receipt") || mode.startsWith("receipt-") || mode.equals("instance") || mode.equals("session")

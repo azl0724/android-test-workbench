@@ -48,16 +48,7 @@ class DiscoveryTests(unittest.TestCase):
                 public void putLong(String k,long v){put(k,v);}
                 public long getLong(String k,long v){return (long)getOrDefault(k,v);}
             }''',
-            'content.pm.PermissionInfo':'''public class PermissionInfo {
-                public String name, packageName="workbench.diagnostics.observer";
-                public static final int PROTECTION_SIGNATURE=2;
-                public int protectionLevel=2;}''',
-            'content.pm.PackageManager':API['content.pm.PackageManager'][:-1]+'''
-                public static final int PERMISSION_GRANTED=0;
-                public int checkPermission(String n,String p){return android.os.Binder.mode.equals("denied")?-1:0;}
-                public PermissionInfo getPermissionInfo(String n,int f) throws NameNotFoundException {
-                    PermissionInfo p=new PermissionInfo(); p.name=n; return p;}
-            }''',
+            'content.DiscoveryHook':'public class DiscoveryHook { public static volatile boolean closed; }',
             'content.BroadcastReceiver':'public abstract class BroadcastReceiver {public abstract void onReceive(Context c,Intent i);}',
             'content.IntentFilter':'public class IntentFilter {public IntentFilter(String s){}}',
             'content.Intent':'''public class Intent {
@@ -76,7 +67,10 @@ class DiscoveryTests(unittest.TestCase):
                     if(!p.equals("workbench.diagnostics.observer.permission.DISCOVER"))throw new AssertionError();
                     active=b;
                 }
-                public void unregisterReceiver(BroadcastReceiver b){if(b!=active)throw new AssertionError();active=null;}
+                public void unregisterReceiver(BroadcastReceiver b){if(b!=active)throw new AssertionError();active=null;
+                    if(Binder.mode.equals("double"))throw new IllegalStateException("cleanup");
+                    if(Binder.mode.equals("unregister"))DiscoveryHook.closed=true;
+                }
                 public void sendBroadcast(Intent i){
                     Binder.self.set(43);
                     try {active.onReceive(this,i);} finally {Binder.self.set(42);}
@@ -88,6 +82,6 @@ class DiscoveryTests(unittest.TestCase):
                         *sorted((runner/'discovery').glob('*.java')),Path(__file__).with_name('DiscoveryCase.java')],
                        check=True,timeout=30)
         for case in ('healthy','duplicate','uid','pid','certificate','oneway','substitute','nonce',
-                     'late','withdrawn','denied'):
+                     'late','withdrawn','denied','disabled','uninstalled','last-denied','double','unregister'):
             with self.subTest(case=case):
                 subprocess.run(['java','-cp',f.out,'workbench.runner.DiscoveryCase',case],check=True,timeout=6)

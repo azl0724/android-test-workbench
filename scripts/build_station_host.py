@@ -17,7 +17,7 @@ MODULES = """
 business_html.py page_evidence.py page_png.py retry_contract.py
 __init__.py __main__.py _darwin_image_worker.py android.py appium_build_reader.mjs
 appium_build_reader.py attended_identity.py build_attended.py cli.py compare.py
-component_commit.py component_journal.py custody_server.py deployment_identity.py owner_activation.py device_lease.py driver_entry.py
+component_commit.py component_journal.py custody_server.py carrier.py deployment_identity.py owner_activation.py device_lease.py driver_entry.py
 driver_errors.py driver_runtime.py driver_runtime_pin.json driver_session.py
 driver_toolchain_pin.json explore.py guest_baseline.py helper_admission.py
 helper_terminal.py identity_observation.py lease_recovery.py lifecycle_evidence.py

@@ -15,4 +15,6 @@
         <service android:name="workbench.runner.ObserverService"
             android:exported="false" android:stopWithTask="true" />
     </application>
+    <instrumentation android:name="workbench.runner.BootstrapInstrumentation"
+        android:targetPackage="workbench.diagnostics.observer" />
 </manifest>

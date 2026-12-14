@@ -382,6 +382,7 @@ class IssuedTicket(OwnedTicket):
         self.runner_result=None
         self.observer_pending=False
         self.observer_close=threading.Lock()
+        self.observer_receipt=None
         self._retire_observer=None
         self._inventory_link=None
         self.inventory=None
@@ -473,6 +474,11 @@ class IssuedTicket(OwnedTicket):
                 self.bootstrap.bind(lease,endpoint,sock,tid,end)
                 self.first=(endpoint,sock,tid)
                 self._lease=lease
+                from .station_exchange import _BoundReservation
+                if type(self.raw) is _BoundReservation:
+                    from .carrier import InventoryPort
+                    require(not hasattr(self.raw,'port'))
+                    self.raw.port=InventoryPort(self.raw,self,serial)
             try:
                 yield result
             finally:
@@ -558,6 +564,18 @@ class IssuedTicket(OwnedTicket):
             self._activation=None
 
     def installed(self,end):
+        try:
+            return self._inventory(end)
+        except BaseException:
+            # Before selection unwinds, while the exact lease and original
+            # stream are still available. Preserve the inventory first error.
+            self.bootstrap.stop()
+            if self.observer_pending:
+                try:self.close_pending(end)
+                except BaseException:pass  # recorded separately by close_pending
+            raise
+
+    def _inventory(self,end):
         # The authenticated peer invokes FixedHelperInventory.readBound.
         # No grant is copied from the profile, no signer from the build pins.
         from .helper_admission import PACKAGES
@@ -651,19 +669,23 @@ class IssuedTicket(OwnedTicket):
             validate()
         self._retire_observer=retire
 
+    def close_pending(self,end):
+        if not self.observer_pending:return
+        require(self.observer_close.acquire(False))
+        self.observer_receipt='unknown'
+        try:
+            end=min(end,self.run_ns/1e9,time.monotonic()+1)
+            require(self._retire_observer is not None)
+            self._retire_observer(end)
+            self.observer_receipt='confirmed'
+            self.observer_pending=False
+        except BaseException as exc:
+            self.cleanup_failure=dict(phase='observer_close',type=type(exc).__name__,
+                                      reason='driver_observer_close_unconfirmed')
+            raise
+
     def unbind(self,end):
-        # Observer ownership begins before POST. An ambiguous activation
-        # still needs its own teardown even when no Runner ever existed.
-        if self.observer_pending:
-            self.check(end)
-            require(self._retire_observer is not None and self.observer_close.acquire(False))
-            try:
-                self._retire_observer(end)
-                self.observer_pending=False
-            except BaseException as exc:
-                self.cleanup_failure=dict(phase='observer_close',type=type(exc).__name__,
-                                          reason='driver_observer_close_unconfirmed')
-                raise
+        self.close_pending(end)
         return super().unbind(end)
 
     def prepare_observer(self,end):

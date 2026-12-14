@@ -383,6 +383,10 @@ def verify_toolchain(sdk, java):
     compared = {**actual, "sdk": {**actual["sdk"], "platform-tools": payload}}
     if installed != actual["sdk"]["platform-tools"] or compared != expected:
         raise RuntimeMismatch("toolchain_code_drift")
+    # Code signature verification can wait. Never publish the pre-wait
+    # snapshot if another component or the root layout has since drifted.
+    if toolchain_identity(sdk, java) != actual:
+        raise RuntimeMismatch("toolchain_code_drift")
     # Preserve the actual installed digest (including inventory) for receipts.
     return actual
 

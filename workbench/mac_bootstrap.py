@@ -27,6 +27,22 @@ def _identity(stream):
     return stream.fileno(), stat.st_dev, stat.st_ino
 
 
+def _half_close(stream):
+    # A peek can succeed on unread bytes even after shutdown(SHUT_WR).
+    # Neither backend consumes the single reader's data.
+    if hasattr(select,'POLLRDHUP'):
+        poll=select.poll()
+        poll.register(stream,select.POLLRDHUP)
+        return bool(poll.poll(0))
+    _need(hasattr(select,'kqueue'))
+    from contextlib import closing
+    with closing(select.kqueue()) as queue:
+        event=select.kevent(stream.fileno(),filter=select.KQ_FILTER_READ,
+                            flags=select.KQ_EV_ADD|select.KQ_EV_ENABLE)
+        return any(row.flags & (select.KQ_EV_EOF|select.KQ_EV_ERROR)
+                   for row in queue.control([event],1,0))
+
+
 class MacBootstrapTicket:
     """Local part of one issued ticket; no independent ready() or grant."""
     def __init__(self, generation, resource, key, end_ns):
@@ -79,6 +95,7 @@ class MacBootstrapTicket:
                 _need(_identity(stream) == identity)
                 if index == 2 and self.retiring:
                     continue
+                _need(not _half_close(stream))
                 poll.register(stream, select.POLLIN if stream is selected else 0)
                 if index==2 and self.reader is not None:
                     _need(not self.drained.is_set())

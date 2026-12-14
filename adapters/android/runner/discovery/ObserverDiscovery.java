@@ -68,6 +68,9 @@ final class ObserverDiscovery extends Binder implements AutoCloseable {
             permission(scope.app);
             IntentFilter filter = new IntentFilter(ACTION);
             require(scope.live());
+            Bundle original;
+            IBinder runner;
+            Throwable primary=null;
             try {
                 if (Build.VERSION.SDK_INT >= 33)
                     scope.app.registerReceiver(scope.receiver,filter,PERMISSION,null,Context.RECEIVER_EXPORTED);
@@ -76,25 +79,33 @@ final class ObserverDiscovery extends Binder implements AutoCloseable {
                 registered.run();
                 Bundle offered = scope.offers.waitOnce(scope.end,scope::live);
                 String r = checked(offered.getString(KEY+".r"));
-                IBinder runner = offered.getBinder(KEY);
+                runner = offered.getBinder(KEY);
                 sendTo(runner,CHALLENGE,launch,r,scope.o,runner,scope,scope.end,null,scope::live);
                 Discovery.Message m = scope.responses.waitOnce(scope.end,scope::live);
                 require(m.runner==runner && r.equals(m.r));
                 verifyPeer(scope.app,OBSERVER,SERVER,m.uid,scope.end);
                 permission(scope.app);
                 require(scope.live() && runner.isBinderAlive() && scope.phase.compareAndSet(2,3));
-                Bundle original = owner.takeRunnerArguments(first.batch,second.batch);
+                original = owner.takeRunnerArguments(first.batch,second.batch);
                 verifyPeer(scope.app,OBSERVER,SERVER,m.uid,scope.end);
                 owner.pinDiscovery(original,m.uid,m.pid,runner);
                 require(scope.live());
                 sendTo(runner,DELIVER,launch,r,scope.o,runner,scope,scope.end,
                         original.getBinder(KEY),scope::live);
                 require(scope.live());
-                return original;
+            } catch (InterruptedException | RuntimeException | Error failure) {
+                primary=failure;
+                throw failure;
             } finally {
                 scope.close();
-                scope.app.unregisterReceiver(scope.receiver);
+                try { scope.app.unregisterReceiver(scope.receiver); }
+                catch (RuntimeException | Error cleanup) {
+                    if (primary==null) throw cleanup;
+                    if (primary!=cleanup) primary.addSuppressed(cleanup);
+                }
             }
+            require(runner.isBinderAlive() && owner.discoveryLive() && now()<scope.end && !Thread.currentThread().isInterrupted());
+            return original;
         } catch (InterruptedException | RuntimeException | Error failure) {
             try { owner.close(); } catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
             throw failure;

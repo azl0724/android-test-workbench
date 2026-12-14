@@ -10,7 +10,7 @@ class ObserverService {
         long end = System.nanoTime()+600000000L;
         Context discoveryContext(){return new Context();}
         long discoveryDeadline(){return end;}
-        boolean discoveryLive(){return !closed;}
+        boolean discoveryLive(){return !closed && !android.content.DiscoveryHook.closed;}
         void close(){closed=true;}
         Bundle takeRunnerArguments(Object a,Object b){
             Bundle bundle=new Bundle();
@@ -49,11 +49,23 @@ public class DiscoveryCase {
             return RunnerEntry.enter(new android.app.Instrumentation(),new Object(),b);
         });
         boolean ok=argv[0].equals("healthy") || argv[0].equals("duplicate");
+        boolean returned=false;
         try {
             ObserverDiscovery.handoff(new ActivationDelivery(),new ActivationDelivery.Observation(),
-                new ActivationDelivery.Observation(),launch,()->new Thread(runner).start());
-        } catch(IllegalStateException failure){if(ok)throw failure;}
-        if(!argv[0].equals("denied")) {
+                new ActivationDelivery.Observation(),launch,()->{
+                    if(argv[0].equals("double"))throw new IllegalStateException("launch_initial");
+                    new Thread(runner).start();
+                });
+            returned=true;
+        } catch(IllegalStateException failure){
+            if(ok)throw failure;
+            if(argv[0].equals("double") && (!failure.getMessage().equals("launch_initial")
+                    || failure.getSuppressed().length!=1
+                    || !"cleanup".equals(failure.getSuppressed()[0].getMessage())))throw new AssertionError();
+        }
+        if(returned!=ok)throw new AssertionError();
+        if(argv[0].equals("unregister")){runner.get(2,TimeUnit.SECONDS);return;}
+        if(!argv[0].equals("denied") && !argv[0].equals("double")) {
             try {runner.get(2,TimeUnit.SECONDS); if(!ok)throw new AssertionError();}
             catch(ExecutionException e){if(ok || !(e.getCause() instanceof IllegalStateException))throw e;}
         }

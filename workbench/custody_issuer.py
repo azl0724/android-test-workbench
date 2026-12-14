@@ -82,6 +82,29 @@ class OwnerIssuer:
             self.final.current(end)
             self.activation.check(end)
 
+    def carrier(self,body,proof,row,transcript,end):
+        from .custody_receiver import _live
+        def current():
+            _check(self.stage=='redeemed' and self.body==body and self.reserved==proof)
+            self.activation.check(end)
+            _live(row,body,end)
+            self.final.current(end)
+            dep._budget(end)
+        with self.lock:
+            current()
+            _check(not hasattr(self,'bound_channel') and len(transcript)==32)
+            self.bound_channel=transcript
+            expiry=min(row[16],int((self.service_end-dep.CLEANUP_SECONDS)*1e9))
+            remaining=expiry-time.monotonic_ns()
+            _check(0<remaining<=dep.OWNER_SECONDS*10**9)
+            message=(b'WBLA1'+transcript+bytes.fromhex(dep._sha(body)+dep._sha(proof))
+                     +remaining.to_bytes(8,'big'))
+        signature=self.hardware(message,end)
+        with self.lock:
+            current()
+            _check(time.monotonic_ns()<expiry and 0<len(signature)<=1024)
+            return message+signature
+
     def _issue(self,op,body,proof,end):
         self._check(body,end,cancel=op=='cancel')
         message = body if op=='reserve' else station_receipt._message(op,body,proof)
@@ -105,7 +128,7 @@ class OwnerIssuer:
                 self._check(body,end)
             self.stage = {'reserve':'reserved','redeem':'redeemed','cancel':'cancelled'}[op]
             if op=='reserve':
-                self.proof = result
+                self.proof = self.reserved = result
             return result
 
     def reserve(self,body,end):

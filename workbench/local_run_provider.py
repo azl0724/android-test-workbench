@@ -62,6 +62,7 @@ class Coordinator:
         self.ticket = None
         self.authority = None
         self.cleanup_error = None
+        self.primary_error = None
         self.router = None
         self.used_nonce = None
         self.stable()
@@ -223,7 +224,8 @@ class Coordinator:
                     else:
                         peer.settimeout(_remaining(deadline))
                         peer.sendall(wire)
-            except BaseException:
+            except BaseException as exc:
+                self.primary_error=exc
                 # EOF, invalid state or failure: no reply and no retry.
                 return
             finally:
@@ -231,6 +233,10 @@ class Coordinator:
                     if self.ticket is not None and self.state!='released':
                         if type(self.authority) is ServiceGeneration:
                             self.authority.revoke()
+                        from .station_runtime import IssuedTicket
+                        if type(self.ticket) is IssuedTicket and self.ticket.observer_pending:
+                            try:self.ticket.close_pending(self.end)
+                            except BaseException:pass  # never skip the separate authority fence
                         _require(self.ticket.revoke() is True)
                     elif self.state=='reserving':
                         _require(self.plan.station.revoke_reservation(
@@ -262,6 +268,11 @@ def serve_run(plan, lease, end):
             pending=worker.is_alive()
             from .station_runtime import OwnedTicket
             error=primary
+            if getattr(coordinator.ticket,'observer_receipt',None) in ('confirmed','unknown'):
+                if error is not None:
+                    error.driver_observer_receipt=coordinator.ticket.observer_receipt
+                    if coordinator.primary_error is not None:
+                        error.driver_provider_primary=type(coordinator.primary_error).__name__
             if isinstance(coordinator.ticket,OwnedTicket) and coordinator.ticket.cleanup_failure:
                 detail=coordinator.ticket.cleanup_failure
                 if error is None:error=ValueError(detail['reason'])

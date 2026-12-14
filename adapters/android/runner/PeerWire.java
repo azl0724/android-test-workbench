@@ -1,6 +1,8 @@
 package workbench.runner;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PermissionInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -61,7 +63,9 @@ final class PeerWire {
         String[] packages = pm.getPackagesForUid(uid);
         require(packages != null && packages.length == 1 && name.equals(packages[0]) && now() < end);
         PackageInfo info = pm.getPackageInfo(name, PackageManager.GET_SIGNING_CERTIFICATES);
-        require(info.applicationInfo.uid == uid && info.sharedUserId == null &&
+        require(name.equals(info.packageName) && name.equals(info.applicationInfo.packageName)
+                && info.applicationInfo.enabled && (info.applicationInfo.flags & ApplicationInfo.FLAG_INSTALLED)!=0
+                && info.applicationInfo.uid == uid && info.sharedUserId == null &&
                 info.signingInfo != null && !info.signingInfo.hasMultipleSigners()
                 && !info.signingInfo.hasPastSigningCertificates());
         Signature[] certs = info.signingInfo.getApkContentsSigners();
@@ -83,6 +87,14 @@ final class PeerWire {
             PackageManager pm = context.getPackageManager();
             require(signer(pm, local, Process.myUid(), end).equals(signer(pm, remote, uid, end))
                     && now() < end);
+            // Permission is not cached from broadcast discovery. Recheck after
+            // both potentially blocking package reads, also on HELLO and ADMIT.
+            String name=OBSERVER+".permission.DISCOVER";
+            PermissionInfo p=pm.getPermissionInfo(name,0);
+            require(name.equals(p.name) && OBSERVER.equals(p.packageName)
+                    && p.protectionLevel==PermissionInfo.PROTECTION_SIGNATURE
+                    && pm.checkPermission(name,SERVER)==PackageManager.PERMISSION_GRANTED
+                    && now()<end);
         } catch (PackageManager.NameNotFoundException unavailable) {
             throw new IllegalStateException("handoff_identity_unconfirmed");
         }

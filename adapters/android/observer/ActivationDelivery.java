@@ -170,6 +170,11 @@ final class ActivationDelivery implements AutoCloseable {
         return bound;
     }
 
+    synchronized ObserverService.Binding bound() {
+        require(!closed && selected != null && !withdrawal.isCanceled());
+        return selected;
+    }
+
     // Owner-local only. Generation and session are from the already
     // authenticated launch and creation, never inferred from the receipt.
     static byte[] deletionFrame(String challenge, String generation, String session)
