@@ -57,6 +57,9 @@ def _records(key, client, owner, peer, listener):
     custody_issuer._point(public)
     end = time.monotonic()+10
     require(dep._key_identity(public,end)!=dep._key_identity(release,end))
+    from workbench.software_boot import enrolled
+    if enrolled(key,grant,public,release,end):
+        require(command=='run' and limit==60_000_000_000)
     dep._budget(end)
 
 
@@ -161,6 +164,9 @@ def snapshot(root, inputs):
     commands = tool('/usr/bin/otool','-l',str(owner))
     require(b'LC_MAIN' in commands and b'LC_CODE_SIGNATURE' not in commands)
     names = tool('/usr/bin/nm','-gj',str(owner)).splitlines()
+    software = b'_SecKeyCreateRandomKey' in names
+    if counts['clients']:
+        require(software==next(iter(custody_receiver._CLIENTS.values()))[2].startswith('software-local-test-v2:'))
     for symbol in (b'_WBRunProductOwner',b'_WBRegisterCustodyService',b'_launch_activate_socket'):
         require(names.count(symbol)==1)
     require(files=={name:_file(root/name) for name in files})
@@ -174,7 +180,8 @@ def snapshot(root, inputs):
         journal=dict(path_sha256=digest(os.fsencode(journal)) if journal else None,
                      schema_sha256=digest(custody_journal._SCHEMA.encode()),
                      directory_mode='0700', file_mode='0600', preflight='not_run'),
-        outstanding=['release_and_owner_approval','signed_peer_identities','hardware_key_binding',
+        outstanding=['release_and_owner_approval','signed_peer_identities',
+                     'software_local_v2_keys_and_current_record' if software else 'hardware_key_binding',
                      'durable_journal','launchd_listener_and_fd_flags'])
     return (json.dumps(report,sort_keys=True,indent=2)+'\n').encode()
 
@@ -204,7 +211,7 @@ def verify(root, expected, *, staged=None):
     return report
 
 
-def stage(root):
+def stage(root, *, software=False):
     inputs = _Inputs()
     root.mkdir(mode=0o700)
     directory = custody_journal._private(root, True)
@@ -213,12 +220,13 @@ def stage(root):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         out = Path(tmp)/'build'
         review = _BuildCopy(Path(tmp)/'source',inputs)
-        image, frozen = builder.build(out,review=review)
+        image, frozen = builder.build(out,review=review,**({'software':True} if software else {}))
         require(frozen==inputs.frozen and _file(out/OWNER)[0]==image)
         os.link(out/OWNER,root/OWNER)
     require(_file(root/OWNER)[0]==image)
     _stage(root/JOB,spec)
     data = snapshot(root,inputs)
+    require(('software_local_v2_keys_and_current_record' in json.loads(data)['outstanding'])==software)
     require(json.loads(data)['sha256'][OWNER]==image)
     _stage(root/REPORT,data)
     require(os.path.samestat(directory,custody_journal._private(root,True)))
@@ -227,18 +235,18 @@ def stage(root):
 
 def main(args):
     staged = None
-    if len(args)==2 and args[0]=='build':
+    if len(args)==2 and args[0] in ('build','build-software-local-test-v2'):
         root = Path(args[1])
         require(root.is_absolute() and root.resolve()==root)
         mask = os.umask(0o077)
         try:
-            expected, staged = stage(root)
+            expected, staged = stage(root,software=args[0]=='build-software-local-test-v2')
         finally:
             os.umask(mask)
     elif len(args)==3 and args[0]=='verify':
         root, expected = Path(args[1]).absolute(), args[2]
     else:
-        raise SystemExit('build FRESH_ABSOLUTE_DIR | verify DIR REVIEW_SHA256')
+        raise SystemExit('build|build-software-local-test-v2 FRESH_ABSOLUTE_DIR | verify DIR REVIEW_SHA256')
     report = verify(root,expected,staged=staged)
     print('integrity=ok deployment_allowed=false review_sha256',expected,
           'inputs',json.dumps(report['sealed_counts'],sort_keys=True))

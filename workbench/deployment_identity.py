@@ -142,6 +142,8 @@ def verified(policy,release,public,resource,grant,uid,listener,command,intent,en
                   journal=m['journal'],command=command,intent=intent,limit=m['limit'],
                   key_ref_digest=m['key_ref_digest'],mac=images,android=m['android'],
                   runtime=[b.sha256 for b in _BUILDS])
+    from .software_boot import manifest
+    manifest(expected,policy,paths[2:],end)
     require(data==dep._encode(expected))
     identity=Identity(dep._sha(data),m['epoch'],policy,tuple(map(tuple,images)),
                       builds,tuple(m['android'][3]),paths,stamps)

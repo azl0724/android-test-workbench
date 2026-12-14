@@ -1,8 +1,6 @@
 # 独立 local-test v2 审核候选（未登记、未授权、未部署）
 
-只用于审查。构建目录与原 Host、Owner 和 Observer 隔离；无自动选用路径。
-原 station_runtime._activation_frame、ObserverActivation.extract 和 issuer.spki
-仍只走 WBR1。v2 没有生产调用者、私钥、签发接口或默认登记。
+只用于审查。下列独立比较器不是签发端。文末为显式集成候选；无自动选用路径。
 单独编译命令（Mac arm64、项目已核 SDK 34 和 JDK 17，输出目录须不存在）：
 
     sh scripts/build_local_review.sh --software-local-test-v2 "${REVIEW_OUT:?}"
@@ -54,3 +52,44 @@ P-256/SHA-256 签名，三个角色的公钥均为不同的 65 字节未压缩�
 - 接入前须以独立批准的有效链验证正常一次、错角色、旧登记重放、撤销、
   过期和迟到交付。现有测试仅覆盖无签名结构比较、错配及缺登记。
   当前回退只需搁置独立构建目录；无服务、凭据或系统配置需要恢复。
+
+## 集成候选：软件模式是独立选择，不是硬件错误分支
+
+在隔离目录从根目录执行以下构建；均无 job 注册、签发或设备操作。Host
+沿用同一个封装器，无模式开关。Owner 和 Observer 各为独立编译目标：
+
+    python3.12 -I -S scripts/build_station_host.py ../host
+    python3.12 -I -S scripts/stage_custody_owner.py build-software-local-test-v2 "$OUT"
+    python3.12 -B -m scripts.build_observer_apk --software-local-test-v2 --sdk "$SDK" ../observer
+    PYTHONPATH=tests python3.12 -B -m unittest -v test_software_boot
+
+1. 发行与资源批准须一致。软件专用 grant 必须以 software-local-test-v2:
+   开头且有非空后缀。它必须与已签 policy、独立登记及 software_boot._ROOTS
+   对应。两根为依序固定的当前记录、启动证书公钥点，与发行及站点公钥均不同。
+   只允许 observed-home-once/1、run、60 秒和 27 次。部署签名原像额外包含
+   software_local_test_v2（points 为两点串接摘要，designated 为 Host、Owner
+   各自 codesign 指定要求行的摘要）。仍校验签署链、映像摘要、实际对端
+   audit token 与 CDHash。静态 DR 不证明已加载依赖或独立操作人身份。
+2. 专用 Owner 只查经批准的本机非同步软件 P-256 项，核 tag、非 token 和
+   公钥；硬件二进制仍只查原硬件项。软件 issuer.spki 与相应 scope 单独核准，
+   不复用硬件发行资产。原 reserve / redeem / cancel 和内部 WBR1 仍为
+   必需的站点回执，不替代软件临时 grant。初始 Boot.body 使用 WBLA2 域。
+3. 在已核有效 Boot 和同一活租约内，Owner 产生仅内存单次密钥。原 journal
+   目录内独占写 local-<前108字节摘要>.request：WBC2 前108字节、临时点、
+   两个承诺。范围摘要为 SHA256(ASCII workbench/software-local-test/2
+   加零字节加两承诺)，承诺为规范原租约请求及 reserve 签名的各自 SHA256。
+   独立批准方须从自己的当前原件验证发布、时间、撤销、资源、预留和临时点归属；
+   请求文件本身无授信作用。原审核程序的挑战和人工核对不由 Host 生成。
+   同名 .approval 必须一次性完整交付已验 WBA2、WBC2 两条记录，正文有效期
+   60000 ms；原准入截止仍更早（最多 10 秒，包含签发与兑换），不续期。
+   若实际独立批准来不及，取消并隔离，不能把这条路径算作已可现场运行。
+4. Owner 验两签后一次性签 WBR2。WBLA2 的前 109 字节与原布局一致，仅域不同。
+   后接完整预期证书正文；站点签名前 382 字节。接一字节签名长及签名、
+   WBA2 记录、证书签名长及签名、WBR2 记录。省掉重复证书，原 1133 上限不变。
+   Host 与软件 Observer 从认证站点原像独立取得预期值；核本轮摘要、原承诺、
+   boot、传输 transcript 和三签。软件 Observer 的两个点只能来自它自己的
+   workbench/local-v2.points 资产。无该资产即停止。两种 Observer 不协商。
+   Owner 持续核批准文件身份与时限，失效走原 STOP 和独立清退；不重试未知。
+
+公开构建未登记任何公钥、签署项或任务，不含有效的独立批准输入。
+结构测试替换密码边界时只验证字节和状态，不能作为有效链或设备验收。

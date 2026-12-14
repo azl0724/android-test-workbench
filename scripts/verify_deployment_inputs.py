@@ -95,10 +95,19 @@ def verify(root,sdk,java):
         asset='assets/workbench/issuer.spki'
         require(z.namelist().count(asset)==1 and z.getinfo(asset).file_size==len(issuer)
                 and z.read(asset)==issuer)
+        from workbench.software_boot import _ROOTS
+        points='assets/workbench/local-v2.points'
+        if key in _ROOTS:
+            require(z.namelist().count(points)==1 and z.getinfo(points).file_size==130
+                    and z.read(points)==b''.join(_ROOTS[key]))
+        else:
+            require(points not in z.namelist())
     expected=dict(schema='workbench.deployment-inputs/2',epoch=epoch,policy=list(key),issuer=dep._sha(public),
                   resource=resource,grant=grant,uid=uid,listener=listener,journal=journal,
                   command=command,intent=intent,limit=limit,key_ref_digest=dep._sha(tag),
                   mac=images,android=rows,runtime=[b.sha256 for b in _BUILDS])
+    from workbench.software_boot import manifest as bind_software
+    bind_software(expected,key,[root/name for name in ('workbench-host','workbench-custody-owner')],end)
     require(message==dep._encode(expected))
     verify_toolchain(sdk,java)
     require(all(_file(path)==stamp for path,stamp in stamps.items()))

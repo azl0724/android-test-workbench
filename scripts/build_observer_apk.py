@@ -10,13 +10,17 @@ from scripts.build_runner_source import SOURCE, compile_observer
 from scripts.build_station_host import _file
 
 
-def checked_build(out, sdk, *, approved_station=None):
+def checked_build(out, sdk, *, approved_station=None, software=False):
     if approved_station is not None:
         from scripts.observer_issuer import approved_spki
+        from workbench.software_boot import _ROOTS
         issuer = approved_spki(approved_station)
+        if software != (issuer[1] in _ROOTS):
+            raise ValueError('observer_mode_mismatch')
     out.mkdir(mode=0o700)
     tools = sdk / 'build-tools/34.0.0'
-    dex_hash, dex_id = compile_observer(out, sdk, service=True, measure=_file)
+    dex_hash, dex_id = compile_observer(out, sdk, service=True, measure=_file,
+                                       **({'software':True} if software else {}))
     dex = out / 'observed/classes.dex'
     manifest = SOURCE.parent / 'observer/AndroidManifest.xml'
     linked = out / 'resources.zip'
@@ -32,6 +36,12 @@ def checked_build(out, sdk, *, approved_station=None):
             if approved_spki(approved_station) != issuer:
                 raise ValueError('observer_issuer_changed')
             contents['assets/workbench/issuer.spki'] = issuer[0]
+            if software:
+                current,approval=_ROOTS[issuer[1]]
+                if (current==approval or any(len(p)!=65 or p[0]!=4 or not any(p[1:])
+                                             for p in (current,approval))):
+                    raise ValueError('observer_roots_invalid')
+                contents['assets/workbench/local-v2.points']=current+approval
         if hashlib.sha256(contents['classes.dex']).hexdigest() != dex_hash:
             raise ValueError('observer_payload_changed')
         for name, data in contents.items():
@@ -61,9 +71,11 @@ def build(out, sdk):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk',type=Path,required=True)
+    parser.add_argument('--software-local-test-v2',action='store_true')
     parser.add_argument('--approved-station',type=Path,
                         help='private offline build only: independently approved station inputs')
     parser.add_argument('output',type=Path)
     args = parser.parse_args()
-    checked_build(args.output,args.sdk,approved_station=args.approved_station)
+    checked_build(args.output,args.sdk,approved_station=args.approved_station,
+                  software=args.software_local_test_v2)
     print('Review only: private bound service; no approved owner or live channel.')

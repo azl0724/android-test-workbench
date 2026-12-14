@@ -96,10 +96,9 @@ public final class BootstrapInstrumentation extends Instrumentation {
             byte[] grant=channel.receive(in,1);
             require(grant.length>109 && grant.length<=1133);
             Signature sig=RedemptionProof.verifier(ObserverActivation.enrolled(app));
-            sig.update(grant,0,109);
-            require(sig.verify(grant,109,grant.length-109));
+            CarrierAdmission.verify(sig,grant,hello,cutoff,app.getAssets()::open);
             ByteBuffer record=ByteBuffer.wrap(grant);
-            require(record.getInt()==0x57424c41 && record.get()==49);
+            require(record.getInt()==0x57424c41 && record.get()==CarrierAdmission.VERSION);
             byte[] digest=new byte[32], commitments=new byte[64];
             record.get(digest).get(commitments);
             long ttl=record.getLong();

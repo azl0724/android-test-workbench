@@ -29,6 +29,8 @@ class OwnerIssuer:
     """Receiver holds the durable reservation and the cancellation fence.
     This private handle exists only inside the isolated owner interpreter.
     """
+    roots = None
+
     def __init__(self,policy,hardware,end):
         if policy not in _OWNER or policy not in _CLIENTS or policy not in dep._RELEASE_POLICY:
             raise ValueError('custody_owner_not_approved')
@@ -52,8 +54,15 @@ class OwnerIssuer:
         _check(policy==(dep._sha(release),scope) and
                dep._key_identity(public,end)!=dep._key_identity(release,end))
         self.point = _point(public)
+        from .software_boot import enrolled
+        self.roots=enrolled(policy,grant,public,release,end)
+        _check((type(hardware) is tuple)==bool(self.roots))
+        if self.roots:
+            _check(command=='run' and limit==60_000_000_000)
+            hardware,self.create=hardware
+            self.journal=_JOURNALS[policy]
         from .owner_activation import Boot
-        self.activation=Boot(self.final,release,end)
+        self.activation=Boot(self.final,release,end,software=bool(self.roots))
         self.activation.await_approval(_JOURNALS[policy])
         self.activation.check(end)
         self.hardware = hardware(tag,self.point)
@@ -97,12 +106,23 @@ class OwnerIssuer:
             expiry=min(row[16],int((self.service_end-dep.CLEANUP_SECONDS)*1e9))
             remaining=expiry-time.monotonic_ns()
             _check(0<remaining<=dep.OWNER_SECONDS*10**9)
-            message=(b'WBLA1'+transcript+bytes.fromhex(dep._sha(body)+dep._sha(proof))
+            if self.roots:
+                self.local.check(end)
+                expiry=min(expiry,int((self.local.start+60)*1e9))
+                remaining=expiry-time.monotonic_ns()
+                _check(remaining>0)
+            message=((b'WBLA2' if self.roots else b'WBLA1')+transcript+bytes.fromhex(dep._sha(body)+dep._sha(proof))
                      +remaining.to_bytes(8,'big'))
+            if self.roots:
+                message+=self.certificate
         signature=self.hardware(message,end)
         with self.lock:
             current()
             _check(time.monotonic_ns()<expiry and 0<len(signature)<=1024)
+            if self.roots:
+                self.local.check(end)
+                _check(8<=len(signature)<=72)
+                return message+bytes([len(signature)])+signature+self.local.wire
             return message+signature
 
     def _issue(self,op,body,proof,end):
@@ -120,7 +140,18 @@ class OwnerIssuer:
             dep._budget(end)
             if op!='cancel':
                 self._check(body,end)
+        if self.roots and op=='redeem':
+            self.certificate=self.local.redeem(self,end)
+            self._check(body,end)
+            with self.lock:
+                _check(self.stage==op)
         result = self.hardware(message,end)
+        if self.roots and op=='reserve':
+            from .software_boot import Reservation
+            self._check(body,end)
+            self.local=Reservation(self,self.create,self.journal,body,result,end)
+        if self.roots and op=='redeem':
+            self.local.check(end)
         with self.lock:
             _check(self.stage==op)
             dep._budget(end)

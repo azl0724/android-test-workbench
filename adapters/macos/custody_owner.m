@@ -46,6 +46,41 @@ static PyObject *attest(PyObject *capsule, PyObject *args) {
     }
 }
 
+#ifdef WB_LOCAL_TEST_V2
+/* Only a freshly generated, nonpersistent software key may sign WBR2.
+ * There is no operation accepting private key bytes or an arbitrary message. */
+static PyObject *grant_once(PyObject *capsule, PyObject *args) {
+    const char *body;
+    Py_ssize_t len;
+    double end;
+    if (!PyArg_ParseTuple(args,"y#d",&body,&len,&end)) return NULL;
+    if (len!=100 || memcmp(body,"WBR2",4) || PyCapsule_GetContext(capsule)
+        || PyCapsule_SetContext(capsule,(void *)"spent")) return unavailable();
+    return attest(capsule,args);
+}
+
+static PyObject *boot_key(PyObject *unused, PyObject *args) {
+    @autoreleasepool {
+        NSDictionary *params=@{(__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+            (__bridge id)kSecAttrKeySizeInBits:@256,
+            (__bridge id)kSecPrivateKeyAttrs:@{(__bridge id)kSecAttrIsPermanent:@NO}};
+        SecKeyRef key=SecKeyCreateRandomKey((__bridge CFDictionaryRef)params,NULL);
+        if (!key) return unavailable();
+        SecKeyRef pub=SecKeyCopyPublicKey(key);
+        NSData *point=pub ? CFBridgingRelease(SecKeyCopyExternalRepresentation(pub,NULL)) : nil;
+        if (pub) CFRelease(pub);
+        if (point.length!=65) { CFRelease(key); return unavailable(); }
+        PyObject *cap=PyCapsule_New((void *)key,"custody.owner",dispose);
+        if (!cap) { CFRelease(key); return NULL; }
+        static PyMethodDef method={"grant_once",grant_once,METH_VARARGS,NULL};
+        PyObject *fn=PyCFunction_New(&method,cap);
+        Py_DECREF(cap);
+        if (!fn) return NULL;
+        return Py_BuildValue("y#N",point.bytes,(Py_ssize_t)point.length,fn);
+    }
+}
+#endif
+
 /* Only the frozen, release-checked issuer receives this function. Match a
  * single existing hardware identity. Compare the public point, not a label.
  * The opaque private key reference stays in the native process. */
@@ -60,7 +95,11 @@ static PyObject *lookup(PyObject *unused, PyObject *args) {
         (__bridge id)kSecClass:(__bridge id)kSecClassKey,
         (__bridge id)kSecAttrKeyClass:(__bridge id)kSecAttrKeyClassPrivate,
         (__bridge id)kSecAttrKeyType:(__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+#ifdef WB_LOCAL_TEST_V2
+        (__bridge id)kSecAttrSynchronizable:@NO,
+#else
         (__bridge id)kSecAttrTokenID:(__bridge id)kSecAttrTokenIDSecureEnclave,
+#endif
         (__bridge id)kSecAttrApplicationTag:[NSData dataWithBytes:tag length:n],
         (__bridge id)kSecUseAuthenticationContext:context,
         (__bridge id)kSecUseDataProtectionKeychain:@YES,
@@ -71,6 +110,14 @@ static PyObject *lookup(PyObject *unused, PyObject *args) {
     if (SecItemCopyMatching((__bridge CFDictionaryRef)query,&ref)!=errSecSuccess || !ref)
         return unavailable();
     SecKeyRef key = (SecKeyRef)ref;
+#ifdef WB_LOCAL_TEST_V2
+    NSDictionary *attrs=CFBridgingRelease(SecKeyCopyAttributes(key));
+    if (!attrs || attrs[(__bridge id)kSecAttrTokenID] ||
+        ![attrs[(__bridge id)kSecAttrApplicationTag] isEqualToData:[NSData dataWithBytes:tag length:n]]) {
+        CFRelease(key);
+        return unavailable();
+    }
+#endif
     SecKeyRef pub = SecKeyCopyPublicKey(key);
     NSData *bytes = pub ? CFBridgingRelease(SecKeyCopyExternalRepresentation(pub,NULL)) : nil;
     if (pub) CFRelease(pub);
@@ -104,6 +151,13 @@ int main(int argc,char **argv) {
         static PyMethodDef method = {"lookup",lookup,METH_VARARGS,NULL};
         PyObject *hardware = PyCFunction_New(&method,NULL);
         if (!hardware) return 2;
+#ifdef WB_LOCAL_TEST_V2
+        static PyMethodDef create={"boot_key",boot_key,METH_NOARGS,NULL};
+        PyObject *create_fn=PyCFunction_New(&create,NULL);
+        if (!create_fn) return 2;
+        hardware=Py_BuildValue("(NN)",hardware,create_fn);
+        if (!hardware) return 2;
+#endif
         PyObject *result = WBRunProductOwner(hardware,monotonic()+90.0);
         Py_DECREF(hardware);
         if (result!=Py_True) {

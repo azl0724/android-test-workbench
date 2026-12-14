@@ -62,14 +62,18 @@ class Journal:
                                      timeout=_budget(end,cap=.01),isolation_level=None)) as db:
             db.execute('PRAGMA trusted_schema=OFF')
             db.execute('PRAGMA fullfsync=ON')
-            db.execute('PRAGMA synchronous=EXTRA')
-            _require(db.execute('PRAGMA synchronous').fetchone()==(3,))
             while True:
+                self._current(end)
                 try:
+                    # SQLite may take the schema lock while configuring
+                    # durability, before BEGIN. Never retry a transaction.
+                    db.execute('PRAGMA synchronous=EXTRA')
+                    _require(db.execute('PRAGMA synchronous').fetchone()==(3,))
+                    self._current(end)
                     db.execute('BEGIN IMMEDIATE')
                     break
                 except sqlite3.OperationalError as exc:
-                    if getattr(exc,'sqlite_errorcode',None)!=sqlite3.SQLITE_BUSY:
+                    if db.in_transaction or getattr(exc,'sqlite_errorcode',None)!=sqlite3.SQLITE_BUSY:
                         raise
                     time.sleep(_budget(end,cap=.002))
             self._current(end)

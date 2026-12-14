@@ -261,7 +261,14 @@ class InventoryPort:
             self.channel.stream.shutdown(socket.SHUT_RDWR)
             raise ValueError('carrier_withdrawn')
         grant=owner.attest(offer.hello,reply,end)
-        require(grant[:37]==b'WBLA1'+self.channel.digest and grant[37:101]==message[42:106])
+        from .software_boot import PREFIX, verify_channel
+        software=grant[:5]==b'WBLA2'
+        require(software==getattr(owner.plan,'grant','').startswith(PREFIX))
+        require(grant[:37]==(b'WBLA2' if software else b'WBLA1')+self.channel.digest
+                and grant[37:101]==message[42:106])
+        if software:
+            verify_channel(owner,grant,end)
+            self.reader.check()
         require(not self.channel.call(1,grant,end,self.write))
         require(not self.channel.call(2,bytes.fromhex(challenge),end,self.write))
         batch=self.channel.call(3,message,end,self.write)

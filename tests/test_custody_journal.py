@@ -97,6 +97,24 @@ os._exit(17)
         with ThreadPoolExecutor(2) as pool:
             self.assertEqual(sum(pool.map(consume,range(2))),1)
 
+    def test_busy_before_begin_only(self):
+        from unittest.mock import patch
+        connect=sqlite3.connect
+        calls=[]
+        class FirstBusy(sqlite3.Connection):
+            def execute(self,sql,*args):
+                calls.append(sql)
+                if sql=='PRAGMA synchronous=EXTRA' and calls.count(sql)==1:
+                    conflict=sqlite3.OperationalError('database is locked')
+                    conflict.sqlite_errorcode=sqlite3.SQLITE_BUSY
+                    raise conflict
+                return super().execute(sql,*args)
+        with patch.object(sqlite3,'connect',lambda *a,**kw:connect(*a,factory=FirstBusy,**kw)):
+            self.j.start(0,'lease',b'intent',None,self.end)
+        self.assertEqual(calls.count('PRAGMA synchronous=EXTRA'),2)
+        self.assertEqual(calls.count('BEGIN IMMEDIATE'),1)
+        self.assertEqual(calls.count('COMMIT'),1)
+
     def test_reservation_response_interrupted_before_publication(self):
         claim = self.begin(0)
         self.j.complete(0,claim,b'opaque',self.end)

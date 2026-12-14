@@ -241,7 +241,11 @@ def deployment_preflight():
     policy=bool(_RELEASE_POLICY)
     status='blocked'
     if envelope=='present_unverified' and custody and policy:
-        try:_enrollment()
+        try:
+            _,grant,public,_,_,key,generation,_=_enrollment()
+            from .software_boot import enrolled
+            enrolled(key,grant,public,generation.proof[0],time.monotonic()+2)
+            generation.commit(None)
         except Exception:pass
         else:status='enrollment_verified'
     return dict(release_envelope=envelope if status=='blocked' else 'verified',
@@ -258,6 +262,10 @@ def load(profile):
         resource,grant,public,image,pin,policy,generation,host=_enrollment()
         _require(resource==_sha(profile['serial'].encode()) and grant==profile['authorization_ref'])
         command=profile['_invocation']['command']
+        from .software_boot import enrolled
+        if enrolled(policy,grant,public,generation.proof[0],time.monotonic()+2):
+            from .driver_session import once_intent
+            _require(once_intent(profile,profile['_invocation']['limits'])==_sha(raw))
         _require(command in ('run','retest') and profile['schema']=='android-ui-device/1'
                  and profile['package']==_DOMAIN[-2] and profile['data_scope']=='read_only'
                  and re.fullmatch('[0-9a-f]{64}',profile['_task_digest']))

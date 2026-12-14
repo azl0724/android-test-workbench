@@ -83,10 +83,13 @@ def compile_producer(out, sdk):
     return digest(out/'classes.dex')
 
 
-def compile_observer(out, sdk, *, service=False, measure=digest):
+def compile_observer(out, sdk, *, service=False, measure=digest, software=False):
     # Compile the observer veto separately. Never bundle the observer with the runner.
     android = sdk/'platforms/android-34/android.jar'
     base = SOURCE.parent
+    admission = ([ROOT/'adapters/local_test/CarrierAdmission.java',
+                  ROOT/'adapters/local_test/BootReviewV2.java'] if software else
+                 [SOURCE/'CarrierAdmission.java'])
     dest = out/'observer'
     dest.mkdir()
     subprocess.run(['javac','--release','8','-proc:none','-cp',android,'-d',dest,
@@ -96,7 +99,7 @@ def compile_observer(out, sdk, *, service=False, measure=digest):
                     SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
                     SOURCE/'HandoffState.java',
                     *([SOURCE/'discovery/Discovery.java', SOURCE/'discovery/ObserverDiscovery.java',
-                       base/'observer/BootstrapInstrumentation.java',base/'observer/Carrier.java',
+                       *admission,base/'observer/BootstrapInstrumentation.java',base/'observer/Carrier.java',
                        base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java',
                        base/'observer/RedemptionProof.java',base/'observer/ObserverActivation.java',
                        base/'observer/ObserverApplication.java',base/'observer/ActivationDelivery.java']

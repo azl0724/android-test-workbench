@@ -32,10 +32,11 @@ def send(sock,frame,end):
 
 
 class Boot:
-    def __init__(self,final,release,end):
+    def __init__(self,final,release,end,*,software=False):
         self.final,self.release,self.end=final,release,end
         self.pid=os.getpid()
-        self.body=dep._encode(['workbench.owner-boot/2+WBLA1',final.digest,final.epoch,
+        domain='workbench.owner-boot/2+WBLA2' if software else 'workbench.owner-boot/2+WBLA1'
+        self.body=dep._encode([domain,final.digest,final.epoch,
                                *final.policy,self.pid,secrets.token_hex(32),
                                time.monotonic_ns(),int(end*1e9)])
         self.id=bytes.fromhex(dep._sha(self.body))
@@ -95,6 +96,8 @@ class Boot:
 
     def _current(self):
         self.final.current(self.end)
+        if hasattr(self,'software'):
+            self.software.check(self.end)
         if self.approval is not None:
             path,stamp=self.approval
             require(_stamp(path)==stamp)

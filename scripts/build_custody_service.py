@@ -15,7 +15,8 @@ MAC = ROOT/'adapters/macos'
 MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
            'station_receipt','device_lease','custody_server','custody_journal',
            'lifecycle_evidence','driver_runtime','mac_guest_preflight',
-           'deployment_identity','owner_activation','custody_receiver','custody_issuer','custody_service')
+           'deployment_identity','owner_activation','custody_receiver','custody_issuer','custody_service',
+           'software_boot')
 
 
 def freeze(header, root=ROOT):
@@ -45,7 +46,7 @@ def freeze(header, root=ROOT):
     return sources
 
 
-def build(out, *, review=None):
+def build(out, *, review=None, software=False):
     if (sys.platform!='darwin' or platform.machine()!='arm64' or sys.version_info[:2]!=(3,12)
             or not sys.flags.isolated or not sys.flags.no_site):
         raise SystemExit('requires isolated arm64 macOS CPython 3.12')
@@ -84,6 +85,8 @@ def build(out, *, review=None):
         (out/'custody_service.h').write_bytes((mac/'custody_service.h').read_bytes())
         owner = out/'workbench-custody-owner'
         flags = ['-Wl,-no_adhoc_codesign'] if review_only else []
+        if software:
+            flags.append('-DWB_LOCAL_TEST_V2')
         tool(*cc,*flags,'-DWB_OWNER_MAIN','-fobjc-arc',mac/'custody_owner.m',archive,
              Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
              '-framework','LocalAuthentication','-o',owner)
@@ -98,6 +101,9 @@ def build(out, *, review=None):
 
 
 if __name__=='__main__':
-    if len(sys.argv)!=2 or sys.argv[1].startswith('-'):
+    if len(sys.argv)==3 and sys.argv[1]=='--software-local-test-v2':
+        build(Path(sys.argv[2]),software=True)
+    elif len(sys.argv)!=2 or sys.argv[1].startswith('-'):
         raise SystemExit('expected a fresh destination')
-    build(Path(sys.argv[1]))
+    else:
+        build(Path(sys.argv[1]))
