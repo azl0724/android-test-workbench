@@ -48,9 +48,8 @@ def _audit_fd_handoff():
             prior(*args)  # Deliver once; do not generate another OS signal.
 
 
-def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
-                       component_serial=None, observe_process=False, helper_serial=None, nomination=None,
-                       component_grant=None):
+@contextmanager
+def _locked_original(lease, component_grant=None):
     """Snapshot only the product's existing private lock/state pair under flock.
 
     A free lock, matching serial selector, and stable bytes are observations,
@@ -58,7 +57,6 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
     """
     with ExitStack() as stack:
         if component_grant is not None:
-            if component_serial is None:raise LeaseBlocked('mixed_observation')
             component_grant.claim(lease,component=True,qt=True)
         def opened(path,flags,**kwargs):
             fd=os.open(path,flags|os.O_NOFOLLOW|os.O_NONBLOCK,**kwargs)
@@ -90,7 +88,7 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
                 or stamp(before)!=stamp(os.stat(name,dir_fd=directory,follow_symlinks=False))
                 or os.pread(fd,4097,0)!=raw):
                 raise LeaseBlocked('lease_recovery_generation_changed')
-            if component_grant is not None and probe is not None:
+            if probe is not None:
                 try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:pass
                 else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
@@ -108,6 +106,16 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
             component_grant.bind_recovery(stamp(os.fstat(lock)),stamp(before),
                                           hashlib.sha256(raw).hexdigest())
             stable()
+        yield directory,opened,stable,lock,before,raw
+
+
+def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=None, selection_serial=None,
+                       component_serial=None, observe_process=False, helper_serial=None, nomination=None,
+                       component_grant=None):
+    if component_grant is not None and component_serial is None:
+        raise LeaseBlocked('mixed_observation')
+    with _locked_original(lease,component_grant) as original:
+        directory,opened,stable,lock,before,raw=original
         if sum((bool(read_installed_identity),attended_serial is not None,selection_serial is not None,
                 component_serial is not None, bool(observe_process), helper_serial is not None,
                 nomination is not None))>1:raise LeaseBlocked('mixed_observation')

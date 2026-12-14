@@ -61,6 +61,10 @@ def role_query(initial):
 
 def role_read(sock,end,initial):
     roles=(*PACKAGES[:2],_OBSERVER) if initial else PACKAGES[:2]
+    return _idle_reply(sock,end,roles)
+
+
+def _idle_reply(sock,end,roles):
     raw=bytearray()
     for _ in range(32):
         kind,n=struct.unpack('<BI',_recv(sock,5,end))

@@ -34,6 +34,47 @@ unknown), not a restorable baseline. Until the original operator has trusted,
 generation-bound observations covering the authorized resource, relevant
 session/forwards and helper ownership under the same lock, retain quarantine.
 
+### Current baseline review candidate (not an unlock command)
+
+`scripts/review_current_baseline.py` is deliberately outside the sealed Host.
+It exercises a **new observation**, not reconstruction of an old successful
+DELETE. The original active state and unknown historical terminal remain
+unchanged. Its private, exclusive-create audit is evidence of sampling only,
+including if the process dies before the last sync or the owner withdraws.
+There is no approval file importer, public socket, automatic cleanup or
+transition to clean in this candidate.
+
+The deployment side must independently bind the resource, deployment digest,
+selected transport, four installed user-zero UIDs, complete sets of relevant
+Appium and forwarding owner instances and their common admission epoch.
+The sampler cannot choose the expected set. Under the original exclusive
+flock a fresh nonce binds both rounds to the same state generation. Require
+positive Android NONEXISTENT responses for four distinct, single-package
+UIDs (server, instrumentation, Settings, Observer) and complete empty
+inventories from **each** expected owner. Occupied, omitted, unknown, stale
+or extra entries stop the attempt; never infer ownership from a package name.
+The owner must freeze competing admissions for the full interval, invalidate
+the generation on any change, enforce the original deadline at each actual
+send, and bound all operations by the same deadline (at most ten seconds).
+The validator checks elapsed time, not preemption of a stalled provider.
+
+The missing live primitive is that continuous resource-scoped exclusion and
+inventory across existing issuers, including shared clients. Neither an
+empty new daemon nor the default-port snapshot covers those issuers. The
+attended process-name scope also does not authorize the UID query. Do not
+reuse its consent. The in-process test fixture exercises the contract, not
+issuer provenance. No real-device reader is connected here.
+
+For a later reviewed transition, keep the original lock and owner fence
+through a **new** durable decision; never reopen from an audit alone. Bind
+the prior bytes and state identity, current epoch, fresh attempt and final
+measurements. Retain the prior unknown, and require a matching committed
+decision on independent reopen before normal admission. On ambiguous
+publication or loss of exclusion keep the veto. A separate ordinary
+first-package observation still requires its own approval and cleanup.
+
+Host checks: `PYTHONPATH=tests python3.12 -B -m unittest test_current_baseline test_lease_recovery test_role_probe`.
+
 **Unenrolled guest preflight:** both configuration formats stop before the local
 lease and connection with `guest_original_resource_authority_unavailable`.
 The operator-issued selection records intent, not an independently verified

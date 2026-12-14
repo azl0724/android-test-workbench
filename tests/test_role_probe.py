@@ -186,6 +186,7 @@ pm() {
             io.appium.uiautomator2.server) uid=10001;;
             io.appium.uiautomator2.server.test) uid=10002;;
             workbench.diagnostics.observer) uid=10003;;
+            io.appium.settings) uid=10004;;
             *) return 1;;
         esac
         echo "package:$6 uid:$uid"
@@ -199,6 +200,7 @@ pm() {
             10001) name=io.appium.uiautomator2.server;;
             10002) name=io.appium.uiautomator2.server.test;;
             10003) name=workbench.diagnostics.observer;;
+            10004) name=io.appium.settings;;
             *) return 1;;
         esac
         case "$CASE" in
@@ -212,15 +214,23 @@ pm() {
     else return 1; fi
 }
 """
-        for initial in (True,False):
+        from scripts.review_current_baseline import QUERY, ROLES
+        for initial in (True,False,None):
             for case,code in [('healthy',0),('pm_failed',56),('bare',60),('wrong',60),('foreign',60),
                               ('shared',60),('extra',60),('duplicate',58),('busy',62),('unsupported',65)]:
+                if initial is None and case=='unsupported':continue  # no instrumentation
                 with self.subTest(initial=initial,case=case):
-                    script=commands+role_query(initial).removeprefix('shell,v2,raw:')
+                    query=QUERY.decode('ascii') if initial is None else role_query(initial)
+                    script=commands+query.removeprefix('shell,v2,raw:')
                     proc=subprocess.run(['/bin/sh'],input=script,text=True,capture_output=True,
                                         timeout=3,env={'PATH':'/usr/bin:/bin','CASE':case})
                     self.assertEqual(proc.returncode,code,proc.stderr)
                     if not code:
                         roles=(*HELPERS,_OBSERVER) if initial else HELPERS
+                        if initial is None:
+                            roles=ROLES
+                            expected=[10001,10002,10004,10003]
+                        else:
+                            expected=range(10001,10001+len(roles))
                         self.assertEqual(proc.stdout.splitlines(),[
-                            f'{role} {10001+i} 20 (NONEXISTENT)' for i,role in enumerate(roles)])
+                            f'{role} {uid} 20 (NONEXISTENT)' for uid,role in zip(expected,roles,strict=True)])
