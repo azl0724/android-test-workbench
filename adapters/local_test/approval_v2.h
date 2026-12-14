@@ -18,7 +18,11 @@ static int fields(const uint8_t *p, size_t n, const uint8_t challenge[32]) {
     return ms>0 && ms<=60000 && present(p+COMMIT,32) && present(p+COMMIT+32,32);
 }
 static int matches_current(const uint8_t *p, const uint8_t *record, size_t n) {
-    return n==BODY && !memcmp(record,"WBA2",4) && !memcmp(p+4,record+4,BODY-4);
+    return n==BODY && !memcmp(p,"WBC2",4) && !memcmp(record,"WBA2",4)
+        && !memcmp(p+4,record+4,BODY-4);
+}
+static int matches_certificate(const uint8_t *expected, const uint8_t *received, size_t n) {
+    return n==BODY && expected!=received && !memcmp(expected,received,BODY);
 }
 static int matches_grant(const uint8_t *p, const uint8_t digest[32],
                          const uint8_t *g, size_t n) {

@@ -42,6 +42,8 @@ int main(void) {
     fclose(f);
     memcpy(nonce,data+108,32);
     assert(fields(data,BODY,nonce) && matches_current(data,a,BODY) && matches_grant(data,d,g,GRANT));
+    assert(!matches_certificate(data,data,BODY));
+    assert(!matches_certificate(data,a,BODY-1));
     assert(!fields(data,BODY-1,nonce) && !matches_grant(data,d,g,GRANT-1));
     nonce[0]^=1;
     assert(!fields(data,BODY,nonce));
@@ -94,3 +96,86 @@ class Test {
         self.run_tool('javac', '-proc:none', '-d', '.', 'SystemClock.java',
                       SRC/'BootReviewV2.java', 'Test.java')
         self.run_tool('java', '-ea', '-cp', '.', 'workbench.runner.Test')
+
+
+def matrix():
+    # One identical byte stream for both implementations. Keep the original
+    # grant digest fixed when changing the incoming certificate, as on the Mac.
+    original = records()
+    yield 'baseline', original
+    for i in range(646):
+        changed = bytearray(original)
+        changed[i] ^= 1
+        yield f'byte-{i}', changed
+    for tag in (b'WBC1', b'WBA2', b'WBR2'):
+        yield tag.decode(), tag + original[4:]
+    for offset in (0, 273):
+        for start, end in ((4,12), (12,44), (44,76), (76,108), (108,140),
+                           (140,144), (144,209), (209,273)):
+            changed = bytearray(original)
+            changed[offset+start:offset+end] = bytes(end-start)
+            yield f'blank-{offset+start}', changed
+    yield 'blank-grant-digest', original[:550] + bytes(32) + original[582:]
+
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in ('cc', 'javac', 'java')),
+                     'requires C compiler and JDK')
+class CrossReview(unittest.TestCase):
+    def test_same_structural_verdict(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cases = dict(matrix())
+            self.assertEqual(len(cases), 667)
+            (root/'cases').write_bytes(b''.join(cases.values()))
+            (root/'probe.c').write_text("""
+#include "approval_v2.h"
+#include <stdio.h>
+int main(void) {
+    uint8_t row[678], expected[BODY];
+    FILE *input=fopen("cases","rb");
+    if (!input) return 2;
+    while (fread(row,1,sizeof row,input)==sizeof row) {
+        const uint8_t *current=row+BODY, *grant=current+BODY;
+        memcpy(expected,current,BODY);
+        expected[2]='C';
+        int ok=!memcmp(current,"WBA2",4) && fields(expected,BODY,expected+108)
+            && matches_current(expected,current,BODY)
+            && matches_certificate(expected,row,BODY)
+            && matches_grant(expected,grant+GRANT,grant,GRANT);
+        putchar(ok ? '1' : '0');
+    }
+    return fclose(input);
+}
+""")
+            (root/'SystemClock.java').write_text("""
+package android.os;
+public final class SystemClock {
+    public static long elapsedRealtimeNanos() { throw new AssertionError(); }
+}
+""")
+            (root/'Probe.java').write_text("""
+package workbench.runner;
+import java.io.*;
+class Probe {
+    public static void main(String[] args) throws Exception {
+        try (DataInputStream in=new DataInputStream(new FileInputStream("cases"))) {
+            byte[] c=new byte[273], a=new byte[273], g=new byte[100], digest=new byte[32];
+            for (int i=0; i<667; ++i) {
+                in.readFully(c); in.readFully(a); in.readFully(g); in.readFully(digest);
+                System.out.print(BootReviewV2.bound(c,a,g) ? '1' : '0');
+            }
+            if (in.read()!=-1) throw new AssertionError();
+        }
+    }
+}
+""")
+            def run(*args):
+                return subprocess.check_output(args, cwd=root, timeout=30).decode()
+            run('cc', '-std=c11', '-I', SRC, 'probe.c', '-o', 'probe')
+            run('javac', '-proc:none', '-d', '.', 'SystemClock.java',
+                SRC/'BootReviewV2.java', 'Probe.java')
+            native = run('./probe')
+            android = run('java', '-cp', '.', 'workbench.runner.Probe')
+            self.assertEqual(android, '1' + '0'*666)
+            self.assertEqual(len(native), len(android))
+            self.assertEqual([label for label, a, b in zip(cases, native, android) if a != b], [])

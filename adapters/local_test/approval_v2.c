@@ -65,7 +65,7 @@ static void hex(const uint8_t *p, char out[65]) {
 // This is a local human comparison, NOT the independent authorization.
 // Only a matching, separately issued WBA2 may reach this point.
 static int review(const Roots *roots) {
-    uint8_t challenge[32], current[BODY], cert[BODY], grant[GRANT], digest[32];
+    uint8_t challenge[32], current[BODY], expected[BODY], received[BODY], grant[GRANT], digest[32];
     uint64_t start=clock_ns();
     if (SecRandomCopyBytes(kSecRandomDefault,32,challenge)!=errSecSuccess) return 0;
     char text[65];
@@ -74,21 +74,21 @@ static int review(const Roots *roots) {
     fflush(stdout);
     if (!read_record(stdin,current,BODY,roots->current) || memcmp(current,"WBA2",4)) return 0;
     // Reconstruct the sole permissible certificate BEFORE the manual review.
-    memcpy(cert,current,BODY);
-    cert[2]='C';
-    if (!fields(cert,BODY,challenge) ||
-        !memcmp(cert+OWNER,roots->current,POINT) ||
-        !memcmp(cert+OWNER,roots->approval,POINT)) return 0;
-    uint64_t ms=(uint64_t)cert[140]<<24 | cert[141]<<16 | cert[142]<<8 | cert[143];
+    memcpy(expected,current,BODY);
+    expected[2]='C';
+    if (!matches_current(expected,current,BODY) || !fields(expected,BODY,challenge) ||
+        !memcmp(expected+OWNER,roots->current,POINT) ||
+        !memcmp(expected+OWNER,roots->approval,POINT)) return 0;
+    uint64_t ms=(uint64_t)expected[140]<<24 | expected[141]<<16 | expected[142]<<8 | expected[143];
     uint64_t end=start+ms*1000000;
-    CC_SHA256(cert,BODY,digest);
+    CC_SHA256(expected,BODY,digest);
     if (clock_ns()>=end) return 0;
     FILE *tty=fopen("/dev/tty","r+");
     if (!tty) return 0;
     char answer[68];
-    hex(cert+12,text);
+    hex(expected+12,text);
     fprintf(tty,"Local review only. Manifest SHA256: %s\n",text);
-    hex(cert+44,text);
+    hex(expected+44,text);
     fprintf(tty,"Scope SHA256: %s\nEnter certificate SHA256 from independent record: ",text);
     fflush(tty);
     hex(digest,text);
@@ -97,10 +97,10 @@ static int review(const Roots *roots) {
     fclose(tty);
     if (!ok || !system_images() || clock_ns()>=end) return 0;
     // Only the independently approved boot key can certify this single body.
-    if (!read_record(stdin,cert,BODY,roots->approval) ||
-        !matches_current(cert,current,BODY) || clock_ns()>=end ||
-        !read_record(stdin,grant,GRANT,cert+OWNER) || fgetc(stdin)!=EOF ||
-        ferror(stdin) || !matches_grant(cert,digest,grant,GRANT)) return 0;
+    if (!read_record(stdin,received,BODY,roots->approval) ||
+        !matches_certificate(expected,received,BODY) || clock_ns()>=end ||
+        !read_record(stdin,grant,GRANT,expected+OWNER) || fgetc(stdin)!=EOF ||
+        ferror(stdin) || !matches_grant(expected,digest,grant,GRANT)) return 0;
     return system_images() && clock_ns()<end;
 }
 
