@@ -16,7 +16,7 @@ MODULES = ('__init__','helper_admission','guest_baseline','station_deployment',
            'station_receipt','device_lease','custody_server','custody_journal',
            'lifecycle_evidence','driver_runtime','mac_guest_preflight',
            'deployment_identity','owner_activation','custody_receiver','custody_issuer','custody_service',
-           'software_boot')
+           'software_boot','local_operator')
 
 
 def freeze(header, root=ROOT):

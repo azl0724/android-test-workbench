@@ -1,9 +1,11 @@
-"""Mac foreground ADB owner. No outbound connections or discovery.
+"""Mac foreground ADB owner. No discovery; default deny outbound.
 
 This is NOT a grant for an external listener, an Appium endpoint, or a way to
-turn a guest preflight into a session. Only the inherited listener is allowed.
+turn a guest preflight into a session. The listener is always inherited;
+only a redeemed operator-once transfer can scope a single outgoing peer.
 """
 import hashlib
+import tempfile
 import ipaddress
 import threading
 from dataclasses import dataclass
@@ -59,7 +61,7 @@ def _canonical_target(serial):
 
 
 def review_outbound_policy(serial, resource):
-    """Offline review text only. Never passed to the child or read from CLI."""
+    """Canonical single peer. Not authority to launch or select it."""
     target=_canonical_target(serial)
     check(hashlib.sha256(target.encode('ascii')).hexdigest()==resource,'owned_adb_target')
     return _POLICY+'(allow network-outbound (remote ip "'+target+'"))'
@@ -78,7 +80,7 @@ def _connect_once(sock, serial, guard, deadline):
 
 
 @contextmanager
-def host_owner(lease, platform_tools, deadline, *, sealed=False):
+def host_owner(lease, platform_tools, deadline, *, sealed=False, operator=None):
     """Offer bounded host operations on the pinned child's listener only."""
     check(sys.platform == 'darwin' and platform.machine() == 'arm64', 'owned_adb_platform')
     key = lease.verification_key
@@ -116,7 +118,18 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
         check(pool is not None or address[1] != 5037, 'owned_adb_listener')
         active()
         generation = ServiceGeneration()
-        command = ['/usr/bin/sandbox-exec', '-p', _POLICY, str(binary),
+        policy_args = ['-p', _POLICY]
+        if operator is not None:
+            from .local_operator import Transfer
+            check(sealed and type(operator) is Transfer, 'owned_adb_target')
+            # No private locator in process arguments or the application log.
+            tmp = stack.enter_context(tempfile.TemporaryDirectory())
+            path = Path(tmp)/'child.sb'
+            with path.open('xb') as stream:
+                os.fchmod(stream.fileno(),0o600)
+                stream.write(operator.policy)
+            policy_args = ['-f', str(path)]
+        command = ['/usr/bin/sandbox-exec', *policy_args, str(binary),
                    '-L', f'acceptfd:{fd}', 'server', 'nodaemon']
         child = None
         try:
@@ -126,11 +139,18 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
                 if pool:
                     pool.check_queue()
                 active()
-                child = subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
+                def launch():
+                    active()
+                    return subprocess.Popen(command, pass_fds=(fd,), close_fds=True, cwd='/',
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL,
                                          env=dict(HOME=str(home), ADB_USB='0', ADB_EMU='0',
                                                   ADB_MDNS='0', ADB_REJECT_KILL_SERVER='1'))
+                if operator is None:
+                    child=launch()
+                else:
+                    with operator.launch(lease,path,deadline):
+                        child=launch()
             finally:
                 lock.release()
             running = True

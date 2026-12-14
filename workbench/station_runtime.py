@@ -458,8 +458,8 @@ class IssuedTicket(OwnedTicket):
 
         if self._needs_activation and endpoint.initial is not None:
             # The original lease/console, sealed daemon and redeemed ticket
-            # are necessary even for initial transfer. No policy is enabled
-            # by this code; the child sandbox still denies outbound traffic.
+            # are necessary even for initial transfer. Only the explicitly
+            # enrolled operator profile can have a matching child allowance.
             endpoint.initial(serial,live,end,permit)
             require(dispatched is not None)
             # One separate write permit for tport. The endpoint has spent

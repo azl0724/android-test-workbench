@@ -78,7 +78,12 @@ def bound_run(serial,lease,prepared,limit,platform_tools,capabilities,*,runtime,
         reader=stack.enter_context(runtime.measurement_runtime(end,scratch))
         live()
         sealed=_peer_protocol(prepared)
-        with host_owner(lease,platform_tools,end,sealed=sealed) as endpoint:
+        launch={}
+        if sealed and coordinator and type(coordinator.plan.station) is _Deployment:
+            from .local_operator import Transfer, selected
+            if selected(coordinator.plan.station.grant):
+                launch['operator']=Transfer(coordinator,serial,end)
+        with host_owner(lease,platform_tools,end,sealed=sealed,**launch) as endpoint:
             if sealed:
                 from .owned_adb import _Endpoint
                 if type(endpoint) is not _Endpoint or endpoint.sealed is not True:

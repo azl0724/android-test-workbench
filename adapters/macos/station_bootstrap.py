@@ -75,6 +75,21 @@ if sys.argv[1:] == ['--check-build']:
     if probe.returncode or b'--route-a-candidate' not in probe.stdout:
         stop('station_builder_identity')
     print('isolated host; attended, release and station built-in; separate worker; no activation')
+elif ((len(sys.argv)==5 and sys.argv[1]=='--prepare-local-once') or
+      (len(sys.argv)==7 and sys.argv[1]=='--approve-local-once')):
+    from workbench.local_operator import source, approve
+    try:
+        binding=source(*map(Path,sys.argv[2:5]))
+        if sys.argv[1]=='--prepare-local-once':
+            print('candidate only; no approval or device access')
+            print('resource.sha256',binding[0])
+            print('grant',binding[2])
+        else:
+            print('operator current record',approve(binding,*map(Path,sys.argv[5:])))
+    except Exception as exc:
+        stop(str(exc) if str(exc) in ('operator_release_policy_missing','device_quarantined',
+                                     'device_busy','driver_station_enrollment_unverified')
+             else 'operator_input_or_confirmation_unverified')
 elif sys.argv[1:]==['--check-deployment']:
     import json
     from workbench.station_deployment import deployment_preflight

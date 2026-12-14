@@ -107,6 +107,11 @@ class Reservation:
         pem(self.point)
         self.commitments=digest(body)+digest(signature)
         self.expected=prefix(issuer.final,issuer.activation.id,self.commitments)
+        if hasattr(issuer,'operator'):
+            self.operator=issuer.operator
+            self.request=(body,signature)
+            issuer.activation.check(end)
+            return
         # The independent reviewer supplies the challenge. The request
         # contains no signature, secret, authorizing record or shell command.
         path=Path(journal).parent/('local-'+digest(self.expected).hex()+'.request')
@@ -122,6 +127,15 @@ class Reservation:
     def redeem(self, issuer, end):
         end=min(end,self.start+60)
         issuer.activation.check(end)
+        if hasattr(self,'operator'):
+            require(self.operator is issuer.operator)
+            data=self.operator.issue(issuer,self,*self.request,end)
+            cert,tail=check_pair(data,issuer.roots,self.expected,self.point,end)
+            require(not tail and cert[209:]==self.commitments)
+            return self._consume(issuer,end,cert,data,None)
+        return self._external(issuer,end)
+
+    def _external(self,issuer,end):
         while True:
             issuer.activation.check(end)
             require(issuer.lock.acquire(timeout=dep._budget(end)))
@@ -137,6 +151,9 @@ class Reservation:
         data=_measure(self.response,end,692)
         cert,tail=check_pair(data,issuer.roots,self.expected,self.point,end)
         require(not tail and cert[209:]==self.commitments and stamp==_stamp(self.response))
+        return self._consume(issuer,end,cert,data,stamp)
+
+    def _consume(self,issuer,end,cert,data,stamp):
         issuer.activation.check(end)
         body=grant_body(cert)
         require(issuer.lock.acquire(timeout=dep._budget(end)))
@@ -162,7 +179,10 @@ class Reservation:
         return cert
 
     def check(self,end):
-        require(self.stamp==_stamp(self.response))
+        if hasattr(self,'operator'):
+            self.operator.check(end)
+        else:
+            require(self.stamp==_stamp(self.response))
         dep._budget(min(end,self.start+60))
 
 

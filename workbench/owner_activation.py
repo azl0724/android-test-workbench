@@ -96,6 +96,8 @@ class Boot:
 
     def _current(self):
         self.final.current(self.end)
+        if hasattr(self,'operator'):
+            self.operator.check(self.end)
         if hasattr(self,'software'):
             self.software.check(self.end)
         if self.approval is not None:

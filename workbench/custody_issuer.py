@@ -62,8 +62,17 @@ class OwnerIssuer:
             hardware,self.create=hardware
             self.journal=_JOURNALS[policy]
         from .owner_activation import Boot
-        self.activation=Boot(self.final,release,end,software=bool(self.roots))
-        self.activation.await_approval(_JOURNALS[policy])
+        from .local_operator import Current, selected
+        if selected(grant):
+            from .software_boot import pem
+            _check(self.roots and self.roots[0] != self.roots[1])
+            self.operator=Current(self,hardware,end)
+            self.service_end=end=self.operator.end
+            self.activation=Boot(self.final,pem(self.roots[0]),end,software=True)
+            self.operator.activate(self.activation)
+        else:
+            self.activation=Boot(self.final,release,end,software=bool(self.roots))
+            self.activation.await_approval(_JOURNALS[policy])
         self.activation.check(end)
         self.hardware = hardware(tag,self.point)
         dep._budget(end)
