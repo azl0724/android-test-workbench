@@ -17,7 +17,7 @@ class RunnerSourceTests(unittest.TestCase):
     def test_pinned_overlay(self):
         dest = build.prepare(self.out)
         self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                         ['PeerWire.java','RunnerLedger.java','RunnerLink.java','RunnerSource.java'])
+                         ['Discovery.java','PeerWire.java','RunnerEntry.java','RunnerLedger.java','RunnerLink.java','RunnerSource.java'])
         for name,pins in build.PINS.items():
             self.assertEqual(build.digest(build.UPSTREAM/'app/src'/name),pins[0])
             self.assertEqual(build.digest(self.out/'server/app/src'/name),pins[1])

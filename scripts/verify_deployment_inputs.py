@@ -33,7 +33,28 @@ def android_set(rows):
             require(row[1] not in {b.sha256 for b in _BUILDS})
         if i==2:
             require(row[1:]==[_BUILDS[i].sha256,_BUILDS[i].artifact_signer])
-    require(len({r[1] for r in rows})==4 and rows[0][2]==rows[1][2])
+    require(len({r[1] for r in rows})==4 and rows[0][2]==rows[1][2]==rows[3][2])
+
+
+DISCOVERY = 'workbench.diagnostics.observer.permission.DISCOVER'
+
+
+def check_discovery(role, tree):
+    """Check the fixed aapt2 XML tree independently of the signing relation."""
+    nodes = re.split(r'(?m)^ *E: ',tree)[1:]
+    declarations = [node for node in nodes if
+                    'android:name(0x01010003)="' + DISCOVERY + '"' in node]
+    if role in ('settings','server-test'):
+        require(not declarations)
+        return
+    require(len(declarations)==1)
+    entry, = declarations
+    require('android:maxSdkVersion' not in entry)
+    if role == 'observer':
+        require(entry.startswith('permission ') and
+                re.findall(r'android:protectionLevel\(0x01010009\)=(\S+)',entry)==['0x00000002'])
+    else:
+        require(role=='server' and entry.startswith('uses-permission '))
 
 
 def verify(root,sdk,java):
@@ -82,6 +103,7 @@ def verify(root,sdk,java):
         apk=track(name+'.apk')
         info=output(tools/'aapt2','dump','badging',apk)
         pkg,=re.findall(r"^package: name='([^']+)'",info,re.M)
+        check_discovery(name,output(tools/'aapt2','dump','xmltree','--file','AndroidManifest.xml',apk))
         cert=output(tools/'apksigner','verify','--print-certs',apk)
         signer,=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$',cert,re.M)
         rows.append([pkg,stamps[apk][0],signer])

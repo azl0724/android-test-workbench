@@ -234,6 +234,13 @@ public final class ObserverService extends Service {
         // Only the in-process owner keeps the original Bundle. The runner
         // gets a parcel, never this local handle. No wait on Binder under the
         // binding monitor. The inbox enforces order and token + session identity.
+        Context discoveryContext() { return app; }
+        long discoveryDeadline() { return end; }
+        boolean discoveryLive() { return !closed && now() < end; }
+        void pinDiscovery(Bundle original, int uid, int pid, IBinder token) {
+            observe(original, source -> { source.pinDiscovery(uid,pid,token); return null; });
+        }
+
         private <T> T observe(Bundle original, java.util.function.Function<ObserverInbox,T> event) {
             try {
                 ObserverInbox source;

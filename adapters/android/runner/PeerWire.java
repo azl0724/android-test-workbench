@@ -72,7 +72,12 @@ final class PeerWire {
     static void caller(Context context, String local, String remote, long end) {
         require(Build.VERSION.SDK_INT >= 29 && now() < end
                 && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0)));
-        int uid = Binder.getCallingUidOrThrow();
+        verifyPeer(context,local,remote,Binder.getCallingUidOrThrow(),end);
+    }
+
+    static void verifyPeer(Context context, String local, String remote, int uid, long end) {
+        require(Build.VERSION.SDK_INT >= 29 && now() < end
+                && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(0)));
         require(uid != Process.myUid() && Process.myUserHandle().equals(UserHandle.getUserHandleForUid(uid)));
         try {
             PackageManager pm = context.getPackageManager();
@@ -91,7 +96,7 @@ final class PeerWire {
             data.writeInterfaceToken(KEY);
             data.writeStrongBinder(token);
             data.writeLong(end);
-            if (code != HELLO) data.writeStrongBinder(proof);
+            if (code != HELLO || proof != null) data.writeStrongBinder(proof);
             if (sample != null) {
                 data.writeInt(sample.fact.ordinal());
                 data.writeLong(sample.at);

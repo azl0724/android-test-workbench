@@ -20,11 +20,15 @@ final class RunnerLink extends Binder {
     private IBinder invitation;
 
     RunnerLink(Instrumentation runner, Bundle args) {
+        this(runner,args,null);
+    }
+
+    RunnerLink(Instrumentation runner, Bundle args, IBinder replyToken) {
         this.runner = runner;
         inbox = args.getBinder(KEY);
         end = args.getLong(KEY + ".end", 0);
         try {
-            send(inbox, HELLO, this, end, null, null);
+            send(inbox, HELLO, this, end, replyToken, null);
             require(proof.await(Math.min(end - now(), TimeUnit.SECONDS.toNanos(5)), TimeUnit.NANOSECONDS));
             synchronized (this) { require(proved && now() < end); }
         } catch (InterruptedException interrupted) {

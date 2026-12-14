@@ -24,12 +24,16 @@ public final class RunnerSource implements AutoCloseable {
         ledger = new RunnerLedger(runner, server, SystemClock.elapsedRealtimeNanos());
     }
 
-    public static RunnerSource enter(Instrumentation runner, Object server, Bundle args) {
+    static RunnerSource enter(Instrumentation runner, Object server, Bundle args) {
+        return enter(runner,server,args,null);
+    }
+
+    static RunnerSource enter(Instrumentation runner, Object server, Bundle args, IBinder replyToken) {
         synchronized (RunnerSource.class) {
             if (spent) throw new IllegalStateException("runner_entry_spent");
             spent = true;
         }
-        RunnerLink link = new RunnerLink(runner, args);
+        RunnerLink link = new RunnerLink(runner, args, replyToken);
         RunnerSource scope = new RunnerSource(runner, server, link);
         synchronized (RunnerSource.class) { current = scope; }
         return scope;

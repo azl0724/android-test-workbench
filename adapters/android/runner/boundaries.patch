@@ -20,7 +20,7 @@
 -        if (shutdownLatch != null) {
 -            shutdownLatch.await();
 +        ServerInstrumentation server = ServerInstrumentation.getInstance();
-+        try (RunnerSource scope = RunnerSource.enter(getInstrumentation(), server, androidx.test.platform.app.InstrumentationRegistry.getArguments())) {
++        try (RunnerSource scope = workbench.runner.RunnerEntry.enter(getInstrumentation(), server, androidx.test.platform.app.InstrumentationRegistry.getArguments())) {
 +            try {
 +                server.startOwned(scope);
 +                scope.awaitBinding(server, server::httpBound);
@@ -494,3 +494,14 @@
      public void stop() {
          webServer.stop();
      }
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -8,6 +8,7 @@
+     https://github.com/appium/appium/issues/17679
+     -->
+-
++
++    <uses-permission android:name="workbench.diagnostics.observer.permission.DISCOVER" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.WAKE_LOCK" />

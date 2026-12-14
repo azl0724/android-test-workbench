@@ -10,6 +10,9 @@ UPSTREAM = ROOT / "references/appium-android/packages/uiautomator2-server"
 SOURCE = ROOT / "adapters/android/runner"
 HANDLERS = "main/java/io/appium/uiautomator2/handler/"
 PINS = {
+    "main/AndroidManifest.xml": (
+        "90da7fc65782e065d6d13d51413075343ccf72c7894298a8a99caaaa8edc9ddf",
+        "1c25fd5f9eb8ec28d93b8ba7919a6a825ac3923a71b7ca590e86ff66eeb981aa"),
     "main/java/io/appium/uiautomator2/server/AndroidServer.java": (
         "055e8c9f68ff57ac26aa58a06170af86a481d48a8757db50869a8609ec90d228",
         "967564d48ca183157efa1e1fcaf9b68f0b724dd4ce27645991e915e15c9b1f24"),
@@ -18,7 +21,7 @@ PINS = {
         "d38be0f9b56d5d148aaed7c2a685a9d34c94835549390ee0610e758a6698fc6b"),
     "androidTestServer/java/io/appium/uiautomator2/server/test/AppiumUiAutomator2Server.java": (
         "94f55733d2de0f12d21a40543f76ba586500ad29e3e689f615d74da7e5deec51",
-        "bc8a03fe50323403e67c9bf675ec365e5d0c8b419edb816239e45a59dba51717"),
+        "31d38b90c7e5fd7018bd5811af0331b600527dc5ab3edc100e9637c9e7b1cde2"),
     "main/java/io/appium/uiautomator2/model/settings/Settings.java": (
         "cbf74b952c3dbf083c4e479dbeb1b0c1f4fcf5cd7b81d609db149cf902a2584f",
         "81363fdbc909bf10c9e86c3a6b4cbbb5e412737afbe083abfdfa64a5721580ba"),
@@ -63,6 +66,8 @@ def prepare(out):
     dest.mkdir(parents=True)
     for name in ('RunnerLedger.java', 'RunnerSource.java', 'PeerWire.java', 'RunnerLink.java'):
         shutil.copyfile(SOURCE / name, dest / name)
+    for name in ('Discovery.java', 'RunnerEntry.java'):
+        shutil.copyfile(SOURCE/'discovery'/name, dest/name)
     return dest
 
 
@@ -90,7 +95,8 @@ def compile_observer(out, sdk, *, service=False, measure=digest):
                     SOURCE/'ObserverCorrelation.java', SOURCE/'ObserverInbox.java',
                     SOURCE/'PeerWire.java', SOURCE/'RunnerLedger.java',
                     SOURCE/'HandoffState.java',
-                    *([base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java',
+                    *([SOURCE/'discovery/Discovery.java', SOURCE/'discovery/ObserverDiscovery.java',
+                       base/'observer/ObserverService.java',base/'observer/RunnerRecipient.java',
                        base/'observer/RedemptionProof.java',base/'observer/ObserverActivation.java',
                        base/'observer/ObserverApplication.java',base/'observer/ActivationDelivery.java']
                       if service else [])],check=True,timeout=60)

@@ -25,6 +25,16 @@ final class ObserverInbox extends Binder implements AutoCloseable {
     private String created, deleted, secondChallenge;
     private IBinder callback;
 
+    private volatile IBinder discovery;
+    private int runnerUid, runnerPid;
+
+    synchronized void pinDiscovery(int uid, int pid, IBinder token) {
+        require(discovery == null && pid > 0 && token != null && !(token instanceof Binder));
+        runnerUid = uid;
+        runnerPid = pid;
+        discovery = token;
+    }
+
     ObserverInbox(Context owner, long deadline) {
         context = owner.getApplicationContext();
         attempt = new ObservationAttempt(context, deadline);
@@ -73,6 +83,13 @@ final class ObserverInbox extends Binder implements AutoCloseable {
             IBinder token = data.readStrongBinder();
             require(token != null && !(token instanceof Binder) && data.readLong() == end);
             caller(context, OBSERVER, SERVER, end);
+            IBinder pinned = discovery;
+            if (pinned != null) {
+                require(Binder.getCallingUidOrThrow() == runnerUid);
+                // HELLO is one-way. Only synchronous calls carry a reliable PID.
+                if (code == HELLO) require(data.readStrongBinder() == pinned);
+                else require(Binder.getCallingPid() == runnerPid);
+            }
             if (code == HELLO) {
                 require(data.dataAvail() == 0);
                 long at = now();

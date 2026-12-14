@@ -13,19 +13,21 @@ NS = '{http://schemas.android.com/apk/res/android}'
 
 
 class ObserverApkTests(unittest.TestCase):
-    def check_manifest(self, root):
+    def check_manifest(self, root, level='signature'):
         self.assertEqual(root.get('package'),'workbench.diagnostics.observer')
         self.assertNotIn(NS+'sharedUserId',root.attrib)
-        self.assertEqual([node.tag for node in root],['uses-sdk','queries','application'])
+        self.assertEqual([node.tag for node in root],['uses-sdk','queries','permission','application'])
+        self.assertEqual(root[2].attrib,{NS+'name':'workbench.diagnostics.observer.permission.DISCOVER',
+                                        NS+'protectionLevel':level})
         self.assertEqual(root[0].attrib,{NS+'minSdkVersion':'29',NS+'targetSdkVersion':'34'})
         self.assertEqual([(item.tag,item.attrib) for item in root[1]],
                          [('package',{NS+'name':name}) for name in (
                              'io.appium.uiautomator2.server','io.appium.uiautomator2.server.test',
                              'io.appium.settings')])
-        self.assertEqual([(child.tag,child.attrib,list(child)) for child in root[2]],
+        self.assertEqual([(child.tag,child.attrib,list(child)) for child in root[3]],
                          [('service',{NS+'name':'workbench.runner.ObserverService',
                                       NS+'exported':'false',NS+'stopWithTask':'true'},[])])
-        self.assertEqual(root[2].attrib,{NS+'name':'workbench.runner.ObserverApplication',
+        self.assertEqual(root[3].attrib,{NS+'name':'workbench.runner.ObserverApplication',
                                         NS+'testOnly':'true',NS+'debuggable':'false',
                                         NS+'allowBackup':'false',NS+'usesCleartextTraffic':'false'})
 
@@ -42,7 +44,7 @@ class ObserverApkTests(unittest.TestCase):
             build(root/'one',sdk)
         self.assertEqual(apk.read_bytes(),build(root/'two',sdk).read_bytes())
         self.check_manifest(ET.fromstring(subprocess.check_output(
-            [analyzer,'manifest','print',apk],timeout=30)))
+            [analyzer,'manifest','print',apk],timeout=30)), '0x2')
         with zipfile.ZipFile(apk) as archive:
             self.assertEqual(sorted(archive.namelist()),
                              ['AndroidManifest.xml','classes.dex','resources.arsc'])
@@ -58,6 +60,7 @@ class ObserverApkTests(unittest.TestCase):
         self.assertTrue({'workbench.runner.ObserverApplication','workbench.runner.ObserverApplication$Attempt',
                          'workbench.runner.ObserverApplication$Attempt$Ingress',
                          'workbench.runner.ActivationDelivery',
+                         'workbench.runner.ObserverDiscovery','workbench.runner.Discovery',
                          'workbench.runner.ActivationDelivery$Observation',
                          'workbench.runner.ObserverService','workbench.runner.ObserverService$Binding',
                          'workbench.runner.ObserverInbox','workbench.runner.ObserverCorrelation',

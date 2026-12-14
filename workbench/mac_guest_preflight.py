@@ -4,7 +4,6 @@ import errno
 from contextlib import closing,ExitStack
 import json
 import os
-import re
 from pathlib import Path
 import select
 import socket
@@ -12,10 +11,9 @@ import struct
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
 
 from .device_lease import DeviceLease
-from .driver_runtime import tree_digest, _tree_digest
+from .driver_runtime import RuntimeMismatch, verify_platform_payload
 from .guest_baseline import GuestBaselineError, LockedGuestBaseline, ServiceGeneration, _remaining, _recv, _service, wire_guard
 
 
@@ -75,38 +73,10 @@ def _platform_pin():
 
 
 def _verify_platform(platform, pin):
-    if tree_digest(platform)==pin:
-        return
-    # Only non-executable SDK inventory may be outside the frozen payload.
-    # The installed directory digest is never used as a new trust root.
-    check(_tree_digest(platform,sdk_inventory=True)==pin,'guest_toolchain_pin')
-    with (platform/'package.xml').open('rb') as inventory:
-        raw=inventory.read(65537)
-    check(len(raw)<=65536 and b'<!' not in raw and b'\x00' not in raw,'guest_toolchain_metadata')
     try:
-        root=ET.fromstring(raw)
-        def named(node,name):
-            return [child for child in node.iter() if child.tag.split('}')[-1]==name]
-        pkg,=named(root,'localPackage')
-        rev,=named(root,'revision')
-        parts=list(rev)
-        check(pkg in list(root) and rev in list(pkg) and not rev.attrib
-              and not (rev.text or '').strip() and
-              [x.tag for x in parts]==['major','minor','micro'] and
-              all(not x.attrib and not len(x) and not (x.tail or '').strip()
-                  and re.fullmatch(r'0|[1-9][0-9]*',x.text or '') for x in parts),
-              'guest_toolchain_metadata')
-        revision='.'.join(x.text for x in parts)
-        lines=(platform/'source.properties').read_text(encoding='utf-8').splitlines()
-        check(pkg.get('path')=='platform-tools' and pkg.get('obsolete')=='false' and
-              [s for s in lines if s.strip().startswith('Pkg.Revision')]==['Pkg.Revision='+revision],
-              'guest_toolchain_metadata')
-    except (ET.ParseError,ValueError) as exc:
-        raise GuestBaselineError('guest_toolchain_metadata') from exc
-    result=subprocess.run(['/usr/bin/codesign','--verify','--strict','--all-architectures',
-        '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "adb"',
-        str(platform/'adb')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
-    check(result.returncode==0,'guest_toolchain_signature')
+        verify_platform_payload(platform, pin)
+    except RuntimeMismatch as exc:
+        raise GuestBaselineError(str(exc)) from exc
 
 
 _LOCAL_PEER=('127.0.0.1',5037)

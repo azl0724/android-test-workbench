@@ -4,6 +4,7 @@ No arbitrary server URL or inherited Node/Appium configuration is admitted.
 Device scope, SDK tools, lifecycle and transport budgets remain separate gates.
 """
 import hashlib
+import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from types import SimpleNamespace
 from http.client import HTTPConnection
@@ -295,6 +296,65 @@ def require_owned_downstream(runtime, capabilities, end, *, bridge=None, reader=
     raise RuntimeMismatch('driver_downstream_transport_unbound')
 
 
+def verify_platform_payload(platform, pin):
+    """Verify the physical tree; return measured (installed, payload) digests."""
+    root = platform.resolve(strict=True)
+    installed = tree_digest(root)
+    if installed == pin:
+        return installed, installed
+
+    def check(condition, reason):
+        if not condition:
+            raise RuntimeMismatch(reason)
+
+    payload = _tree_digest(root, sdk_inventory=True)
+    check(payload == pin, 'guest_toolchain_pin')
+    # Only this root-level record may be external to the pinned payload.
+    meta = root/'package.xml'
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(meta, flags), 'rb') as inventory:
+        stamp = os.fstat(inventory.fileno())
+        check(stat.S_ISREG(stamp.st_mode) and not stamp.st_mode & 0o111
+              and 0 < stamp.st_size <= 65536, 'guest_toolchain_metadata')
+        raw = inventory.read(65537)
+    check(len(raw) == stamp.st_size and b'<!' not in raw and b'\x00' not in raw,
+          'guest_toolchain_metadata')
+    try:
+        xml=ET.fromstring(raw)
+        def named(node,name):
+            return [child for child in node.iter() if child.tag.split('}')[-1]==name]
+        pkg,=named(xml,'localPackage')
+        rev,=named(xml,'revision')
+        parts=list(rev)
+        check(pkg in list(xml) and rev in list(pkg) and not rev.attrib
+              and not (rev.text or '').strip() and
+              [x.tag for x in parts]==['major','minor','micro'] and
+              all(not x.attrib and not len(x) and not (x.tail or '').strip()
+                  and re.fullmatch(r'0|[1-9][0-9]*',x.text or '') for x in parts),
+              'guest_toolchain_metadata')
+        revision='.'.join(x.text for x in parts)
+        lines=(root/'source.properties').read_text(encoding='utf-8').splitlines()
+        check(pkg.get('path')=='platform-tools' and pkg.get('obsolete')=='false' and
+              [s for s in lines if s.strip().startswith('Pkg.Revision')]==['Pkg.Revision='+revision],
+              'guest_toolchain_metadata')
+    except (ET.ParseError,ValueError,LookupError) as exc:
+        raise RuntimeMismatch('guest_toolchain_metadata') from exc
+    try:
+        result = subprocess.run([
+            '/usr/bin/codesign', '--verify', '--strict', '--all-architectures',
+            '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "adb"',
+            str(root/'adb')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeMismatch('guest_toolchain_signature') from exc
+    check(result.returncode == 0, 'guest_toolchain_signature')
+    # codesign is an external wait. Reject a stale check or a switched SDK link.
+    check(_tree_digest(root, sdk_inventory=True) == payload
+          and tree_digest(root) == installed and platform.resolve(strict=True) == root
+          and os.path.samestat(stamp, meta.lstat()) and digest(meta) == hashlib.sha256(raw).hexdigest(),
+          'guest_toolchain_pin')
+    return installed, payload
+
+
 def toolchain_identity(sdk, java):
     """Bind complete SDK/JDK contents, including executable modes and links.
 
@@ -316,8 +376,14 @@ def toolchain_identity(sdk, java):
 def verify_toolchain(sdk, java):
     expected = json.loads(Path(__file__).with_name("driver_toolchain_pin.json").read_text())
     actual = toolchain_identity(sdk, java)
-    if actual != expected:
+    if actual == expected:
+        return actual
+    installed, payload = verify_platform_payload(
+        Path(sdk)/"platform-tools", expected["sdk"]["platform-tools"])
+    compared = {**actual, "sdk": {**actual["sdk"], "platform-tools": payload}}
+    if installed != actual["sdk"]["platform-tools"] or compared != expected:
         raise RuntimeMismatch("toolchain_code_drift")
+    # Preserve the actual installed digest (including inventory) for receipts.
     return actual
 
 
