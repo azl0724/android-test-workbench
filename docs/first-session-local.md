@@ -15,9 +15,17 @@ No existing quarantine is cleared by building, registering or confirming it.
   private key stays local, at the existing operator-directory layout next to
   the executable (`local-first-keys/issuer`); only the native issuer opens it.
   There is no path/key argument in run. No keys are created by these steps.
+* For offline first-only preparation use a new private directory with
+  `python3.12 -I -S scripts/stage_operator_build.py prepare-first CONFIG JOURNAL RECEIPT DIR`,
+  then the same program with `candidate-first CONFIG JOURNAL RECEIPT DIR RUNTIME_JSON`.
+  The private runtime JSON contains only the five absolute paths runtime,
+  candidate, node, sdk and java. This alternative to interactive field entry
+  pins the verified runtime and lets the OS choose one loopback port. The
+  port is released immediately after pairing and must be checked again under
+  the real lease. This neither approves a site nor confirms a session.
 * Only after exact review and actual authorized signing: private
   `DEST/first-session` holds CONFIG, JOURNAL and RECEIPT from the original
-  confirmed resource read, the paired PROFILE and TASK from bind-first,
+  confirmed resource read, the paired PROFILE and TASK from bind-first or candidate-first,
   issuer.pem and installed-set.json. The latter is a JSON array of positive
   deployment epoch and four ordered [package, final APK SHA256, certificate
   SHA256] rows: server, server.test, Settings and Observer. Use the actual

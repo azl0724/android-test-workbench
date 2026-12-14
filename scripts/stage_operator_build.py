@@ -73,7 +73,7 @@ def bind_pair(directory, binding, serial, *, runtime, port, home, navigation):
     return intent
 
 
-def bind_at_console(directory, binding, config):
+def _preparation_serial(config):
     from workbench.reader_config import load, PACKAGE
     from workbench.device_lease import DeviceLease, LeaseBlocked, operator_root
     serial=load(config,PACKAGE)[0]['serial']
@@ -85,6 +85,31 @@ def bind_at_console(directory, binding, config):
         # The files are not grants. Keep the actual veto at confirmation and
         # lease acquisition, independent of offline candidate preparation.
         print('device_quarantined: offline preparation only',file=sys.stderr)
+    return serial
+
+
+def candidate_first(directory, binding, config, runtime_file):
+    """Preselect one non-listening local port. No grant or persistent reservation."""
+    import socket
+    from workbench.driver_entry import read_json
+    from workbench.local_first import _idle
+    check(op.first_grant(binding[2]))
+    serial=_preparation_serial(config)
+    runtime=read_json(runtime_file,private=True)
+    check(type(runtime) is dict and set(runtime)=={'runtime','candidate','node','sdk','java'}
+          and all(type(v) is str and Path(v).is_absolute() for v in runtime.values()))
+    # No reuse, connect, listen, forwarding query, or search for another port.
+    # The real session must reacquire and check conflicts under DeviceLease.
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as held:
+        held.bind(('127.0.0.1',0))
+        address,port=held.getsockname()
+        check(address=='127.0.0.1' and 1024<=port<=65535 and port not in (4723,5037))
+        _idle(port,time.monotonic()+2)
+        return bind_pair(directory,binding,serial,runtime=runtime,port=port,home=[],navigation=[])
+
+
+def bind_at_console(directory, binding, config):
+    serial=_preparation_serial(config)
     if not (sys.stdin.isatty() and sys.stdout.isatty() and os.tcgetpgrp(0)==os.getpgrp()):
         raise ValueError('operator_field_console_required')
     runtime={k:input(k+' absolute path: ') for k in ('runtime','candidate','node','sdk','java')}
@@ -175,7 +200,7 @@ def overlay(out, records):
 
 
 def main(args):
-    if len(args) not in (5,7):
+    if len(args) not in (5,7) and not (len(args)==6 and args[0]=='candidate-first'):
         raise ValueError('operator_build_arguments')
     mode,config,journal,receipt,folder=args[:5]
     initial=mode.endswith('-first')
@@ -187,6 +212,9 @@ def main(args):
     if mode=='prepare' and len(args)==5:
         prepare(folder,binding)
         print('private selection prepared; not approved')
+    elif mode=='candidate' and initial and len(args)==6:
+        candidate_first(folder,binding,Path(config),Path(args[5]))
+        print('private observation candidate only; port released; not approved')
     elif mode=='bind' and len(args)==5:
         print('private candidate only; not approved:',bind_at_console(folder,binding,Path(config)))
     elif mode=='measure' and len(args)==5:
@@ -208,7 +236,7 @@ if __name__=='__main__':
         sys.exit(2)
     except ValueError as exc:
         print(str(exc) if str(exc) in ('device_quarantined','device_busy','lease_state_missing',
-                                      'operator_field_console_required')
+                                      'operator_field_console_required','local_listener_busy_or_unknown')
               else 'operator_build_unverified',file=sys.stderr)
         sys.exit(2)
     except Exception:

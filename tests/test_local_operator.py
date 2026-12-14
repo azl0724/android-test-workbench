@@ -107,6 +107,35 @@ class OperatorTests(unittest.TestCase):
             with self.assertRaises(ValueError):action()
         self.confirm.assert_not_called()
 
+    def test_offline_first_preselects_only_and_rechecks_original_inputs(self):
+        from scripts import stage_operator_build as stage
+        from workbench import device_lease,reader_config
+        folder=self.f.root/'preselect'
+        binding=(*self.binding[:2],op.FIRST_PREFIX+'a'*64)
+        stage.prepare(folder,binding)
+        runtime=folder/'paths'
+        op._publish(runtime,dep._encode(self.f.profile['runtime']))
+        with patch.object(reader_config,'load',return_value=(self.f.profile,{})), \
+             patch.object(device_lease,'operator_root',return_value=self.f.root), \
+             patch('workbench.local_first._idle') as idle:
+            with self.assertRaises(ValueError):
+                stage.candidate_first(folder,self.binding,None,runtime)
+            idle.assert_not_called()
+            idle.side_effect=ValueError('local_listener_busy_or_unknown')
+            with self.assertRaisesRegex(ValueError,'local_listener_busy_or_unknown'):
+                stage.candidate_first(folder,binding,None,runtime)
+            self.assertFalse((folder/'PROFILE').exists())
+            idle.side_effect=None
+            intent=stage.candidate_first(folder,binding,None,runtime)
+            profile,actual=op.inputs(binding,folder/'PROFILE',folder/'TASK')
+            self.assertEqual(intent,actual)
+            self.assertEqual(profile['system_port'],idle.call_args.args[0])
+            self.assertNotIn(profile['system_port'],(0,4723,5037))
+            self.assertEqual(profile['_invocation']['exploration'],[1,0,0])
+            self.assertEqual(profile['allowed_operations'],['session','observe','cleanup'])
+            self.assertFalse((folder/'current.json').exists())
+            self.confirm.assert_not_called()
+
     def test_expiration_and_changed_epoch(self):
         self.approve()
         self.final.epoch += 1
