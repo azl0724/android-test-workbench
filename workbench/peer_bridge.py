@@ -36,7 +36,8 @@ _OBSERVER='workbench.diagnostics.observer'
 # last newline inside a sentinel so extra blank lines are not trimmed.
 _UID_READ=r"""
 for package in {packages}; do
-    line=$(pm list packages -U --user 0 "$package" | grep -F "package:$package uid:") || exit 56
+    packages=$(pm list packages -U --user 0 "$package") || exit 56
+    line=$(printf '%s\n' "$packages" | grep -F "package:$package uid:") || exit 56
     number=${{line##*uid:}}
     case "$number" in ''|*[!0-9]*) exit 57;; esac
     [ "$line" = "package:$package uid:$number" ] || exit 58
@@ -237,7 +238,7 @@ class PeerBridge:
             with current():
                 pass
             with endpoint.measurement(held, end, cleanup=exiting) as (sock, identity):
-                def send(target, frame, limit):
+                def send(target, frame, limit, *, idle=False):
                     target.setblocking(False)
                     with current():
                         identity()
@@ -249,13 +250,15 @@ class PeerBridge:
                         endpoint.generation.check_live()
                         owner.authority.check_live()
                         _remaining(limit)
+                        if idle:
+                            ticket.raw.port.drain.claim_idle(limit)
                         _require(target.send(frame) == len(frame))
                 _service(sock, 'host:tport:serial:' + self.serial, end, send)
                 _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
                 from .station_exchange import _BoundReservation
                 from .station_runtime import IssuedTicket
                 if type(ticket) is IssuedTicket and type(ticket.raw) is _BoundReservation:
-                    _service(sock,role_query(False),end,send)
+                    _service(sock,role_query(False),end,lambda *args: send(*args,idle=exiting))
                     samples=role_read(sock,end,False)
                     identity()
                     with current():
@@ -466,6 +469,15 @@ class PeerBridge:
                         ticket.bootstrap.check(endpoint,held,tid,limit)
                         if ticket._needs_activation:
                             _require(len(ticket.bootstrap.streams)==3)
+                        # The final identity read may outlive the Observer.
+                        # Recheck its original reader and duplex under commit.
+                        from .station_exchange import _BoundReservation
+                        if type(ticket.raw) is _BoundReservation:
+                            port=ticket.raw.port
+                            _require(port.ticket is ticket and port.drain is not None
+                                     and port.reader is not None and port.channel is not None)
+                            port.drain.guard(limit)
+                            ticket.raw.check_carrier(limit)
                     if http:
                         from .carrier import RunnerInstance
                         if cleanup and type(self.instance) is RunnerInstance:

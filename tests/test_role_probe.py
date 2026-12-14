@@ -189,6 +189,10 @@ pm() {
             *) return 1;;
         esac
         echo "package:$6 uid:$uid"
+        if [ "$CASE" = pm_failed ]; then return 9; fi
+        if [ "$6" = io.appium.uiautomator2.server ]; then
+            echo "package:io.appium.uiautomator2.server.test uid:10002"
+        fi
         if [ "$CASE" = duplicate ]; then echo "package:$6 uid:$uid"; fi
     elif [ "$5" = --uid ]; then
         case "$6" in
@@ -209,7 +213,7 @@ pm() {
 }
 """
         for initial in (True,False):
-            for case,code in [('healthy',0),('bare',60),('wrong',60),('foreign',60),
+            for case,code in [('healthy',0),('pm_failed',56),('bare',60),('wrong',60),('foreign',60),
                               ('shared',60),('extra',60),('duplicate',58),('busy',62),('unsupported',65)]:
                 with self.subTest(initial=initial,case=case):
                     script=commands+role_query(initial).removeprefix('shell,v2,raw:')

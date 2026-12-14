@@ -219,6 +219,32 @@ class CleanupTests(unittest.TestCase):
 
     test_ack_then_withdraw.use_raw=True
 
+    @defer_runner
+    def test_stop_before_correlation(self):
+        self.lifecycle(True,True,'before8')
+
+    @defer_runner
+    def test_stop_during_correlation(self):
+        self.lifecycle(True,True,'during8')
+
+    @defer_runner
+    def test_stop_after_correlation(self):
+        self.lifecycle(True,True,'after8')
+
+    @defer_runner
+    def test_stop_after_exit(self):
+        self.lifecycle(True,True,'exit')
+
+    @defer_runner
+    def test_idle_reply_unknown_no_replay(self):
+        self.lifecycle(True,True,'idle_unknown')
+
+    test_idle_reply_unknown_no_replay.use_raw=True
+    test_stop_before_correlation.use_raw=True
+    test_stop_during_correlation.use_raw=True
+    test_stop_after_correlation.use_raw=True
+    test_stop_after_exit.use_raw=True
+
     def lifecycle(self,raw,withdraw=False,confirmed=False):
         t,p,f=self.t,self.port,self.f
         f.wire,f.boundary=f.runner,Mock()
@@ -258,8 +284,13 @@ class CleanupTests(unittest.TestCase):
             f.output.sendall(struct.pack('<BI',1,len(out))+out+struct.pack('<BIB',3,1,0))
             f.output.shutdown(socket.SHUT_WR)
             return b'WBA2'+hashlib.sha256(data).digest()
-        future=self.respond([(5,register),(6,created),(7,confirm),
-            (8,lambda _:struct.pack('!7Q',*range(1,8))),(9,lambda _:b'WBCX\3'+p.channel.digest)])
+        def correlation(_):
+            if confirmed=='during8':self.stop()
+            return struct.pack('!7Q',*range(1,8))
+        steps=[(5,register),(6,created),(7,confirm),(8,correlation)]
+        if confirmed!='idle_unknown':
+            steps.append((9,lambda _:b'WBCX\3'+p.channel.digest))
+        future=self.respond(steps)
         reader=self.enterContext(ThreadPoolExecutor(1)).submit(shell)
         p.peer=carrier.RunnerInstance(p,self.end)
         if raw:
@@ -288,6 +319,7 @@ class CleanupTests(unittest.TestCase):
             t.observe_peer_exit(self.end)
             with self.assertRaises(ValueError):t.raw.observe_android('terminal',self.end)
             with self.assertRaises(ValueError):t.raw.sample(ids[::-1],True,self.end)
+            self.drain.claim_idle(self.end)
             t.raw.sample(ids,True,self.end)
             events=t.observe_android('terminal',self.end)['events']
             self.assertEqual([e[0] for e in events[-4:]],['instrumentation_finished',
@@ -311,9 +343,28 @@ class CleanupTests(unittest.TestCase):
                 sock.sendall(_encode(b'DELETE /session/inner HTTP/1.1',b'',b'Host: 127.0.0.1\r\n'))
                 _answer(sock,self.end,True,'inner')
                 self.drain.confirm_response(*claim)
-                if confirmed=='ack':
+                if isinstance(confirmed,str):
                     t.confirm_peer_delete(*claim)
+                    if confirmed in ('exit','idle_unknown'):
+                        t.observe_peer_exit(self.end)
+                        self.assertTrue(t.exited)
+                    elif confirmed!='ack':
+                        t.bootstrap.finish_runner(self.end)
+                        if confirmed=='before8':self.stop()
+                        t.raw.observe_peer_exit(self.end)
+                        self.assertIsNotNone(self.drain.correlation)
                 task.result()
+            if confirmed=='idle_unknown':
+                self.drain.claim_idle(self.end)
+                self.stop()
+                with self.assertRaises(ValueError):p.close(self.end)
+                with self.assertRaises(ValueError):self.drain.claim_idle(self.end)
+                future.result()
+                self.assertEqual(self.ops,[5,6,7,8])
+                self.assertIsNone(self.drain.receipt)
+                self.assertFalse(t.terminal)
+                self.assertEqual(len(t.raw.samples),2)
+                return
             self.stop()
             if withdraw:
                 from workbench.peer_bridge import role_query
@@ -335,6 +386,9 @@ class CleanupTests(unittest.TestCase):
                     f.boundary.side_effect=lambda:setattr(f,'wire',wire) if f.boundary.call_count==4 else None
             self.assertTrue(p.close(self.end))
             if withdraw:
+                if not hasattr(self.drain,'cleanup_idle'):
+                    wire.close()
+                    self.fail('missing final idle sample')
                 idle.result()
                 self.assertEqual(self.drain.cleanup_idle,ids)
                 self.assertEqual(len(t.raw.samples),2)
@@ -431,3 +485,68 @@ class CleanupTests(unittest.TestCase):
         b.shutdown(socket.SHUT_WR)
         self.assertTrue(reader.done.wait(1))
         self.assertIsNotNone(reader.result)
+
+    def observer_commit(self,code=None,exit_frame=False):
+        from types import SimpleNamespace
+        f,t,p=self.f,self.t,self.port
+        t.reads=2
+        p.peer=t.handle=SimpleNamespace(generation='G',stream=f.runner,ready=threading.Event())
+        p.peer.ready.set()
+        a,b=f.pair()
+        p.reader=self.drain.shell=carrier.StatusDrain(a,self.end)
+        record=b'INSTRUMENTATION_STATUS: workbench_carrier='+b'ce'*97+b'\n'
+        b.sendall(struct.pack('<BI',1,len(record))+record)
+        self.assertTrue(p.reader.ready.wait(1))
+        def identity():
+            if code is None:return
+            if code==b'duplex':
+                f.reply.sendall(b'pending')
+                f.reply.shutdown(socket.SHUT_WR)
+                return
+            data=b'INSTRUMENTATION_CODE: '+code+b'\n'
+            b.sendall(struct.pack('<BI',1,len(data))+data)
+            if exit_frame:b.sendall(struct.pack('<BIB',3,1,0))
+            self.assertTrue(p.reader.ended.wait(.5))
+            if not exit_frame or code==b'-1':self.assertFalse(p.reader.done.is_set())
+        bridge=f.bridge(identity)
+        bridge.instance=t.handle
+        bridge.generation='G'
+        post=b'POST /session HTTP/1.1\r\n\r\n'
+        with bridge._transport(f.pair()[0],[],self.end,'after') as (sock,send,*_):
+            if code is None:
+                send(sock,post,self.end,http=True)
+                self.assertEqual(f.remote.recv(100),post)
+                self.assertEqual(bridge.attempted,['POST'])
+            else:
+                try:send(sock,post,self.end,http=True)
+                except ValueError:pass
+                else:
+                    self.assertEqual(f.remote.recv(100),post)
+                    self.fail("POST reached peer after Observer final status")
+                self.assertFalse(bridge.attempted)
+            f.no_more_bytes()
+
+    def test_observer_at_send(self):
+        self.observer_commit()
+
+    def test_observer_at_send_zero(self):
+        self.observer_commit(b'0')
+
+    def test_observer_at_send_zero_exit(self):
+        self.observer_commit(b'0',True)
+
+    def test_observer_at_send_negative(self):
+        self.observer_commit(b'-1')
+
+    def test_observer_at_send_negative_exit(self):
+        self.observer_commit(b'-1',True)
+
+    def test_observer_at_send_duplex(self):
+        self.observer_commit(b'duplex')
+
+    test_observer_at_send.use_raw=True
+    test_observer_at_send_zero.use_raw=True
+    test_observer_at_send_zero_exit.use_raw=True
+    test_observer_at_send_negative.use_raw=True
+    test_observer_at_send_negative_exit.use_raw=True
+    test_observer_at_send_duplex.use_raw=True

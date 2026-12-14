@@ -282,8 +282,16 @@ class InventoryPort:
         try:
             self.withdraw()
             require(self.drain is not None)
-            if self.drain.phase==3 and self.drain.correlation is None:
-                self.drain.cleanup_inner(end)
+            if self.drain.phase==3:
+                if self.drain.correlation is None:
+                    self.drain.cleanup_inner(end)
+                # op8 proves correlation, not a final idle observation.
+                from .station_exchange import _BoundReservation
+                if type(self.ticket.raw) is _BoundReservation:
+                    count=len(self.ticket.raw.samples)
+                    require(count in (2,3))
+                    if count==2:
+                        self.drain.final_idle(end)
             self.drain.finish(end)
             require(self.reader is not None and self.reader.done.wait(_remaining(end))
                     and self.reader.result is not None)
@@ -319,6 +327,7 @@ class ClosePermit:
         self.correlation=None
         self.serial=port.serial
         self.delete_once=threading.Lock()
+        self.idle_once=threading.Lock()
         self.confirmed=None
 
     def guard(self,end):
@@ -413,9 +422,6 @@ class ClosePermit:
             boot.finish_runner(end)
         require(boot.exit_confirmed)
         self.terminal(end)
-        from .station_exchange import _BoundReservation
-        if type(self.ticket.raw) is _BoundReservation:
-            self.final_idle(end)
 
     def _delete_http(self,instance,g,sid,end):
         from .peer_bridge import _DEVICE,_answer,_encode
@@ -445,6 +451,17 @@ class ClosePermit:
             identity()
             self.confirm_response(instance,g,sid,end)
 
+    def claim_idle(self,end):
+        # Shared at the actual query write. Never repeat an uncertain send.
+        self.guard(end)
+        self.match(*self.session[:3])
+        raw=self.ticket.raw
+        first,daemon,authority,lease=raw.sample_origin
+        require(raw.port is self.port and first is self.first and daemon is self.daemon
+                and authority is self.authority and lease is self.lease
+                and self.correlation is not None and len(raw.samples)==2
+                and raw.samples[0]==raw.samples[1] and self.idle_once.acquire(False))
+
     def final_idle(self,end):
         # Independent evidence after business withdrawal. No publish of
         # business results, grant renewal or lease release on this path.
@@ -453,10 +470,9 @@ class ClosePermit:
         require(self.correlation is not None and self.port.stop.is_set()
                 and self.lock.acquire(False))
         try:
-            require('idle' not in self.spent)
-            self.spent.add('idle')
+            require(not self.idle_once.locked())
             with self.endpoint.measurement(self.first[1],end,cleanup=True) as (sock,identity):
-                def send(target,data,limit):
+                def send(target,data,limit,*,idle=False):
                     target.setblocking(False)
                     with self.daemon.sending(limit):
                         identity()
@@ -466,10 +482,11 @@ class ClosePermit:
                         require(target is sock and not _half_close(self.channel.stream)
                                 and select.select([sock],[],[sock],0)==([],[],[]))
                         _remaining(limit)
+                        if idle:self.claim_idle(limit)
                         require(sock.send(data)==len(data))
                 _service(sock,'host:tport:serial:'+self.serial,end,send)
                 require(struct.unpack('=Q',_recv(sock,8,end))[0]==self.tid)
-                _service(sock,role_query(False),end,send)
+                _service(sock,role_query(False),end,lambda *args:send(*args,idle=True))
                 ids=role_read(sock,end,False)
                 identity()
                 self.guard(end)
