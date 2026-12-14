@@ -14,7 +14,7 @@ if __name__ == '__main__':
 
 from workbench import local_operator as op, station_deployment as dep
 from workbench.custody_issuer import _point
-from workbench.software_boot import pem
+from workbench.software_boot import pem, digest as key_digest
 from scripts.station_exchange import _object
 
 
@@ -97,7 +97,7 @@ def bind_at_console(directory, binding, config):
     return bind_pair(directory,binding,serial,runtime=runtime,port=port,home=home,navigation=navigation)
 
 
-def tables(directory, binding, reviewed):
+def tables(directory, binding, reviewed, *, development=False):
     # Public inputs only. The approved digest is provided at private build
     # time. It cannot authorize execution or replace signed deployment checks.
     raw = lambda name,limit: op._private(directory/name,limit)
@@ -121,12 +121,19 @@ def tables(directory, binding, reviewed):
     base=op.operator_root().parent/'operator-once'
     socket,journal=str(base/'owner.sock'),str(base/'owner.db')
     check(uid==os.geteuid() and len(os.fsencode(socket))<104)
-    scope=dep._encode(['workbench.private-operator-build/1',*policy,dep._sha(points),
+    if development:
+        check(op.first_grant(grant) and tag==key_digest(b'workbench.directory-issuer/1'+_point(station)))
+        from scripts import build_exchange_object
+        with tempfile.TemporaryDirectory() as tmp:
+            build_exchange_object.build(Path(tmp)/'client',development=True,quiet=True)
+            check(dep._sha((Path(tmp)/'client/exchange.o').read_bytes())==digest)
+    domain='workbench.first-development/1' if development else 'workbench.private-operator-build/1'
+    scope=dep._encode([domain,*policy,dep._sha(points),
                        dep._sha(tag),digest,uid,socket,journal,intent])
     if reviewed is None:
         return dep._sha(scope)
     check(reviewed==dep._sha(scope))
-    return {
+    records={
         'workbench/software_boot.py':{'_ROOTS':{policy:roots}},
         'workbench/station_deployment.py':{'_RELEASE_POLICY':frozenset([policy])},
         'workbench/custody_receiver.py':{'_CLIENTS':{policy:(uid,resource,grant,station)},
@@ -135,6 +142,9 @@ def tables(directory, binding, reviewed):
         'workbench/custody_service.py':{'_LISTENERS':{policy:socket}},
         'workbench/station_exchange.py':{'_PEERS':{policy[1]:(socket,uid)}},
         'scripts/station_exchange.py':{'_OBJECTS':frozenset([(*policy,digest)])}}
+    if development:
+        records['workbench/deployment_identity.py']={'_FIRST_DEV':frozenset([policy])}
+    return records
 
 
 def overlay(out, records):
@@ -162,6 +172,8 @@ def main(args):
     mode,config,journal,receipt,folder=args[:5]
     initial=mode.endswith('-first')
     if initial:mode=mode.removesuffix('-first')
+    development=initial and mode in ('measure-development','overlay-development')
+    if development:mode=mode.removesuffix('-development')
     binding=op.source(Path(config),Path(journal),Path(receipt),initial=initial)
     folder=Path(folder)
     if mode=='prepare' and len(args)==5:
@@ -170,9 +182,9 @@ def main(args):
     elif mode=='bind' and len(args)==5:
         print('private candidate only; not approved:',bind_at_console(folder,binding,Path(config)))
     elif mode=='measure' and len(args)==5:
-        print(tables(folder,binding,None))
+        print(tables(folder,binding,None,development=development))
     elif mode=='overlay' and len(args)==7:
-        overlay(Path(args[6]),tables(folder,binding,args[5]))
+        overlay(Path(args[6]),tables(folder,binding,args[5],development=development))
         print('private source overlay only; no enrollment or activation')
     else:
         raise ValueError('operator_build_arguments')

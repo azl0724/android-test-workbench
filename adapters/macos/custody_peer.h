@@ -18,12 +18,35 @@ static int matches(audit_token_t token, const char *hash) {
     const void *key = kSecGuestAttributeAudit, *value = data;
     CFDictionaryRef attrs = CFDictionaryCreate(NULL, &key, &value, 1,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+#ifdef WB_FIRST_DEV_PEER
+    /* Separate build only. The expected CDHash comes from the independently
+     * verified signed manifest, never from a peer or an environment option. */
+#ifdef WB_RECEIVER
+    CFStringRef rule=CFStringCreateWithFormat(NULL,NULL,
+        CFSTR("identifier \"org.workbench.first.host\" and cdhash H\"%s\""),hash);
+#else
+    CFStringRef rule=CFStringCreateWithFormat(NULL,NULL,
+        CFSTR("identifier \"org.workbench.first.owner\" and cdhash H\"%s\""),hash);
+#endif
+#else
     CFStringRef rule = CFStringCreateWithFormat(NULL,NULL,
         CFSTR("anchor apple generic and cdhash H\"%s\""),hash);
+#endif
     int ok = attrs && rule &&
         SecRequirementCreateWithString(rule,kSecCSDefaultFlags,&requirement)==errSecSuccess &&
         SecCodeCopyGuestWithAttributes(NULL,attrs,kSecCSDefaultFlags,&code)==errSecSuccess &&
         SecCodeCheckValidity(code,kSecCSDefaultFlags,requirement)==errSecSuccess;
+#ifdef WB_FIRST_DEV_PEER
+    CFDictionaryRef info=NULL;
+    int flags=0;
+    if (ok) {
+        ok=SecCodeCopySigningInformation(code,kSecCSSigningInformation,&info)==errSecSuccess && info;
+        CFNumberRef value=ok ? CFDictionaryGetValue(info,kSecCodeInfoFlags) : NULL;
+        ok=value && CFGetTypeID(value)==CFNumberGetTypeID() &&
+            CFNumberGetValue(value,kCFNumberIntType,&flags) && (flags&kSecCodeSignatureAdhoc);
+    }
+    if (info) CFRelease(info);
+#endif
     if (code) CFRelease(code);
     if (requirement) CFRelease(requirement);
     if (rule) CFRelease(rule);
@@ -70,6 +93,9 @@ static PyObject *authenticate(PyObject *unused, PyObject *args) {
     if (getpeereid(fd,&uid,&gid) || uid!=expected ||
         getsockopt(fd,SOL_LOCAL,LOCAL_PEERTOKEN,&token,&n) || n!=sizeof token)
         Py_RETURN_FALSE;
+#ifdef WB_FIRST_DEV_PEER
+    if (!expected || expected!=getuid() || getuid()!=geteuid()) Py_RETURN_FALSE;
+#endif
     struct timespec now;
     if (clock_gettime(CLOCK_UPTIME_RAW,&now) || !peer_wait_ns(end,now)) Py_RETURN_FALSE;
     const double auth_end = fmin(end,now.tv_sec+now.tv_nsec/1e9+30.0);

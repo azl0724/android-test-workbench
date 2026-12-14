@@ -90,17 +90,31 @@ def _measure(path,end,limit=None):
             h.update(chunk)
 
 
-def image(path,end):
+# Empty in all public builds. Only a reviewed private build may pin a
+# development policy. This never retries a failed Apple verification.
+_FIRST_DEV = frozenset()
+
+
+def image(path,end,*,development=False):
     dep._budget(end)
     def code(*args):
         out=subprocess.run(['/usr/bin/codesign',*args,str(path)],capture_output=True,
                            env={'LC_ALL':'C','PATH':'/usr/bin:/bin'},check=True,
                            timeout=dep._budget(end,cap=5))
         return (out.stdout+out.stderr).decode()
-    code('--verify','--strict','--all-architectures','-R=anchor apple generic')
+    if development:
+        identifier=dict(zip(_IMAGES,('org.workbench.first.host','org.workbench.first.owner')))[path.name]
+        require(path.lstat().st_uid==os.getuid()==os.geteuid()!=0)
+        code('--verify','--strict','--all-architectures','-R=identifier "'+identifier+'"')
+    else:
+        code('--verify','--strict','--all-architectures','-R=anchor apple generic')
     info=code('-d','--verbose=4')
     cd,=re.findall('^CDHash=([a-f0-9]{40})$',info,re.M)
-    require('Signature=adhoc' not in info and 'Authority=' in info)
+    if development:
+        require('Signature=adhoc' in info.splitlines() and 'Identifier='+identifier in info.splitlines()
+                and 'Authority=' not in info)
+    else:
+        require('Signature=adhoc' not in info and 'Authority=' in info)
     return [path.name,_measure(path,end),cd]
 
 
@@ -154,7 +168,8 @@ def verified(policy,release,public,resource,grant,uid,listener,command,intent,en
         tag,limit,journal=owner
         require((dep._sha(tag),limit,journal)==(m['key_ref_digest'],m['limit'],m['journal']))
     builds=android_set(m['android'])
-    images=[image(p,end) for p in paths[2:]]
+    images=[image(p,end,development=True) if policy in _FIRST_DEV else image(p,end)
+            for p in paths[2:]]
     expected=dict(schema='workbench.deployment-inputs/2',epoch=m['epoch'],policy=list(policy),
                   issuer=dep._sha(public),resource=resource,grant=grant,uid=uid,listener=listener,
                   journal=m['journal'],command=command,intent=intent,limit=m['limit'],

@@ -74,6 +74,11 @@ def check_pair(data, roots, expected, point, end):
 
 def manifest(expected, policy, paths, end):
     """Extend only the signed local-test preimage; never infer a trust root."""
+    from .deployment_identity import _FIRST_DEV
+    if policy in _FIRST_DEV:
+        from .local_operator import first_grant
+        require(policy in _ROOTS and first_grant(expected['grant']))
+        expected['mac_validation']='workbench.first-development/1'
     if policy not in _ROOTS:
         return
     import subprocess

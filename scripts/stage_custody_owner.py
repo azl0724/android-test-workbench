@@ -105,7 +105,7 @@ def job(root, listener):
 
 def _dependencies():
     paths = [builder.MAC/name for name in ('custody_service.h','custody_service.c',
-             'custody_owner.m','custody_receiver.c','custody_peer.h','custody_budget.h')]
+             'custody_owner.m','custody_receiver.c','custody_peer.h','custody_budget.h','local_first_keys.h')]
     paths += [Path(builder.__file__), Path(__file__), builder.ROOT/'scripts/build_station_host.py',
               builder.ROOT/'workbench/station_exchange.py']
     return paths
@@ -165,6 +165,8 @@ def snapshot(root, inputs):
     require(b'LC_MAIN' in commands and b'LC_CODE_SIGNATURE' not in commands)
     names = tool('/usr/bin/nm','-gj',str(owner)).splitlines()
     software = b'_SecKeyCreateRandomKey' in names
+    directory_first = b'_SecKeyCreateWithData' in names
+    if directory_first:require(software and b'_SecItemCopyMatching' not in names)
     if counts['clients']:
         require(software==next(iter(custody_receiver._CLIENTS.values()))[2].startswith('software-local-test-v2:'))
     for symbol in (b'_WBRunProductOwner',b'_WBRegisterCustodyService',b'_launch_activate_socket'):
@@ -175,6 +177,7 @@ def snapshot(root, inputs):
         sha256={name:f[0] for name,f in files.items()}, frozen=inputs.frozen,
         build_inputs=inputs.direct, owner_seconds=station_deployment.OWNER_SECONDS,
         sealed_counts=counts, preview_only=journal is None,
+        key_storage='operator_directory' if directory_first else 'keychain',
         socket=dict(name='WorkbenchCustody', family='AF_UNIX', descriptors=1,
                     nonblocking_required=True, runtime_verified=False),
         journal=dict(path_sha256=digest(os.fsencode(journal)) if journal else None,
@@ -211,7 +214,14 @@ def verify(root, expected, *, staged=None):
     return report
 
 
-def stage(root, *, software=False):
+def stage(root, *, software=False, directory_first=False, development=False):
+    from workbench.deployment_identity import _FIRST_DEV
+    if station_deployment._RELEASE_POLICY:
+        require(development==bool(_FIRST_DEV))
+        if development:require(_FIRST_DEV==station_deployment._RELEASE_POLICY)
+        if directory_first:
+            from workbench.local_operator import first_grant
+            require(all(first_grant(row[2]) for row in custody_receiver._CLIENTS.values()))
     inputs = _Inputs()
     root.mkdir(mode=0o700)
     directory = custody_journal._private(root, True)
@@ -220,7 +230,10 @@ def stage(root, *, software=False):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         out = Path(tmp)/'build'
         review = _BuildCopy(Path(tmp)/'source',inputs)
-        image, frozen = builder.build(out,review=review,**({'software':True} if software else {}))
+        options={'software':True} if software else {}
+        if directory_first:options['directory_first']=True
+        if development:options['development']=True
+        image, frozen = builder.build(out,review=review,**options)
         require(frozen==inputs.frozen and _file(out/OWNER)[0]==image)
         os.link(out/OWNER,root/OWNER)
     require(_file(root/OWNER)[0]==image)
@@ -235,18 +248,20 @@ def stage(root, *, software=False):
 
 def main(args):
     staged = None
-    if len(args)==2 and args[0] in ('build','build-software-local-test-v2'):
+    if len(args)==2 and args[0] in ('build','build-software-local-test-v2','build-directory-first','build-development-first'):
         root = Path(args[1])
         require(root.is_absolute() and root.resolve()==root)
         mask = os.umask(0o077)
         try:
-            expected, staged = stage(root,software=args[0]=='build-software-local-test-v2')
+            expected, staged = stage(root,software=args[0]!='build',
+                                     directory_first=args[0] in ('build-directory-first','build-development-first'),
+                                     development=args[0]=='build-development-first')
         finally:
             os.umask(mask)
     elif len(args)==3 and args[0]=='verify':
         root, expected = Path(args[1]).absolute(), args[2]
     else:
-        raise SystemExit('build|build-software-local-test-v2 FRESH_ABSOLUTE_DIR | verify DIR REVIEW_SHA256')
+        raise SystemExit('build|build-software-local-test-v2|build-directory-first|build-development-first FRESH_ABSOLUTE_DIR | verify DIR REVIEW_SHA256')
     report = verify(root,expected,staged=staged)
     print('integrity=ok deployment_allowed=false review_sha256',expected,
           'inputs',json.dumps(report['sealed_counts'],sort_keys=True))

@@ -46,7 +46,7 @@ def freeze(header, root=ROOT):
     return sources
 
 
-def build(out, *, review=None, software=False):
+def build(out, *, review=None, software=False, directory_first=False, development=False):
     if (sys.platform!='darwin' or platform.machine()!='arm64' or sys.version_info[:2]!=(3,12)
             or not sys.flags.isolated or not sys.flags.no_site):
         raise SystemExit('requires isolated arm64 macOS CPython 3.12')
@@ -72,7 +72,9 @@ def build(out, *, review=None, software=False):
         cc = ['clang','-arch','arm64','-Wall','-Werror','-I'+sysconfig.get_path('include'),
               '-I'+temp]
         peer,service = tmp/'peer.o',tmp/'service.o'
-        tool(*cc,'-c',mac/'custody_receiver.c','-o',peer)
+        if development and not directory_first:raise ValueError('development_first_mode')
+        tool(*cc,*(['-DWB_FIRST_DEV_PEER'] if development else []),
+             '-c',mac/'custody_receiver.c','-o',peer)
         if review_only:
             review.track(peer)
         tool(*cc,'-c',mac/'custody_service.c','-o',service)
@@ -87,6 +89,9 @@ def build(out, *, review=None, software=False):
         flags = ['-Wl,-no_adhoc_codesign'] if review_only else []
         if software:
             flags.append('-DWB_LOCAL_TEST_V2')
+        if directory_first:
+            if not software or not review_only:raise ValueError('directory_first_mode')
+            flags.append('-DWB_LOCAL_FIRST_DIRECTORY')
         tool(*cc,*flags,'-DWB_OWNER_MAIN','-fobjc-arc',mac/'custody_owner.m',archive,
              Path(sys.base_prefix)/'Python','-framework','Security','-framework','Foundation',
              '-framework','LocalAuthentication','-o',owner)

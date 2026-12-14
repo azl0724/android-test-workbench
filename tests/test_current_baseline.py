@@ -106,7 +106,27 @@ class BaselineTests(unittest.TestCase):
             row=json.loads(item.read_bytes())
             self.assertEqual((row['samples'],row['historical_terminal'],row['decision']),
                              (2,'unknown','quarantine_retained'))
+            self.assertEqual([r['round'] for r in row['rounds']],[1,2])
+            for r in row['rounds']:
+                self.assertEqual(r['idle_uids'],list(self.expected.uids))
+                self.assertEqual(r['empty_sessions'],sorted(self.expected.sessions))
+                self.assertEqual(r['empty_forwards'],sorted(self.expected.forwards))
+            self.assertEqual(row['epoch'],self.expected.epoch)
             self.assertEqual(item.stat().st_mode & 0o777,0o600)
+
+    def test_fresh_descriptor_required_before_and_after_exclusion(self):
+        for at in (1,2):
+            owner=Fixture(self.lease,None)
+            reread=review._reread
+            calls=[]
+            def check(*args):
+                calls.append(owner.closed)
+                if len(calls)==at:raise OSError('readback unavailable')
+                return reread(*args)
+            with patch.object(review,'_reread',check),self.assertRaises(OSError):
+                review.assess(self.lease,self.expected,owner,time.monotonic()+1)
+            self.assertEqual(calls,[0,1][:at])
+            self.retained()
 
     def test_incomplete_or_stale(self):
         for fault in ('epoch','changed','collision','busy','truncated','missing','unknown',

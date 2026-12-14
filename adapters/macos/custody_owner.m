@@ -8,6 +8,12 @@
 #include <math.h>
 #include <unistd.h>
 #include <libproc.h>
+#ifdef WB_LOCAL_FIRST_DIRECTORY
+#include "local_first_keys.h"
+#ifndef WB_LOCAL_TEST_V2
+#error directory enrollment is software only
+#endif
+#endif
 
 #define WB_ALGORITHM kSecKeyAlgorithmECDSASignatureMessageX962SHA256
 
@@ -87,6 +93,25 @@ static PyObject *boot_key(PyObject *unused, PyObject *args) {
 static PyObject *lookup(PyObject *unused, PyObject *args) {
     const char *tag,*point;
     Py_ssize_t n,m;
+#ifdef WB_LOCAL_FIRST_DIRECTORY
+    const char *role;
+    if (!PyArg_ParseTuple(args,"y#y#s",&tag,&n,&point,&m,&role)) return NULL;
+    if (n!=32 || m!=65 || point[0]!=4 || (strcmp(role,"current") &&
+        strcmp(role,"approval") && strcmp(role,"issuer"))) return unavailable();
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(getpid(),path,sizeof path)<=0) return unavailable();
+    char *tail=strrchr(path,'/');
+    if (!tail || strcmp(tail,"/workbench-custody-owner")) return unavailable();
+    *tail=0;
+    int parent=wb_private_dir(AT_FDCWD,path);
+    if (parent<0) return unavailable();
+    int dir=wb_private_dir(parent,"local-first-keys");
+    close(parent);
+    if (dir<0) return unavailable();
+    SecKeyRef key=wb_open_key(dir,role,[NSData dataWithBytes:point length:m]);
+    close(dir);
+    if (!key) return unavailable();
+#else
     if (!PyArg_ParseTuple(args,"y#y#",&tag,&n,&point,&m)) return NULL;
     if (n<1 || n>128 || m!=65 || point[0]!=4) return unavailable();
     LAContext *context = [LAContext new];
@@ -118,6 +143,7 @@ static PyObject *lookup(PyObject *unused, PyObject *args) {
         return unavailable();
     }
 #endif
+#endif
     SecKeyRef pub = SecKeyCopyPublicKey(key);
     NSData *bytes = pub ? CFBridgingRelease(SecKeyCopyExternalRepresentation(pub,NULL)) : nil;
     if (pub) CFRelease(pub);
@@ -148,7 +174,11 @@ int main(int argc,char **argv) {
         || PyStatus_Exception(Py_InitializeFromConfig(&config))) return 2;
     PyConfig_Clear(&config);
     @autoreleasepool {
+#ifdef WB_LOCAL_FIRST_DIRECTORY
+        static PyMethodDef method = {"lookup_directory_first",lookup,METH_VARARGS,NULL};
+#else
         static PyMethodDef method = {"lookup",lookup,METH_VARARGS,NULL};
+#endif
         PyObject *hardware = PyCFunction_New(&method,NULL);
         if (!hardware) return 2;
 #ifdef WB_LOCAL_TEST_V2

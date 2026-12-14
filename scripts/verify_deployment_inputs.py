@@ -79,7 +79,9 @@ def verify(root,sdk,java):
         return (done.stdout+done.stderr).decode('utf-8')
     epoch=manifest.get('epoch')
     require(type(epoch) is int and 0<epoch<2**63)
-    images=[image(track(name),end) for name in ('workbench-host','workbench-custody-owner')]
+    from workbench.deployment_identity import _FIRST_DEV
+    images=[image(track(name),end,development=key in _FIRST_DEV)
+            for name in ('workbench-host','workbench-custody-owner')]
     tools=sdk/'build-tools/34.0.0'
     rows=[]
     for name in ('server','server-test','settings','observer'):

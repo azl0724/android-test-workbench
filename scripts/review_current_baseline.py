@@ -91,11 +91,28 @@ def _sample(owner, bound, generation, challenge, stable, end):
         read_complete = True
     _require(read_complete)
     current()
-    _empty(owner.sessions(challenge, end), bound.sessions, challenge, 'sessions')
+    sessions=owner.sessions(challenge, end)
+    _empty(sessions, bound.sessions, challenge, 'sessions')
+    session_set=sorted(sessions[2])
     current()
-    _empty(owner.forwards(challenge, end), bound.forwards, challenge, 'forwards')
+    forwards=owner.forwards(challenge, end)
+    _empty(forwards, bound.forwards, challenge, 'forwards')
+    forward_set=sorted(forwards[2])
     current()
-    return current
+    return current, dict(round=challenge[1],idle_uids=list(map(int,ids)),
+                         empty_sessions=session_set,empty_forwards=forward_set)
+
+
+def _reread(directory,opened,name,expected,original,end):
+    _remaining(end)
+    fd=opened(name,os.O_RDONLY,dir_fd=directory)
+    info=os.fstat(fd)
+    _require(info.st_nlink==1 and stamp(info)==original and info.st_size==len(expected))
+    _remaining(end)
+    _require(os.pread(fd,len(expected)+1,0)==expected)
+    _remaining(end)
+    _require(stamp(os.stat(name,dir_fd=directory,follow_symlinks=False))==original)
+    _remaining(end)
 
 
 def assess(lease, expected, owner, deadline):
@@ -126,11 +143,16 @@ def assess(lease, expected, owner, deadline):
             _require(bound == expected)
             generation = owner.generation
             _require(type(generation) is ServiceGeneration)
+            rounds=[]
             for index in (1, 2):
-                current = _sample(owner, bound, generation, (identity, index), stable, end)
+                current, result = _sample(owner, bound, generation, (identity, index), stable, end)
+                rounds.append(result)
             # Persist observations only. If fsync, the final fence check or
             # teardown fails, on-disk bytes alone cannot signal success.
-            record.update(samples=2, binding=identity[5])
+            record.update(samples=2,binding=identity[5],rounds=rounds,
+                          deployment=bound.deployment,transport=bound.transport,
+                          epoch=bound.epoch,query=hashlib.sha256(QUERY).hexdigest(),
+                          deadline_ns=identity[6])
             current()
             fd = opened(audit, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                         mode=0o600, dir_fd=directory)
@@ -138,6 +160,9 @@ def assess(lease, expected, owner, deadline):
             _require(os.write(fd, data) == len(data))
             os.fsync(fd)
             os.fsync(directory)
+            current()
+            original=stamp(os.fstat(fd))
+            _reread(directory,opened,audit,data,original,end)
             current()
             with generation.sending(end):
                 info=os.fstat(fd)
@@ -152,5 +177,8 @@ def assess(lease, expected, owner, deadline):
         # owner cannot turn partial evidence into a successful observation.
         _require(assessment_complete)
         stable()
+        # A completed observation survives independent reopen. It is not
+        # a lease commit, a claim about old teardown, or future admission.
+        _reread(directory,opened,audit,data,original,end)
         _remaining(end)
         return 'current_idle_observed_quarantine_retained'

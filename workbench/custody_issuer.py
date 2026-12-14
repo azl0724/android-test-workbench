@@ -64,6 +64,18 @@ class OwnerIssuer:
             self.journal=_JOURNALS[policy]
         from .owner_activation import Boot
         from .local_operator import Current, selected
+        if getattr(hardware,'__name__',None)=='lookup_directory_first':
+            from .local_operator import first_grant
+            from .software_boot import digest as key_digest
+            _check(first_grant(grant) and self.roots and
+                   tag==key_digest(b'workbench.directory-issuer/1'+self.point))
+            directory_lookup=hardware
+            roles={(tag,self.point):'issuer'}
+            for role,point in zip(('current','approval'),self.roots,strict=True):
+                roles[key_digest(b'workbench.operator-once/1'+point),point]=role
+            def lookup_first(label,point):
+                return directory_lookup(label,point,roles[label,point])
+            hardware=lookup_first
         if selected(grant):
             from .software_boot import pem
             _check(self.roots and self.roots[0] != self.roots[1])
