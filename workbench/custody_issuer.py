@@ -1,6 +1,7 @@
 """Dedicated owner only. No client key, runtime configuration or signing CLI."""
 import base64
 import json
+import os
 import threading
 import time
 
@@ -142,6 +143,7 @@ class OwnerIssuer:
 
     def _issue(self,op,body,proof,end):
         self._check(body,end,cancel=op=='cancel')
+        pending=op
         message = body if op=='reserve' else station_receipt._message(op,body,proof)
         with self.lock:
             _check(self.body is None or self.body==body)
@@ -162,11 +164,27 @@ class OwnerIssuer:
                 self.local.check(end)
                 row=self._check(body,end)
                 self.local.check(end)
-                # Record validation may block. Fence the original claim again
-                # at dispatch, without re-entering Boot or recapturing a lease.
+                # Same lock order as software credential consumption. A close
+                # that has already won must veto this independent dispatch.
                 from .custody_receiver import _live
-                _live(row,body,end)
-                _check(self.stage==op and self.body==body)
+                boot=self.activation
+                limit=min(end,boot.end)
+                _check(boot.lock.acquire(timeout=dep._budget(limit)))
+                try:
+                    _check(boot.state=='active' and boot.pid==os.getpid()
+                           and boot.software is self.local)
+                    boot._current()
+                    _live(row,body,limit)
+                    _check(self.stage==op and self.body==body and self.activation is boot
+                           and boot.state=='active' and boot.software is self.local)
+                    dep._budget(limit)
+                    # This is the one-way commit, not an acknowledgement.
+                    # A lost result stays committed or cancelled, never reserved.
+                    pending='redeem_committed'
+                    self.stage=pending
+                finally:
+                    boot.lock.release()
+        # Neither the issuer lock nor the Boot arbiter spans the callback.
         result = self.hardware(message,end)
         if self.roots and op=='reserve':
             from .software_boot import Reservation
@@ -177,10 +195,20 @@ class OwnerIssuer:
         if self.roots and op=='redeem':
             self.local.check(end)
         with self.lock:
-            _check(self.stage==op)
+            _check(self.stage==pending)
             dep._budget(end)
             if op!='cancel':
                 self._check(body,end)
+            if pending=='redeem_committed':
+                _check(boot.lock.acquire(timeout=dep._budget(limit)))
+                try:
+                    _check(boot is self.activation and boot.state=='active'
+                           and boot.software is self.local and self.stage==pending)
+                    dep._budget(limit)
+                    self.stage='redeemed'
+                    return result
+                finally:
+                    boot.lock.release()
             self.stage = {'reserve':'reserved','redeem':'redeemed','cancel':'cancelled'}[op]
             if op=='reserve':
                 self.proof = self.reserved = result

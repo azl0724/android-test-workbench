@@ -75,6 +75,41 @@ first-package observation still requires its own approval and cleanup.
 
 Host checks: `PYTHONPATH=tests python3.12 -B -m unittest test_current_baseline test_lease_recovery test_role_probe`.
 
+#### Collector contract (review only)
+
+`scripts/baseline_collector.py:collect` now feeds this assessment from
+the first-observation source triplet and profile/task pair, reusing the
+product station loader, deployment generation and original lease root.
+This is not a new Host command. Loading the signed plan identifies the
+deployment; it does **not** authorize a query. In addition it needs:
+
+* The independently measured binding and exact live owner set. Each inventory
+  borrows the **existing** instance's admission lock, resource-scoped set
+  (including unresolved and pending work), epoch and revocable lifetime.
+  Its owner must serialize all admissions, retirements and set mutations
+  with that lock. Never allocate an empty replacement set to stand for a
+  legacy service. Every instance is locked before the first sample and
+  held through both rounds and the durable audit. The collector never
+  enumerates other targets or requests a session/forward change.
+* Two dedicated preauthenticated local reader streams, under one independently
+  authorized original-device selection lifetime. Each accepts only WBIQ and
+  the digest of the challenge, pinned transport and fixed query digest. It
+  returns WBIR with the matching digest, the fixed shell-v2 response frames,
+  exit and EOF. This is not an arbitrary command channel. The reader must
+  independently verify the expected transcript, its own authorization and
+  the continuing selection at actual dispatch. Neither a Unix socket nor
+  a correct echo authenticates the reader.
+
+The original shared clients do not currently expose the first guarantee.
+The existing attended helper-signals reader does not implement this second
+operation. Do not send WBIQ to it or to ADB. A separately reviewed,
+foreground-confirmed operation would cover only user-zero UID uniqueness
+and activity state for the four fixed packages, twice within ten seconds,
+on the original target. Withdrawal invalidates the generation and ends
+collection. No installation, global listing, force-stop, or state reset.
+Current test results cover local framing and inventory handling only:
+`PYTHONPATH=tests python3.12 -B -m unittest test_baseline_collector`.
+
 **Unenrolled guest preflight:** both configuration formats stop before the local
 lease and connection with `guest_original_resource_authority_unavailable`.
 The operator-issued selection records intent, not an independently verified
