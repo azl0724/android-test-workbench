@@ -59,6 +59,26 @@ def require(value, reason):
         raise ValueError(reason)
 
 
+ONCE_SCOPE = 'observed-home-once/1'
+ONCE_OPERATIONS = ('session','activate','observe','navigate','back','cleanup')
+ONCE_SECONDS, ONCE_REQUESTS = 60, 27
+
+
+def once_intent(profile, limits):
+    """Structural binding only. The signed manifest and Owner must match independently."""
+    from .station_deployment import _encode, _sha
+    expected = dict(command='run', repeats=1, issue=_sha(_encode(None)), rules=_sha(_encode([])),
+                    limits=dict(max_seconds=ONCE_SECONDS, max_actions=ONCE_REQUESTS), exploration=[2,1,1])
+    require(profile.get('operation_scope') == ONCE_SCOPE and profile.get('_observed_home') is True
+            and profile.get('schema') == 'android-ui-device/1' and profile.get('data_scope') == 'read_only'
+            and profile.get('package') == 'com.pengyou.cloneapp'
+            and profile.get('allowed_operations') == list(ONCE_OPERATIONS)
+            and 'scroll_grants' not in profile and len(profile.get('navigation', [])) == 1
+            and _encode(profile.get('_invocation')) == _encode(expected)
+            and _encode(limits) == _encode(expected['limits']), 'driver_once_intent')
+    return _sha(_encode(profile))
+
+
 def session_inputs(profile, limits):
     """Validate/copy caller inputs before code checks, lease, or server startup.
 
@@ -97,6 +117,10 @@ def owned_session(profile, limits, root, journal, *, guest_transport=None):
 @contextmanager
 def _owned_session(profile, limits, root, journal, guest_transport, scratch):
     profile, limits, capabilities = session_inputs(profile, limits)
+    intent = None
+    if 'operation_scope' in profile:
+        require(guest_transport is None, 'driver_once_guest_scope')
+        intent = once_intent(profile, limits)
     paths = {k: Path(v) for k, v in profile["runtime"].items()}
     # Local code checks precede any resource occupation or device activity.
     verify_code(paths["runtime"], paths["candidate"], paths["node"])
@@ -106,6 +130,10 @@ def _owned_session(profile, limits, root, journal, guest_transport, scratch):
         # No resource occupation until the independent station is available.
         prepared=prepare_run_channel(profile)
     managed = type(prepared) is Preparation and type(prepared.station) is _Deployment
+    if intent is not None:
+        require(managed and prepared.station.final is not None and prepared.station.observed_caps
+                and prepared.station.intent == intent == once_intent(profile, limits),
+                'driver_once_station_binding')
     if managed:
         check_task_budget(limits['max_seconds'])
     error = None

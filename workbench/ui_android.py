@@ -26,6 +26,8 @@ class AndroidExplorerTransport:
                 selector_digest=None, **action):
         self.last_completed_dispatch = None
         self.last_completed_command = None
+        if op == 'restart' and isinstance(getattr(self.observer,'trace',None), ObservedTrace):
+            raise Halt('driver_observed_restart_forbidden')
         if op not in {"observe", "restart", "tap", "back"}:
             raise Halt("unsupported_real_operation")
         if (op == "tap" and (set(action) != {"edge", "item"} or

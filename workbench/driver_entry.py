@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from urllib.parse import quote
 
-from .driver_session import owned_session, require, session_inputs
+from .driver_session import (ONCE_OPERATIONS, ONCE_REQUESTS, ONCE_SCOPE, ONCE_SECONDS,
+                             once_intent, owned_session, require, session_inputs)
 from .ui_android import AndroidExplorerTransport
 from .ui_observation import ScopedObserver
 from .ui_elements import descriptors, fingerprint
@@ -41,19 +42,30 @@ def load_scope(package, profile_path, task_path):
     task, profile = read_json(task_path), read_json(profile_path, private=True)
     require(isinstance(task, dict) and set(task) <= {
         'schema','strategy','package','data_scope','permissions','agreements',
-        'driver_profile_ref','authorization_ref','start','limits'}, 'driver_task_fields')
+        'driver_profile_ref','authorization_ref','start','limits','operation_scope'}, 'driver_task_fields')
     require(task.get('schema') == 'android-ui-task/1' and task.get('strategy') == 'legacy'
             and task.get('package') == package and task.get('data_scope','read_only') == 'read_only'
             and not task.get('permissions') and not task.get('agreements'), 'driver_task_scope')
     fields = {'schema','profile_id','authorization_ref','serial','package','activity','system_port',
               'runtime','navigation','home_anchor','data_scope','allowed_operations','helper_packages'}
-    require(isinstance(profile,dict) and set(profile)-{'scroll_grants'} == fields, 'driver_profile_fields')
+    require(isinstance(profile,dict) and set(profile)-{'scroll_grants','operation_scope'} == fields, 'driver_profile_fields')
     require(profile['schema'] == 'android-ui-device/1' and profile['package'] == package
             and profile['data_scope'] == 'read_only', 'driver_profile_scope')
     for field, reference in [('profile_id','driver_profile_ref'),('authorization_ref','authorization_ref')]:
         require(isinstance(profile[field],str) and 0 < len(profile[field]) <= 160
                 and profile[field] == task.get(reference), 'driver_authorization_binding')
-    operations = ['session','activate','observe','navigate','back','cleanup','restart']
+    once = 'operation_scope' in profile or 'operation_scope' in task
+    operations = list(ONCE_OPERATIONS)
+    if once:
+        require(profile.get('operation_scope') == task.get('operation_scope') == ONCE_SCOPE
+                and task.get('data_scope') == 'read_only' and 'scroll_grants' not in profile
+                and task.get('permissions',[]) == [] and task.get('agreements',[]) == []
+                and profile['authorization_ref'].strip() and profile['profile_id'].strip()
+                and type(task.get('limits')) is dict
+                and task['limits'] == dict(max_seconds=ONCE_SECONDS, max_actions=ONCE_REQUESTS)
+                and type(task['limits']['max_seconds']) is int, 'driver_once_scope')
+    else:
+        operations.append('restart')
     if 'scroll_grants' in profile:
         grants = profile['scroll_grants']
         require(isinstance(grants,list) and 1 <= len(grants) <= 8, 'driver_scroll_grants')
@@ -80,6 +92,9 @@ def load_scope(package, profile_path, task_path):
         profile['_observed_home']=True
     else:
         require(task.get('start') == start, 'driver_home_binding')
+    if once:
+        require(profile.get('_observed_home') is True and len(profile['navigation']) == 1
+                and profile['navigation'][0] != profile['home_anchor'], 'driver_once_home')
     limits = task.get('limits', {})
     require(isinstance(limits,dict) and set(limits) <= {'max_seconds','max_actions'}, 'driver_limits')
     profile, limits, _ = session_inputs(profile, {'max_seconds':limits.get('max_seconds',900),
@@ -181,9 +196,12 @@ class TransportLedger:
 
 class ScopedLegacyDevice:
     observed_home = False
+    _once_input = None
 
     def __init__(self, package, profile_path, task_path, directory):
         self.profile, self.limits = load_scope(package,profile_path,task_path)
+        self._once_input = (fingerprint([self.profile,self.limits])
+                            if 'operation_scope' in self.profile else None)
         self.package, self.directory = package, Path(directory)
         self.metadata = dict(package=package,version='unknown',driver='pinned-owned-appium',
                              source_kind='flat-package-element-projection',process_exit_evidence='unavailable')
@@ -191,7 +209,21 @@ class ScopedLegacyDevice:
         if self.observed_home:
             self.metadata['start_mode']='observed_home'
 
+    def _check_once(self):
+        if self._once_input is None:
+            require('operation_scope' not in getattr(self,'profile',{}), 'driver_once_changed')
+            return
+        original = {k:v for k,v in self.profile.items() if k != '_invocation'}
+        require(self.observed_home is True and self.package == self.profile['package']
+                and fingerprint([original,self.limits]) == self._once_input,
+                'driver_once_changed')
+        once_intent(self.profile,self.limits)
+
     def validate_start(self,args,rules):
+        if self._once_input is not None:
+            require(args.command=='run' and args.repeats==1 and not rules and args.rules is None
+                    and args.html_report and (args.max_pages,args.max_depth,args.max_actions)==(2,1,1),
+                    'driver_once_run_scope')
         if not self.observed_home:return
         # One snapshot-based check or one discovery round trip. No replay
         # from an invented restart; keep the reserved cleanup stream intact.
@@ -233,6 +265,8 @@ class ScopedLegacyDevice:
                     observation=dict(self.observer.last_links),cause='unverified')
 
     def validate_rules(self, rules):
+        if self._once_input is not None:
+            require(not rules, 'driver_once_run_scope')
         # Keep writes, diagnostics and foreign scope outside this entry.
         for rule in rules:
             for step in rule['steps']:
@@ -246,6 +280,7 @@ class ScopedLegacyDevice:
                     require([fields.get(key),value] in self.profile['navigation'], 'driver_rule_navigation_scope')
 
     def __enter__(self):
+        self._check_once()
         self.directory.mkdir(parents=True,mode=0o700,exist_ok=False)
         self.journal = TransportLedger(self.directory)
         self.journal.append('start',package=self.package,evidence_kind='transport_only')
@@ -303,7 +338,7 @@ class ScopedLegacyDevice:
                 if first is None:raise primary
 
     def restart(self):
-        require(not self.observed_home,'driver_observed_restart_forbidden')
+        require(not self.observed_home and self._once_input is None,'driver_observed_restart_forbidden')
         reply = self.http.request('POST',self.session+'/appium/device/terminate_app',
                                   {'appId':self.package},category='recovery')
         require(isinstance(reply,dict) and type(reply.get('value')) is bool,'driver_terminate_ack')
@@ -346,6 +381,7 @@ class ScopedLegacyDevice:
                     observation={k:snapshot[k] for k in ('allowed','page','viewport')},links=links)
 
     def tap(self, selector):
+        self._check_once()
         fields = {'id':'resource-id','desc':'content-desc','text':'text'}
         require(isinstance(selector,dict) and len(selector)==1 and next(iter(selector)) in fields,'driver_selector')
         key,value = next(iter(selector.items())); field = fields[key]
@@ -374,10 +410,12 @@ class ScopedLegacyDevice:
                     semantic_dispatch_id=semantic,dispatch_id=physical)
 
     def back(self):
+        self._check_once()
         self.adapter.request('back',category='recovery')
 
     def rule_back(self):
         """An explicit user step, unlike exploration/backtracking recovery."""
+        self._check_once()
         self.adapter.request('back',category='user_action')
         semantic = self.adapter.last_completed_dispatch
         physical = self.adapter.last_completed_command
@@ -394,6 +432,7 @@ class ScopedLegacyDevice:
         raise ValueError('driver_write_scope_unavailable')
 
     def scroll(self,direction):
+        self._check_once()
         self._scroll_receipt=None
         require(direction in ('up','down'),'driver_scroll_direction')
         grants=self.profile.get('scroll_grants',[])

@@ -310,6 +310,8 @@ def execute(args, device_factory=AndroidDevice):
                     profile,limits=load(narrow,package)
                 else:
                     profile,limits=load_scope(package,args.device_profile,args.task_config)
+                    if 'operation_scope' in profile:
+                        raise ValueError('driver_once_guest_scope')
                 from .reader_config import verify_original_resource
                 verify_original_resource(package,profile)
                 facts=read_preflight(profile,limits,qt_release=True) if qt_peer else read_preflight(profile,limits)
