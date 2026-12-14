@@ -102,7 +102,9 @@ class Reservation:
     """One durable request. Only public data crosses this private directory."""
     def __init__(self, issuer, create, journal, body, signature, end):
         self.start=time.monotonic()
+        issuer._check(body,end)
         self.point,self.consume=create()
+        issuer._check(body,end)
         require(self.point not in (*issuer.roots,issuer.point))
         pem(self.point)
         self.commitments=digest(body)+digest(signature)
@@ -156,14 +158,29 @@ class Reservation:
     def _consume(self,issuer,end,cert,data,stamp):
         issuer.activation.check(end)
         body=grant_body(cert)
+        self.stamp=stamp
         require(issuer.lock.acquire(timeout=dep._budget(end)))
         try:
             require(issuer.stage=='redeem' and self.consume is not None)
-            dep._budget(end)
-            sign,self.consume=self.consume,None
+            issuer._check(issuer.body,end)
+            boot=issuer.activation
+            require(boot.lock.acquire(timeout=dep._budget(end)))
+            try:
+                require(boot.state=='active' and boot.pid==os.getpid())
+                boot._current()
+                self.check(end)
+                require(issuer.stage=='redeem' and boot.state=='active')
+                dep._budget(min(end,boot.end))
+                # Linearization with cancel and Boot.close. Never hold
+                # either lock across the external signing callback.
+                sign,self.consume=self.consume,None
+            finally:
+                boot.lock.release()
         finally:
             issuer.lock.release()
         signature=sign(body,end)
+        issuer._check(issuer.body,end)
+        self.check(end)
         require(8<=len(signature)<=72)
         dep._verify(pem(self.point),body,signature,lambda:dep._budget(end))
         # The independent expected certificate travels in the authenticated
@@ -171,10 +188,11 @@ class Reservation:
         # to stay within the original 1133-byte hard ceiling.
         offset=274+data[273]
         self.wire=data[:offset]+data[offset+273:]+body+bytes([len(signature)])+signature
-        self.stamp=stamp
         self.check(end)
         with issuer.activation.lock:
             require(issuer.activation.state=='active')
+            issuer.activation._current()
+            self.check(end)
             issuer.activation.software=self
         return cert
 

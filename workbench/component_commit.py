@@ -76,10 +76,11 @@ class _Target:
 class _Attempt:
     _frame=_FRAME
     _read_result=staticmethod(_result)
-    def __init__(self,serial,sock,transport,guard,owner,console,deadline,stage=lambda _:None):
+    def __init__(self,serial,sock,transport,guard,owner,console,deadline,stage=lambda _:None,*,commit=None):
         if type(transport) is not int or not 0<transport<2**64:raise ValueError('component_binding')
         self.sock=sock
         self.guard,self.owner,self.console=guard,owner,console
+        self.commit=commit
         self.stage=stage
         self.native_checks=None
         self.native_snapshot=None
@@ -153,6 +154,8 @@ class _Attempt:
             if self.cancelled or self.used:raise ValueError('component_consumed')
             self.sock.setblocking(False)
             self.stage('guest_send')
+            if self.commit is not None:self.commit()
+            if self.cancelled or self.used:raise ValueError('component_consumed')
             _remaining(self.deadline)
             self.used=True
             self.phase='possibly_sent'
@@ -213,7 +216,8 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_e
             stage('selection_reply')
             if reply.get('reply')!='OKAY':raise ValueError('component_binding')
             stage('selection_verified')
-            attempt=_Attempt(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline,stage)
+            attempt=_Attempt(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline,stage,
+                             commit=stable)
             scope.callback(attempt.cancel)
             stage('initial_guard')
             attempt.pending()

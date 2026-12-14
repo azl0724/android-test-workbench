@@ -60,6 +60,29 @@ class OperatorTests(unittest.TestCase):
         self.assertFalse(op.selected('hardware'))
         with self.assertRaises(ValueError):op.selected(op.PREFIX+'invalid')
 
+    def test_private_pair_round_trip_and_no_authority(self):
+        from scripts.stage_operator_build import prepare, bind_pair
+        from workbench.driver_entry import load_scope
+        directory=self.f.root/'prepared'
+        prepare(directory,self.binding)
+        serial=self.f.profile['serial']
+        home=['resource-id','fixture:home']
+        values=dict(runtime=self.f.profile['runtime'],port=8201,home=home,navigation=home)
+        with self.assertRaises(ValueError):bind_pair(directory,self.binding,serial,**values)
+        values['navigation']=['text','Fixture help']
+        with self.assertRaises(ValueError):bind_pair(directory,self.binding,'other',**values)
+        self.assertFalse((directory/'TASK').exists())
+        digest=bind_pair(directory,self.binding,serial,**values)
+        files=directory/'PROFILE',directory/'TASK'
+        profile,limits=load_scope(self.f.package,*files)
+        self.assertEqual(op.inputs(self.binding,*files)[1],digest)
+        self.assertEqual(limits,dict(max_seconds=60,max_actions=27))
+        self.assertNotIn('restart',profile['allowed_operations'])
+        self.assertTrue(profile['_observed_home'])
+        with self.assertRaises(ValueError):bind_pair(directory,self.binding,serial,**values)
+        self.confirm.assert_not_called()
+        self.assertFalse(op._path(self.final).exists())
+
     def test_expiration_and_changed_epoch(self):
         self.approve()
         self.final.epoch += 1
@@ -69,6 +92,29 @@ class OperatorTests(unittest.TestCase):
         with patch.object(time,'time_ns',return_value=time.time_ns()+op.WINDOW):
             with self.assertRaises(ValueError):op.Current(self.issuer,lookup,self.end)
         lookup.assert_not_called()
+
+    def test_console_pair_is_preparation_only_during_quarantine(self):
+        import io
+        from contextlib import redirect_stderr
+        from scripts.stage_operator_build import prepare, bind_at_console
+        from workbench import reader_config, device_lease
+        directory=self.f.root/'candidate'
+        prepare(directory,self.binding)
+        profile=self.f.profile
+        data=[profile['runtime'][name] for name in ('runtime','candidate','node','sdk','java')]
+        data+=['8201','resource-id','fixture:anchor','text','Fixture help']
+        denied=device_lease.LeaseBlocked('device_quarantined')
+        with patch.object(reader_config,'load',return_value=(profile,{})), \
+             patch.object(device_lease,'operator_root',return_value=self.f.root), \
+             patch.object(device_lease.DeviceLease,'inspect_prior_state',side_effect=denied), \
+             patch('sys.stdin.isatty',return_value=True),patch('sys.stdout.isatty',return_value=True), \
+             patch.object(os,'tcgetpgrp',return_value=os.getpgrp()), \
+             patch('builtins.input',side_effect=data),redirect_stderr(io.StringIO()) as err:
+            bind_at_console(directory,self.binding,None)
+            self.assertIn('device_quarantined',err.getvalue())
+            with self.assertRaisesRegex(ValueError,'device_quarantined'):self.approve()
+            self.confirm.assert_not_called()
+            self.assertFalse(op._path(self.final).exists())
 
     def test_current_boot_certificate_and_revoke(self):
         self.approve()
@@ -135,6 +181,24 @@ class OperatorTests(unittest.TestCase):
             with another.launch(lease,path,self.end):self.fail()
 
     def test_issuer_reserve_redeem_cancel_real_lease(self):
+        self.run_issuer('healthy')
+
+    def test_lease_lost_before_key_generation(self):
+        self.run_issuer('reserve')
+
+    def test_lease_lost_in_grant_callback(self):
+        self.run_issuer('grant')
+
+    def test_boot_closed_before_consumption(self):
+        self.run_issuer('close')
+
+    def test_operator_withdrawn_before_consumption(self):
+        self.run_issuer('withdraw')
+
+    def test_operator_replaced_before_consumption(self):
+        self.run_issuer('replace')
+
+    def run_issuer(self, fault):
         from workbench import custody_issuer as ci, custody_receiver as rx
         from workbench import custody_service as service, device_lease as dl
         from workbench import deployment_identity as identity
@@ -155,17 +219,47 @@ class OperatorTests(unittest.TestCase):
             self.enterContext(patch.object(module,attr,value))
         self.approve()
         events=[]
+        body=None
         def emit(message,end):
             events.append(message)
+            if ((fault=='reserve' and message==body) or
+                    (fault=='grant' and message.startswith(b'WBR2'))):
+                lease.release()
             return b'fixture-bytes'
-        issuer=ci.OwnerIssuer(policy,(lambda tag,key:emit,lambda:(b'\x04'+b'T'*64,emit)),self.end)
+        create=Mock(return_value=(b'\x04'+b'T'*64,emit))
+        issuer=ci.OwnerIssuer(policy,(lambda tag,key:emit,create),self.end)
         with dl.DeviceLease(self.f.profile['serial'],root) as lease:
             end=time.monotonic()+3
             body=dep._encode([*dep._INTENT,issuer.pin,self.key,self.grant,'run',self.intent,
                 os.getpid(),lease.verification_key,'c'*64,int(end*1e9),int((end+50)*1e9),
                 ['workbench.held-lease/1',*lease.bind_station()]])
             with lease.verification_claim('station:'+lease.verification_key,dep._sha(body),end,time.monotonic):
+                if fault=='reserve':
+                    with self.assertRaises(ValueError):issuer.reserve(body,end)
+                    create.assert_not_called()
+                    issuer.cancel(body,end)
+                    return
                 proof=issuer.reserve(body,end)
+                create.assert_called_once()
+                if fault!='healthy':
+                    encode=sw.grant_body
+                    def prepare(cert):
+                        result=encode(cert)
+                        path=op._path(self.final)
+                        if fault=='close':issuer.activation.close(end)
+                        elif fault=='withdraw':path.unlink()
+                        elif fault=='replace':
+                            other=path.with_suffix('.new')
+                            op._publish(other,path.read_bytes())
+                            other.replace(path)
+                        return result
+                    with patch.object(sw,'grant_body',prepare),self.assertRaises((ValueError,OSError)):
+                        issuer.redeem(body,proof,end)
+                    self.assertEqual([x[:4] for x in events[2:]],
+                                     [b'WBA2',b'WBC2']+([b'WBR2'] if fault=='grant' else []))
+                    issuer.cancel(body,end)
+                    self.assertEqual(issuer.stage,'cancelled')
+                    return
                 issuer.redeem(body,proof,end)
                 with self.assertRaises(ValueError):issuer.redeem(body,proof,end)
                 issuer.cancel(body,end)

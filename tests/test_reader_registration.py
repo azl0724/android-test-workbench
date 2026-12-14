@@ -91,6 +91,36 @@ class ReaderRegistrationTests(unittest.TestCase):
             decision.responses[0][0].unlink()
             with self.assertRaises(OSError):decision.check()
 
+    def test_final_reader_decision_before_each_frame(self):
+        import socket
+        from workbench import component_commit as cc, transport_selection as ts
+        for component in (False, True):
+            for change in ('withdraw','replace','expire'):
+                with self.subTest(component=component,change=change):
+                    decision=verify_original_resource(PACKAGE,self.profile,component=True,qt=True)
+                    path=decision.responses[0][0]
+                    client,peer=socket.socketpair()
+                    with client,peer:
+                        def stage(name):
+                            if name!=('guest_send' if component else 'sending'):return
+                            if change=='withdraw':path.unlink()
+                            elif change=='expire':decision.end=time.monotonic()-1
+                            else:
+                                tmp=self.home/'replacement'
+                                tmp.write_bytes(path.read_bytes())
+                                tmp.chmod(0o600)
+                                tmp.replace(path)
+                        end=time.monotonic()+2
+                        with self.assertRaises((ValueError,OSError)):
+                            if component:
+                                op=cc._Attempt(self.serial,client,1,decision.check,decision.check,
+                                               lambda:1,end,stage,commit=decision.check)
+                                op._consume()
+                            else:
+                                ts._exchange(client,self.serial,decision.check,end,stage,commit=decision.check)
+                        client.close()
+                        self.assertEqual(peer.recv(4096),b'')
+
     def test_expiry_before_transport(self):
         from workbench import component_commit
         with patch.object(component_commit,'retained_selection') as connect:
@@ -99,6 +129,44 @@ class ReaderRegistrationTests(unittest.TestCase):
         self.assertEqual(result['send_phase'],'not_sent')
         self.assertEqual(result['reason'],'component_deadline')
         connect.assert_not_called()
+
+    def test_retained_selection_rechecks_after_blocking_listener(self):
+        from contextlib import ExitStack, contextmanager
+        import socket
+        from workbench import transport_selection as ts
+        @contextmanager
+        def image():
+            with open(__file__,'rb') as f:yield f,lambda:None
+        with ExitStack() as stack:
+            decision=verify_original_resource(PACKAGE,self.profile,component=True,qt=True)
+            path=decision.responses[0][0]
+            old=path.read_bytes()
+            calls=[]
+            def listener(end):
+                if calls:
+                    tmp=self.home/'next'
+                    tmp.write_bytes(old)
+                    tmp.chmod(0o600)
+                    tmp.replace(path)
+                calls.append(True)
+                return 'loopback_visible',(123,0,1)
+            for key in ('KQ_FILTER_PROC','KQ_EV_ADD','KQ_NOTE_EXEC','KQ_NOTE_EXIT','kevent'):
+                stack.enter_context(patch.object(ts.select,key,Mock() if key=='kevent' else 1,create=True))
+            watch=Mock()
+            watch.control.return_value=[]
+            stack.enter_context(patch.object(ts.select,'kqueue',return_value=watch,create=True))
+            stack.enter_context(patch.object(ts,'official_qt_adb',image))
+            stack.enter_context(patch.object(ts,'_listener',listener))
+            stack.enter_context(patch.object(ts,'_peer',return_value=123))
+            client,peer=socket.socketpair()
+            stack.callback(peer.close)
+            stack.callback(client.close)
+            stack.enter_context(patch.object(ts.socket,'create_connection',return_value=client))
+            peer.shutdown(socket.SHUT_WR)
+            with self.assertRaises(ValueError):
+                ts._observe(self.serial,decision.check,lambda _:None)
+            self.assertEqual(len(calls),2)
+            self.assertEqual(peer.recv(1024),b'')
 
     def test_stale_wrong_target_scope_and_session_separation(self):
         with self.assertRaises(ValueError):

@@ -21,12 +21,14 @@ def measured(stage,part,fn,*args):
     return fn(*args)
 
 
-def _exchange(sock, serial, guard, deadline, stage):
+def _exchange(sock, serial, guard, deadline, stage, *, commit=None):
     request = ('host:tport:serial:' + serial).encode('ascii')
     stage('before_send')
     guard()
-    sock.settimeout(_remaining(deadline))
     stage('sending')
+    if commit is not None:
+        commit()
+    sock.settimeout(_remaining(deadline))
     sock.sendall(f'{len(request):04x}'.encode('ascii') + request)
     stage('awaiting_reply')
     status = _recv(sock, 4, deadline)
@@ -105,5 +107,7 @@ def retained_selection(serial,lock_stable,stage,deadline):
                     if measured(stage,'peer',_peer,sock,identity,until)!=listener[0]:
                         raise GuestBaselineError('guest_selection_peer_changed')
                     owner(until)
-                reply=_exchange(sock,serial,guard,deadline,stage)
+                # Listener/image verification can block. Revalidate the original
+                # recovery lock and approval after it, not just on entry.
+                reply=_exchange(sock,serial,guard,deadline,stage,commit=lock_stable)
                 yield sock,reply,guard,owner

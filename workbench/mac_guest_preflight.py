@@ -176,7 +176,13 @@ def read_preflight(profile, limits, *, qt_release=False, grant=None):
                 except BaseException:
                     sock.close()
                     raise
-            guard=wire_guard(lease,key,live,generation=generation)
+            def commit():
+                grant.check()
+                lease.check_station()
+                check(not watch.control(None,1,0),'guest_service_changed')
+                _remaining(min(deadline,grant.end))
+            final=commit if grant is not None else None
+            guard=wire_guard(lease,key,live,generation=generation,final=final)
             with connect(None) as sock:
                 _service(sock,'host:tport:serial:'+serial,deadline,guard)
                 transport=struct.unpack('=Q',_recv(sock,8,deadline))[0]
@@ -187,7 +193,8 @@ def read_preflight(profile, limits, *, qt_release=False, grant=None):
                 check(all(c in b'0123456789abcdefABCDEF' for c in header) and
                       int(header,16)==len(serial),'guest_transport_binding')
                 check(_recv(sock,len(serial),deadline)==serial.encode('ascii'),'guest_transport_binding')
-            facts=LockedGuestBaseline(lease,serial,transport,connect,live,generation=generation).read(deadline)
+            facts=LockedGuestBaseline(lease,serial,transport,connect,live,
+                                      generation=generation,final=final).read(deadline)
             live()
             _remaining(deadline)
             # This phase dispatched only reads; never call session finish with

@@ -52,6 +52,35 @@ class SoftwareTests(unittest.TestCase):
         with self.assertRaises(ValueError):obj.redeem(issuer,self.end)
         obj.consume.assert_not_called()
 
+    def test_external_approval_must_survive_grant_preparation(self):
+        self.final.current=Mock()
+        for fault in ('withdraw','replace','close'):
+            with self.subTest(fault=fault):
+                boot=Boot(self.final,b'',self.end,software=True)
+                boot.state='active'
+                issuer=SimpleNamespace(activation=boot,stage='redeem',lock=threading.Lock(),
+                                       body=b'fixture',_check=Mock(),roots=())
+                r=sw.Reservation.__new__(sw.Reservation)
+                r.start=time.monotonic()
+                r.point=b'point'
+                r.response=self.root/fault
+                r.response.write_bytes(b'fixture')
+                r.expected=r.commitments=b''
+                r.consume=Mock(return_value=b'fixture-credential')
+                callback=r.consume
+                def prepare(cert):
+                    if fault=='withdraw':r.response.unlink()
+                    elif fault=='close':boot.close(self.end)
+                    else:
+                        tmp=self.root/'other'
+                        tmp.write_bytes(r.response.read_bytes())
+                        tmp.replace(r.response)
+                    return b'prepared'
+                with patch.object(sw,'check_pair',return_value=(bytes(209),b'')), \
+                     patch.object(sw,'grant_body',prepare),self.assertRaises((ValueError,OSError)):
+                    r.redeem(issuer,self.end)
+                callback.assert_not_called()
+
     def test_binding_and_record_framing(self):
         for n in (0,7,73,255):
             with self.assertRaises(ValueError):sw.split(bytes(273)+bytes([n])+bytes(n),273)

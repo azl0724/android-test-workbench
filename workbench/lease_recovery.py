@@ -90,6 +90,11 @@ def inspect_quarantine(lease, *, read_installed_identity=False, attended_serial=
                 or stamp(before)!=stamp(os.stat(name,dir_fd=directory,follow_symlinks=False))
                 or os.pread(fd,4097,0)!=raw):
                 raise LeaseBlocked('lease_recovery_generation_changed')
+            if component_grant is not None and probe is not None:
+                try:fcntl.flock(probe,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:pass
+                else:raise LeaseBlocked('lease_recovery_exclusion_unconfirmed')
+        probe=None
         stable()
         # Check exclusion on a second independent open description of the same
         # inode; do not mistake an empty process listing for an acquired lock.

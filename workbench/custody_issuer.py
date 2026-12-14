@@ -99,6 +99,11 @@ class OwnerIssuer:
             self._window(row[16],limit)
             self.final.current(end)
             self.activation.check(end)
+            if self.roots:
+                # The Receiver's observation predates the approval wait and
+                # any key callbacks. Do not carry it across those boundaries.
+                from .custody_receiver import _live
+                _live(row,body,end)
 
     def carrier(self,body,proof,row,transcript,end):
         from .custody_receiver import _live
@@ -151,13 +156,17 @@ class OwnerIssuer:
                 self._check(body,end)
         if self.roots and op=='redeem':
             self.certificate=self.local.redeem(self,end)
-            self._check(body,end)
             with self.lock:
                 _check(self.stage==op)
+                self.local.check(end)
+                self._check(body,end)
+                self.local.check(end)
         result = self.hardware(message,end)
         if self.roots and op=='reserve':
             from .software_boot import Reservation
-            self._check(body,end)
+            with self.lock:
+                _check(self.stage==op)
+                self._check(body,end)
             self.local=Reservation(self,self.create,self.journal,body,result,end)
         if self.roots and op=='redeem':
             self.local.check(end)

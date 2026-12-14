@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,66 @@ def prepare(directory, binding):
     check(op.selected(grant))
     for name,value in [('grant',grant), ('resource.sha256',key)]:
         op._publish(directory/name,value.encode('ascii'))
+
+
+def bind_pair(directory, binding, serial, *, runtime, port, home, navigation):
+    """Compile only the narrow run. No operator-supplied grant, package or budget."""
+    from workbench.driver_entry import ONCE_SCOPE, ONCE_OPERATIONS, ONCE_SECONDS, ONCE_REQUESTS, PACKAGES
+    from workbench.reader_config import PACKAGE
+    from workbench.driver_runtime import verify_code, verify_toolchain
+    op.DeviceLease.private(directory.lstat(), directory=True)
+    resource,component,grant=binding
+    check(op.selected(grant) and op._private(directory/'grant',160)==grant.encode()
+          and op._private(directory/'resource.sha256',64)==resource.encode()
+          and dep._sha(serial.encode())==resource and component.startswith(PACKAGE+'/'))
+    check(type(home) is list and len(home)==2 and type(navigation) is list and len(navigation)==2)
+    check(all(type(s) is str and s.strip() and s.isprintable() for s in home+navigation))
+    shared=dict(package=PACKAGE,data_scope='read_only',authorization_ref=grant,operation_scope=ONCE_SCOPE)
+    profile=dict(shared,schema='android-ui-device/1',serial=serial,activity=component.split('/',1)[1],
+                 runtime=runtime,system_port=port,home_anchor=home,navigation=[navigation],
+                 allowed_operations=list(ONCE_OPERATIONS),helper_packages=list(PACKAGES))
+    profile['profile_id']='once-'+dep._sha(dep._encode(profile))
+    task=dict(shared,schema='android-ui-task/1',strategy='legacy',permissions=[],agreements=[],
+              driver_profile_ref=profile['profile_id'],start=dict(mode='observed_home',anchor=dict(id=home[1])),
+              limits=dict(max_seconds=ONCE_SECONDS,max_actions=ONCE_REQUESTS))
+    p,t=directory/'PROFILE',directory/'TASK'
+    check(not p.exists() and not t.exists())
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        a,b=Path(tmp)/'PROFILE',Path(tmp)/'TASK'
+        op._publish(a,dep._encode(profile))
+        op._publish(b,dep._encode(task))
+        _,intent=op.inputs(binding,a,b)
+        paths={k:Path(v) for k,v in runtime.items()}
+        verify_code(paths['runtime'],paths['candidate'],paths['node'])
+        verify_toolchain(paths['sdk'],paths['java'])
+        # Exclusive publication. Neither file alone can admit a run.
+        op._publish(p,dep._encode(profile))
+        op._publish(t,dep._encode(task))
+        check(op.inputs(binding,p,t)[1]==intent)
+    return intent
+
+
+def bind_at_console(directory, binding, config):
+    from workbench.reader_config import load, PACKAGE
+    from workbench.device_lease import DeviceLease, LeaseBlocked, operator_root
+    serial=load(config,PACKAGE)[0]['serial']
+    lease=DeviceLease(serial,operator_root())
+    try:
+        lease.inspect_prior_state()
+    except LeaseBlocked as exc:
+        if str(exc)!='device_quarantined':raise
+        # The files are not grants. Keep the actual veto at confirmation and
+        # lease acquisition, independent of offline candidate preparation.
+        print('device_quarantined: offline preparation only',file=sys.stderr)
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and os.tcgetpgrp(0)==os.getpgrp()):
+        raise ValueError('operator_field_console_required')
+    runtime={k:input(k+' absolute path: ') for k in ('runtime','candidate','node','sdk','java')}
+    port=int(input('Verified exclusive system port: '))
+    def selector(label):
+        return [input(label+' field: '),input(label+' exact value: ')]
+    home=selector('Observed home anchor')
+    navigation=selector('One verified read-only navigation')
+    return bind_pair(directory,binding,serial,runtime=runtime,port=port,home=home,navigation=navigation)
 
 
 def tables(directory, binding, reviewed):
@@ -98,6 +159,8 @@ def main(args):
     if mode=='prepare' and len(args)==5:
         prepare(folder,binding)
         print('private selection prepared; not approved')
+    elif mode=='bind' and len(args)==5:
+        print('private candidate only; not approved:',bind_at_console(folder,binding,Path(config)))
     elif mode=='measure' and len(args)==5:
         print(tables(folder,binding,None))
     elif mode=='overlay' and len(args)==7:
@@ -114,6 +177,11 @@ if __name__=='__main__':
         name=Path(exc.filename).name
         print('operator_missing_'+name if name in ('PROFILE','TASK','issuer.pem','release.pem',
             'station.tag','exchange.o','local-v2.points') else 'operator_missing_input',file=sys.stderr)
+        sys.exit(2)
+    except ValueError as exc:
+        print(str(exc) if str(exc) in ('device_quarantined','device_busy','lease_state_missing',
+                                      'operator_field_console_required')
+              else 'operator_build_unverified',file=sys.stderr)
         sys.exit(2)
     except Exception:
         print('operator_build_unverified',file=sys.stderr)

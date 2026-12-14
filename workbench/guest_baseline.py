@@ -172,7 +172,7 @@ def _query(open_socket, serial, transport, command, deadline, guard):
 
 class LockedGuestBaseline:
     """Read only snapshots, never an admission/idle/terminal receipt."""
-    def __init__(self, lease, serial, transport_id, open_socket, live=None,*,generation):
+    def __init__(self, lease, serial, transport_id, open_socket, live=None,*,generation,final=None):
         if (type(transport_id) is not int or transport_id <= 0 or not callable(open_socket)
                 or lease.key != hashlib.sha256(serial.encode()).hexdigest()):
             raise GuestBaselineError('guest_transport_binding')
@@ -180,7 +180,7 @@ class LockedGuestBaseline:
         self.serial=serial
         if type(generation) is not ServiceGeneration:
             raise GuestBaselineError('guest_generation_required')
-        self.guard=wire_guard(lease,self.key,live,generation=generation)
+        self.guard=wire_guard(lease,self.key,live,generation=generation,final=final)
         self.transport, self.open_socket = transport_id, open_socket
         self.used = False
         self._active()
