@@ -162,14 +162,19 @@ class Reservation:
         require(issuer.lock.acquire(timeout=dep._budget(end)))
         try:
             require(issuer.stage=='redeem' and self.consume is not None)
-            issuer._check(issuer.body,end)
+            body_claim=issuer.body
+            row=issuer._check(body_claim,end)
             boot=issuer.activation
             require(boot.lock.acquire(timeout=dep._budget(end)))
             try:
                 require(boot.state=='active' and boot.pid==os.getpid())
                 boot._current()
                 self.check(end)
-                require(issuer.stage=='redeem' and boot.state=='active')
+                # Both record paths may wait. Validate the same lease only
+                # after the last such wait, while both commit locks are held.
+                from .custody_receiver import _live
+                _live(row,body_claim,end)
+                require(issuer.body==body_claim and issuer.stage=='redeem' and boot.state=='active')
                 dep._budget(min(end,boot.end))
                 # Linearization with cancel and Boot.close. Never hold
                 # either lock across the external signing callback.

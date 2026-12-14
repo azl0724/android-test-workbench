@@ -104,6 +104,7 @@ class OwnerIssuer:
                 # any key callbacks. Do not carry it across those boundaries.
                 from .custody_receiver import _live
                 _live(row,body,end)
+        return row
 
     def carrier(self,body,proof,row,transcript,end):
         from .custody_receiver import _live
@@ -159,8 +160,13 @@ class OwnerIssuer:
             with self.lock:
                 _check(self.stage==op)
                 self.local.check(end)
-                self._check(body,end)
+                row=self._check(body,end)
                 self.local.check(end)
+                # Record validation may block. Fence the original claim again
+                # at dispatch, without re-entering Boot or recapturing a lease.
+                from .custody_receiver import _live
+                _live(row,body,end)
+                _check(self.stage==op and self.body==body)
         result = self.hardware(message,end)
         if self.roots and op=='reserve':
             from .software_boot import Reservation

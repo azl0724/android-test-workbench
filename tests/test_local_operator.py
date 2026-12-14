@@ -222,11 +222,26 @@ class OperatorTests(unittest.TestCase):
     def test_operator_replaced_before_consumption(self):
         self.run_issuer('replace')
 
-    def run_issuer(self, fault):
+    def test_lease_at_software_commit_boundaries(self):
+        for external in (False,True):
+            for phase in ('consume','signed','redeem','lost_reply','healthy'):
+                with self.subTest(external=external,phase=phase):
+                    case=OperatorTests()
+                    try:
+                        case.setUp()
+                        case.run_issuer('boundary',external=external,phase=phase)
+                    finally:
+                        case.doCleanups()
+
+    def run_issuer(self, fault, *, external=False, phase=None):
         from workbench import custody_issuer as ci, custody_receiver as rx
         from workbench import custody_service as service, device_lease as dl
         from workbench import deployment_identity as identity
         root=self.f.root.resolve()
+        if external:
+            self.grant=sw.PREFIX+'external-fixture'
+            self.enterContext(patch.object(Boot,'await_approval',
+                                           lambda boot,path:boot.approve(b'fixture')))
         public=sw.pem(b'\x04'+b'S'*64)
         release=b'release'
         scope=dep._sha(dep._encode([*dep._DOMAIN,dep._sha(public),self.key,self.grant]))
@@ -241,11 +256,13 @@ class OperatorTests(unittest.TestCase):
             (dl,'operator_root',lambda:root),(rx,'operator_root',lambda:root),
             (sw,'_ROOTS',{policy:self.issuer.roots})]:
             self.enterContext(patch.object(module,attr,value))
-        self.approve()
+        if not external:self.approve()
         events=[]
-        body=None
+        body=ack=None
         def emit(message,end):
             events.append(message)
+            if phase=='lost_reply' and message==ack:
+                raise TimeoutError('receipt_unknown')
             if ((fault=='reserve' and message==body) or
                     (fault=='grant' and message.startswith(b'WBR2'))):
                 lease.release()
@@ -265,6 +282,39 @@ class OperatorTests(unittest.TestCase):
                     return
                 proof=issuer.reserve(body,end)
                 create.assert_called_once()
+                if phase:
+                    local=issuer.local
+                    ack=ci.station_receipt._message('redeem',body,proof)
+                    if external:
+                        cert=(local.expected+b'N'*32+(60000).to_bytes(4,'big')
+                              +local.point+local.commitments)
+                        local.response.write_bytes(b'WBA2'+cert[4:]+b'\x08fixture!'+cert+b'\x08fixture!')
+                    original=local.check
+                    released=[]
+                    redemption_checks=[]
+                    def validate(deadline):
+                        original(deadline)
+                        if released:return
+                        if hasattr(issuer,'certificate') and not issuer.activation.lock.locked():
+                            redemption_checks.append(True)
+                        if ((phase=='consume' and local.consume is not None)
+                            or (phase=='signed' and local.consume is None)
+                            or (phase=='redeem' and len(redemption_checks)==2)):
+                            released.append(True)
+                            lease.release()
+                    with patch.object(local,'check',validate):
+                        if phase=='healthy':issuer.redeem(body,proof,end)
+                        elif phase=='lost_reply':
+                            with self.assertRaises(TimeoutError):issuer.redeem(body,proof,end)
+                        else:
+                            with self.assertRaises(ValueError):issuer.redeem(body,proof,end)
+                            self.assertTrue(released)
+                        with self.assertRaises(ValueError):issuer.redeem(body,proof,end)
+                    counts=(sum(x.startswith(b'WBR2') for x in events),events.count(ack))
+                    self.assertEqual(counts,(int(phase!='consume'),int(phase in ('healthy','lost_reply'))))
+                    issuer.cancel(body,end)
+                    self.assertEqual(issuer.stage,'cancelled')
+                    return
                 if fault!='healthy':
                     encode=sw.grant_body
                     def prepare(cert):

@@ -107,16 +107,18 @@ def _live(row,body,end):
                and os.read(state,4097)==b'{"schema": "device-lease/1", "status": "active"}\n'
                and row[17][1:]==[os.getuid(),info.st_dev,info.st_ino,l.st_dev,l.st_ino,
                                    s.st_dev,s.st_ino,s.st_ctime_ns])
+        for name,original in (('.lock',l),('.state',s),('.verification.'+suffix,m)):
+            current = os.stat(resource+name,dir_fd=root,follow_symlinks=False)
+            _check(os.path.samestat(original,current) and original.st_ctime_ns==current.st_ctime_ns)
+        _check(os.path.samestat(info,directory.lstat()))
+        # A release need not change any bytes or inode. Test exclusion
+        # after all potentially blocking record and path observations.
         try:
             fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
         except BlockingIOError:
             pass
         else:
             raise ValueError('custody_lease_not_held')
-        for name,original in (('.lock',l),('.state',s),('.verification.'+suffix,m)):
-            current = os.stat(resource+name,dir_fd=root,follow_symlinks=False)
-            _check(os.path.samestat(original,current) and original.st_ctime_ns==current.st_ctime_ns)
-        _check(os.path.samestat(info,directory.lstat()))
     dep._budget(end)
 
 
