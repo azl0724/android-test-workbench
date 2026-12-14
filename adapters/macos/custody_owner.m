@@ -7,6 +7,7 @@
 #import <Security/Security.h>
 #include <math.h>
 #include <unistd.h>
+#include <libproc.h>
 
 #define WB_ALGORITHM kSecKeyAlgorithmECDSASignatureMessageX962SHA256
 
@@ -92,6 +93,9 @@ int main(int argc,char **argv) {
     PyConfig_InitIsolatedConfig(&config);
     config.site_import = config.write_bytecode = 0;
     config.use_frozen_modules = config.module_search_paths_set = 1;
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(getpid(), path, sizeof path) <= 0 ||
+        PyStatus_Exception(PyConfig_SetBytesString(&config, &config.executable, path))) return 2;
     if (PyStatus_Exception(PyWideStringList_Append(&config.module_search_paths,WB_STDLIB))
         || PyStatus_Exception(PyWideStringList_Append(&config.module_search_paths,WB_DYNLOAD))
         || PyStatus_Exception(Py_InitializeFromConfig(&config))) return 2;

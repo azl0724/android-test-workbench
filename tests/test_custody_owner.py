@@ -78,6 +78,33 @@ class OwnerTests(unittest.TestCase):
             self.assertEqual(left.recv(64),b'WBA1'+bytes([op,0,5])+b'event')
             self.assertEqual(result,op)
 
+    def test_registered_sender_close_through_receiver(self):
+        from contextlib import nullcontext
+        from workbench import deployment_identity as ids, owner_activation
+        from workbench.guest_baseline import ServiceGeneration
+        self.receiver()
+        policy=('release','scope')
+        self.enterContext(patch.object(dep,'_RELEASE_POLICY',{policy}))
+        final=self.rx.final=ids.Identity('a'*64,3,policy,(),(),(),(),())
+        boot=self.rx.issuer.activation=owner_activation.Boot(final,b'',self.end+5)
+        boot.approve(b'')
+        gate=ServiceGeneration()
+        for op in (0,1,2):
+            a,b=socket.socketpair()
+            with a,b,ThreadPoolExecutor(max_workers=1) as pool:
+                pending=pool.submit(self.rx.serve,b,self.end)
+                wire=client._frame(op,self.body,b'event' if op==1 else None,self.end)
+                wire=b'WBC2'+wire[4:17]+bytes.fromhex(final.digest)+wire[17:]
+                def retain(sock):
+                    owner_activation.retain(sock,self.body,gate,final,self.end)
+                self.assertEqual(client._transfer(a,wire,nullcontext,self.end,
+                                 retain=retain if op==1 else None),b'event')
+                self.assertEqual(pending.result(),op)
+                if op==1:gate.check_live()
+        self.assertTrue(boot.confirmed.is_set())
+        with self.assertRaises(ValueError):gate.check_live()
+        self.assertEqual(self.rx.attempt.stage,'cancelled')
+
     def test_complete_receiver(self):
         self.receiver()
         for op in (0,1,2):

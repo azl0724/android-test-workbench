@@ -39,6 +39,10 @@ class MacBootstrapTicket:
         self.streams = ()
         self.spent = set()
         self.retiring = False
+        self.drained = threading.Event()
+        self.reader = None
+        self.result = None
+        self.exit_once = threading.Lock()
 
     def stop(self):
         # Does not release the lease or prevent attributable local cleanup.
@@ -76,6 +80,9 @@ class MacBootstrapTicket:
                 if index == 2 and self.retiring:
                     continue
                 poll.register(stream, select.POLLIN if stream is selected else 0)
+                if index==2 and self.reader is not None:
+                    _need(not self.drained.is_set())
+                    continue  # sole reader owns runner data; poll still checks HUP
                 if index and select.select([stream],[],[],0)[0]:
                     _need(stream.recv(1,socket.MSG_PEEK | socket.MSG_DONTWAIT))
             _need(not poll.poll(0))
@@ -134,26 +141,59 @@ class MacBootstrapTicket:
         finally:
             stream.setblocking(False)
 
-    def finish_runner(self, end):
+    def start_drain(self):
+        # Called immediately after retaining the original stream. No
+        # duplicate reader and no replacement FD, even after a read error.
+        _need(len(self.streams)==3 and self.reader is None)
+        def drain():
+            try:
+                result=self._read_result(self.end_ns/1e9)
+                if self.retiring:
+                    self.result=result
+                else:
+                    self.stop()
+            except (ValueError,OSError):
+                self.stop()
+            finally:
+                self.drained.set()
+        self.reader=threading.Thread(target=drain,daemon=True)
+        self.reader.start()
+
+    def finish_runner(self,end):
+        _need(self.retiring and 'ack' in self.spent and self.exit_once.acquire(False))
+        deadline=min(end,self.end_ns/1e9)
+        _need(self.reader is not None and self.drained.wait(max(0,deadline-time.monotonic())))
+        sock,identity=self.streams[2]
+        _need(_identity(sock)==identity and self.result is not None and time.monotonic()<deadline)
+        return self.result
+
+    def _read_result(self, end):
         """Consume the original shell-v2 -w stream once. Not proof of death.
 
         The live channel owns the reader until handoff. No stdout is logged.
         A full instrumentation result, shell exit and EOF are all required.
         """
-        from .guest_baseline import _recv, _remaining
+        from .guest_baseline import _remaining
         import struct
-        _need(self.retiring and 'ack' in self.spent and 'exit' not in self.spent)
-        self.spent.add('exit')
         sock, identity = self.streams[2]
         _need(_identity(sock) == identity)
         deadline = min(end, self.end_ns / 1e9)
+        def take(n):
+            buf=bytearray()
+            while len(buf)<n:
+                _need(select.select([sock],[],[],_remaining(deadline))[0])
+                _need(_identity(sock)==identity)
+                part=sock.recv(n-len(buf),socket.MSG_DONTWAIT)
+                _need(part)
+                buf.extend(part)
+            return bytes(buf)
         output = bytearray()
         for _ in range(256):
-            kind, size = struct.unpack('<BI', _recv(sock, 5, deadline))
+            kind, size = struct.unpack('<BI', take(5))
             if kind == 3:
-                _need(size == 1 and _recv(sock, 1, deadline) == b'\0')
-                sock.settimeout(_remaining(deadline))
-                _need(sock.recv(1) == b'')
+                _need(size == 1 and take(1) == b'\0')
+                _need(select.select([sock],[],[],_remaining(deadline))[0])
+                _need(_identity(sock)==identity and sock.recv(1,socket.MSG_DONTWAIT)==b'')
                 lines = output.splitlines()
                 _need(lines and lines[-1] == b'INSTRUMENTATION_CODE: -1'
                       and sum(s.startswith(b'INSTRUMENTATION_CODE:') for s in lines) == 1
@@ -162,7 +202,7 @@ class MacBootstrapTicket:
                 _remaining(deadline)
                 return hashlib.sha256(output).digest()
             _need(kind == 1 and 0 < size <= 65536-len(output))
-            output.extend(_recv(sock, size, deadline))
+            output.extend(take(size))
         raise ValueError('runner_exit_unconfirmed')
 
 

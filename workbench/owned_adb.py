@@ -43,7 +43,7 @@ class _Endpoint:
         return self.version()
 
 
-def _connect_once(sock, serial, guard, deadline):
+def _canonical_target(serial):
     # A smart-socket request, not a TCP retry guarantee or hardware identity.
     # Only a canonical numeric endpoint is admissible; no resolver fallback.
     address, sep, port = serial.rpartition(':')
@@ -55,6 +55,18 @@ def _connect_once(sock, serial, guard, deadline):
         raise ValueError('owned_adb_target') from None
     check(str(ip)==address and not (ip.is_multicast or ip.is_unspecified or ip.is_loopback
           or ip.is_reserved or ip.is_link_local),'owned_adb_target')
+    return serial
+
+
+def review_outbound_policy(serial, resource):
+    """Offline review text only. Never passed to the child or read from CLI."""
+    target=_canonical_target(serial)
+    check(hashlib.sha256(target.encode('ascii')).hexdigest()==resource,'owned_adb_target')
+    return _POLICY+'(allow network-outbound (remote ip "'+target+'"))'
+
+
+def _connect_once(sock, serial, guard, deadline):
+    _canonical_target(serial)
     _service(sock,'host:connect:'+serial,deadline,guard)
     size=_recv(sock,4,deadline)
     expected=('connected to '+serial).encode('ascii')

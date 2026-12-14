@@ -72,6 +72,7 @@ def _check_dispatch(operation, body, limit, claim, enrollment=None):
         with plan.reservation.lock:
             if enrollment is not None:
                 plan.release.commit(limit)
+                plan.final.current(limit)
             # Commit only local state here; no provider I/O under decision.
             with plan.reservation.decision:
                 _require(not plan.reservation.cancelled and plan.reservation.key==claim[13]
@@ -266,8 +267,13 @@ def load(profile):
             from .ui_profile import policy_capabilities
             caps_digest=_sha(_encode(policy_capabilities(profile['serial'],profile['package'],
                                                          profile['activity'],profile['system_port'])))
+        from .deployment_identity import for_host
+        final=for_host(policy,generation.proof[0],public,resource,grant,command,_sha(raw),image,
+                       time.monotonic()+10)
+        generation.commit(None)
+        final.current(None)
         return _Deployment(host,resource,grant,public,(image,pin),policy,generation,command,_sha(raw),os.getpid(),
-                           navigation=_navigation(profile),observed_caps=caps_digest)
+                           final=final,navigation=_navigation(profile),observed_caps=caps_digest)
     except Exception:
         raise ValueError('driver_station_enrollment_unverified') from None
 
@@ -292,6 +298,7 @@ class _CancelDeferred(TimeoutError):
 @dataclass(slots=True,repr=False)
 class _Cancellation:
     end: float
+    final: object=None
     done: threading.Event=field(default_factory=threading.Event)
     settled: threading.Event=field(default_factory=threading.Event)
     local: bool=False
@@ -343,6 +350,7 @@ class _Deployment:
     command: str
     intent: str
     pid: int
+    final: object=None
     navigation: tuple=()
     observed_caps: str | None=None
     nonce: str=field(default_factory=lambda:secrets.token_hex(32))
@@ -401,6 +409,7 @@ class _Deployment:
             remaining()
             with state.lock:
                 self.release.commit(limit)
+                self.final.current(limit)
                 remaining()
                 with state.decision:
                     _require(not state.cancelled and ticket is not None and time.monotonic()<limit)
@@ -423,7 +432,7 @@ class _Deployment:
                 receipt=state.cancellation
                 if receipt is None or (receipt.done.is_set() and receipt.deferred):
                     if time.monotonic()>=end:return False
-                    receipt=state.cancellation=_Cancellation(end)
+                    receipt=state.cancellation=_Cancellation(end,final=self.final)
                     calling=state.calling
                     break
                 if receipt.done.is_set():return receipt.confirmed

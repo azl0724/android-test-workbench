@@ -40,7 +40,7 @@ actual platform round trip are not supplied by the JVM model.
 ## Final identity worksheet — deliberately invalid until independently approved
 
 Use the following **android** rows in order for the existing
-workbench.deployment-inputs/1 comparison. Nulls are unavailable, not wildcards.
+workbench.deployment-inputs/2 comparison. Nulls are unavailable, not wildcards.
 Populate only from the final signed files and independently approved certificate
 digests. Never use the unsigned review APK hashes or the stock runtime pair
 in place of these final measurements. The Observer requires the enrolled

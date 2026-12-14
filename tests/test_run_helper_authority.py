@@ -16,7 +16,7 @@ from workbench.run_provider_channel import RunProviderChannel
 
 
 class AuthorityTests(unittest.TestCase):
-    def exercise(self, fault):
+    def exercise(self, fault, builds=_BUILDS):
         with tempfile.TemporaryDirectory() as tmp, DeviceLease('fixture',tmp) as lease:
             a,b=socket.socketpair()
             endpoint=SimpleNamespace(address=('127.0.0.1',41677),generation=ServiceGeneration())
@@ -44,7 +44,7 @@ class AuthorityTests(unittest.TestCase):
                             grant='fixture-grant'
                             components={r.package:dict(version_code=r.version,
                                 signer_sha256=r.artifact_signer,installed_apk_sha256s=[r.sha256],
-                                authorization_ref=grant) for r in _BUILDS}
+                                authorization_ref=grant) for r in builds}
                             test=components[_BUILDS[1].package]
                             if fault=='split':test['installed_apk_sha256s'].append('a'*64)
                             if fault=='wrong-first':test['version_code']=False
@@ -68,7 +68,7 @@ class AuthorityTests(unittest.TestCase):
                     errors.append(exc)
             def measure(limit):
                 reads.append(limit)
-                return Measurement(_BUILDS,ServiceGeneration() if fault=='generation'
+                return Measurement(builds,ServiceGeneration() if fault=='generation'
                                    else endpoint.generation,limit)
             def verify():
                 return verify_preinstalled_helpers(channel,lease=lease,endpoint=endpoint,
@@ -79,7 +79,7 @@ class AuthorityTests(unittest.TestCase):
                 worker.start()
                 try:
                     if fault=='healthy':
-                        self.assertEqual(verify().builds,_BUILDS)
+                        self.assertEqual(verify().builds,builds)
                         self.assertNotEqual(requests[0]['nonce'],requests[1]['nonce'])
                     else:
                         with self.assertRaises(ValueError):
@@ -94,6 +94,18 @@ class AuthorityTests(unittest.TestCase):
                 two=fault in ('healthy','wrong-second','stale','late-signer','late-split')
                 self.assertEqual(len(reads),int(two or fault=='generation'))
                 self.assertEqual(len(requests),2 if two else 1)
+
+    def test_selected_deployment_two_inventories(self):
+        from unittest.mock import patch
+        from workbench import deployment_identity as ids
+        rows=[[b.package,str(i+1)*64,'9'*64] for i,b in enumerate(_BUILDS)]
+        rows.append(['workbench.diagnostics.observer','4'*64,'9'*64])
+        rows[2][1:]=[_BUILDS[2].sha256,_BUILDS[2].artifact_signer]
+        final=ids.Identity('a'*64,1,('fixture',),(),ids.android_set(rows),(),(),())
+        with patch.object(ids.dep,'_RELEASE_POLICY',{final.policy}), \
+             patch.object(ids,'selected_identity',return_value=final):
+            for fault in ('healthy','late-signer','late-split','signature'):
+                with self.subTest(fault=fault):self.exercise(fault,final.builds)
 
     def test_two_independent_reads_and_single_measurement(self):
         for fault in ('healthy','wrong-first','wrong-second','stale','transport','other',

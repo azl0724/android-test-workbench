@@ -27,6 +27,24 @@ class TransferTests(unittest.TestCase):
         self.assertTrue(t.bind(f.ep, f.sock, 7, f.end))
         return f, frame
 
+    def test_redeemed_observer_teardown_only_after_withdrawal(self):
+        for changed in (False,True):
+            f,_=self.bound()
+            def receive(*args):
+                args[-3](inventory_record=True)
+                raise ValueError('lost_inventory')
+            f.raw.installed_on.side_effect=receive
+            with self.assertRaisesRegex(ValueError,'lost_inventory'):f.ticket.installed(f.end)
+            f.raw.close_observer.return_value=True
+            f.raw.generation.revoke()
+            if changed:f.sock.close()
+            for _ in range(2):
+                with self.assertRaises(ValueError):f.ticket.unbind(f.end)
+            self.assertEqual(f.raw.close_observer.call_count,int(not changed))
+            self.assertEqual(f.ticket.observer_pending,changed)
+            f.raw.release.assert_not_called()
+            f.raw.launch_peer.assert_not_called()
+
     def test_withdraw_while_waiting_to_accept(self):
         self.race(False)
 

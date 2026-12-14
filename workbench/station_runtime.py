@@ -382,6 +382,7 @@ class IssuedTicket(OwnedTicket):
         self.runner_result=None
         self.observer_pending=False
         self.observer_close=threading.Lock()
+        self._retire_observer=None
         self._inventory_link=None
         self.inventory=None
         self.watch=None
@@ -542,6 +543,7 @@ class IssuedTicket(OwnedTicket):
                     frame=b'WBI1'+bytes.fromhex(challenge)+len(frame).to_bytes(2,'big')+frame
                     link=hashlib.sha256(frame).digest()
                 require(time.monotonic()<end)
+                self._arm_observer_cleanup()
                 self.observer_pending=True
                 self._activation=None
                 delivered=True
@@ -622,16 +624,46 @@ class IssuedTicket(OwnedTicket):
             self._reading=False
         return rows
 
+    def _arm_observer_cleanup(self):
+        # Captured exactly when the single-use activation leaves custody.
+        # This permits only closing that attempt, never another activation,
+        # unbind/release confirmation, UI or access to the daemon.
+        from .mac_bootstrap import _identity
+        require(self._retire_observer is None and not self.observer_pending)
+        first,lease,raw,key=self.first,self._lease,self.raw,self.key
+        endpoint,sock,tid=first
+        socket_id=_identity(sock)
+        close=raw.close_observer
+        require(callable(close))
+        daemon,authority,run_ns=endpoint.generation,self.generation,self.run_ns
+        def retire(end):
+            def validate():
+                self.check(end)
+                require(self._lease is lease and lease.acquired and not lease.finished
+                        and lease.verification_key==key==self.key and lease.key==self.resource
+                        and self.first is first and self.raw is raw and raw.generation is authority
+                        and endpoint.generation is daemon and _identity(sock)==socket_id
+                        and self.run_ns==run_ns and self.observer_pending)
+                lease.check_station()
+                require(time.monotonic()<end)
+            validate()
+            require(close(endpoint,sock,tid,key,end) is True)
+            validate()
+        self._retire_observer=retire
+
     def unbind(self,end):
         # Observer ownership begins before POST. An ambiguous activation
         # still needs its own teardown even when no Runner ever existed.
         if self.observer_pending:
             self.check(end)
-            require(self.first is not None and self.observer_close.acquire(False))
-            require(self.raw.close_observer(self.first[0],self.first[1],self.first[2],
-                                            self.key,end) is True)
-            self.check(end)
-            self.observer_pending=False
+            require(self._retire_observer is not None and self.observer_close.acquire(False))
+            try:
+                self._retire_observer(end)
+                self.observer_pending=False
+            except BaseException as exc:
+                self.cleanup_failure=dict(phase='observer_close',type=type(exc).__name__,
+                                          reason='driver_observer_close_unconfirmed')
+                raise
         return super().unbind(end)
 
     def prepare_observer(self,end):
@@ -647,6 +679,8 @@ class IssuedTicket(OwnedTicket):
         stream=get(role,endpoint,sock,tid,self.key,self.watch,end)
         with self._evidence(end):
             self.bootstrap.retain(role,stream,end)
+        if role=='runner':
+            self.bootstrap.start_drain()
 
     def confirm_peer_delete(self,handle,g,sid,end):
         require(self.started is not None and not self.exited and self.delete_receipt is None

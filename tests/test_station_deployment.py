@@ -71,6 +71,10 @@ def enroll(stack,home,station,image='a'*64):
     host.ssl('ecparam','-name','prime256v1','-genkey','-noout','-out',str(release))
     verifier=host.ssl('ec','-in',str(release),'-pubout')
     policy=(deploy._sha(verifier),scope)
+    # Only replace the OS and external final image measurement in this fixture.
+    from workbench import deployment_identity as ids
+    final=ids.Identity('a'*64,1,policy,(),ids._BUILDS,(),(),())
+    stack.enter_context(patch.object(ids,'for_host',return_value=final))
     body=deploy._encode([*deploy._RELEASE,*policy,image,pin])
     signature=host.ssl('dgst','-sha256','-sign',str(release),data=body)
     host.proof=(verifier,scope,pin,signature)

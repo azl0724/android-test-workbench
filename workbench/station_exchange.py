@@ -12,7 +12,7 @@ from .guest_baseline import ServiceGeneration
 
 
 # Private, image-sealed build data only. The key is the approved station
-# scope. Values are (absolute Unix socket path, peer euid, exact CDHash).
+# scope. Values are (absolute Unix socket path, peer euid; CDHash comes from the signed deployment).
 _PEERS = {}
 _OPS = ('issue','redeem','cancel')
 
@@ -41,14 +41,15 @@ def _frame(op,body,proof,end):
     return struct.pack('!4sBQHH',b'WBC1',op,int(end*1e9),len(body),len(proof))+body+proof
 
 
-def _transfer(sock, frame, commit, end):
+def _transfer(sock, frame, commit, end, *, retain=None):
     # A partial write is spent, not resumed. Do not hold the admission
     # locks during connection, authentication or the reply wait.
     sock.setblocking(False)
     with commit():
         dep._budget(end)
         _require(sock.send(frame)==len(frame))
-    sock.shutdown(socket.SHUT_WR)
+    if retain is None:
+        sock.shutdown(socket.SHUT_WR)
 
     def read(size):
         buf = bytearray()
@@ -63,7 +64,10 @@ def _transfer(sock, frame, commit, end):
     _require(magic==b'WBA1' and op==frame[4] and 0<size<=1024)
     reply = read(size)
     sock.settimeout(dep._budget(end,cap=30))
-    _require(sock.recv(1)==b'')
+    if retain is not None:
+        retain(sock)
+    else:
+        _require(sock.recv(1)==b'')
     dep._budget(end)
     return reply
 
@@ -73,10 +77,7 @@ def dispatch(op,body,proof,ticket,end,resource,grant,public,authenticate):
     scope = dep._sha(dep._encode([*dep._DOMAIN,dep._sha(public),resource,grant]))
     if scope not in _PEERS:
         raise ValueError('station_exchange_peer_missing')
-    path,uid,cdhash = _PEERS[scope]
-    _require(type(path) is str and path.startswith('/') and '\0' not in path
-             and os.path.normpath(path)==path and len(os.fsencode(path))<104
-             and type(uid) is int and 0<=uid<2**32 and re.fullmatch('[a-f0-9]{40}',cdhash))
+    path,uid = _PEERS[scope]
     claim = json.loads(body)
     _require(type(claim) is list and len(claim)==18 and body==dep._encode(claim)
              and claim[:7]==list(dep._INTENT) and claim[8:10]==[resource,grant]
@@ -98,6 +99,13 @@ def dispatch(op,body,proof,ticket,end,resource,grant,public,authenticate):
         else:
             _require(ticket is None)
 
+    final = receipt.final if op==2 else plan.final
+    frame = b'WBC2'+frame[4:17]+bytes.fromhex(final.digest)+frame[17:]
+    cdhash = final.images[1][2]
+    _require(final.policy[1]==scope and type(path) is str and path.startswith('/')
+             and os.path.normpath(path)==path and len(os.fsencode(path))<104
+             and type(uid) is int and uid==os.geteuid() and re.fullmatch('[a-f0-9]{40}',cdhash))
+
     @contextmanager
     def commit():
         if op==2:
@@ -116,7 +124,12 @@ def dispatch(op,body,proof,ticket,end,resource,grant,public,authenticate):
         sock.settimeout(dep._budget(end))
         sock.connect(path)
         _require(authenticate(sock.fileno(),uid,cdhash,end) is True)
-        reply = _transfer(sock,frame,commit,end)
+        from .owner_activation import retain
+        attach=None
+        if op==1:
+            def attach(peer):
+                retain(peer,body,ticket.generation,final,end)
+        reply = _transfer(sock,frame,commit,end,retain=attach)
     # station_provider and CustodyServer still verify the detached bytes
     # and arbitrate delivery. No peer-supplied object crosses this boundary.
     if op==0:

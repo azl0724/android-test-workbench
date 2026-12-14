@@ -34,6 +34,7 @@ class BootstrapTests(unittest.TestCase):
         with t._evidence(f.end):
             t.bootstrap.retain('observer',self.inbox,f.end)
             t.bootstrap.retain('runner',self.runner,f.end)
+        t.bootstrap.start_drain()
         t.started=((),())
         t.handle=object()
         t.peer_generation='G'
@@ -105,6 +106,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertIsNone(self.ticket.delete_receipt)
 
     def test_pre_post_observer_has_cleanup(self):
+        self.ticket._arm_observer_cleanup()
         self.ticket.observer_pending=True
         self.f.raw.close_observer.return_value=False
         for _ in range(2):
@@ -112,6 +114,32 @@ class BootstrapTests(unittest.TestCase):
         self.f.raw.close_observer.assert_called_once()
         self.f.raw.unbind.assert_not_called()
         self.assertTrue(self.ticket.observer_pending)
+
+    def test_wait_stream_drained_before_retirement(self):
+        import struct
+        b=self.ticket.bootstrap
+        self.output.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,2048)
+        payload=b'x'*48000+b'\n'
+        self.output.sendall(struct.pack('<BI',1,len(payload))+payload)
+        self.assertFalse(b.drained.is_set())
+        with self.assertRaises(ValueError):b.start_drain()
+        b.retiring=True
+        b.spent.add('ack')
+        last=b'INSTRUMENTATION_CODE: -1\n'
+        self.output.sendall(struct.pack('<BI',1,len(last))+last+struct.pack('<BIB',3,1,0))
+        self.output.shutdown(socket.SHUT_WR)
+        self.assertEqual(b.finish_runner(self.f.end),hashlib.sha256(payload+last).digest())
+        self.assertFalse(self.ticket.terminal)
+
+    def test_premature_complete_stream_never_proves_exit(self):
+        import struct
+        b=self.ticket.bootstrap
+        data=b'INSTRUMENTATION_CODE: -1\n'
+        self.output.sendall(struct.pack('<BI',1,len(data))+data+struct.pack('<BIB',3,1,0))
+        self.output.shutdown(socket.SHUT_WR)
+        self.assertTrue(b.drained.wait(1))
+        self.assertTrue(b.stopped.is_set())
+        self.deny()
 
     def test_exit_needs_code_shell_status_eof(self):
         import struct
@@ -146,6 +174,11 @@ class BootstrapTests(unittest.TestCase):
         from workbench.owned_adb import _connect_once
         # Socketpair only. Never resolve or connect to the example address.
         serial='192.0.2.1:5555'
+        from workbench.owned_adb import review_outbound_policy, _POLICY
+        self.assertNotIn('allow network-outbound',_POLICY)
+        self.assertEqual(review_outbound_policy(serial,hashlib.sha256(serial.encode()).hexdigest()),
+                         _POLICY+'(allow network-outbound (remote ip "'+serial+'"))')
+        with self.assertRaises(ValueError):review_outbound_policy(serial,'0'*64)
         expected=('connected to '+serial).encode()
         for payload in (expected, expected+b'!', expected[:-1], b'failed'):
             a,b=self.pair()

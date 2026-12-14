@@ -37,31 +37,26 @@ def digest(data):
 def _records(key, client, owner, peer, listener):
     # Validate the public portions of the exact Receiver and OwnerIssuer
     # records without constructing a hardware handle or opening the ledger.
-    require(type(client) is tuple and len(client)==6 and
-            type(owner) is tuple and len(owner)==6 and type(peer) is tuple and len(peer)==3)
-    uid, code, image, resource, grant, public = client
-    release, signature, tag, command, intent, limit = owner
-    path, peer_uid, cdhash = peer
+    require(type(client) is tuple and len(client)==4 and
+            type(owner) is tuple and len(owner)==5 and type(peer) is tuple and len(peer)==2)
+    uid, resource, grant, public = client
+    release, tag, command, intent, limit = owner
+    path, peer_uid = peer
     require(type(uid) is int and type(peer_uid) is int
             and uid==peer_uid==os.getuid()==os.geteuid() and path==listener)
-    require(all(type(x) is str and re.fullmatch('[0-9a-f]{40}',x) for x in (code,cdhash))
-            and all(custody_receiver._hex(x) for x in (image,resource,intent))
+    require(all(custody_receiver._hex(x) for x in (resource,intent))
             and type(grant) is str and grant.strip() and len(grant)<=160)
     require(type(tag) is bytes and 1<=len(tag)<=128 and command in ('run','retest')
-            and type(limit) is int and 0<limit<2**63
-            and type(signature) is bytes and 0<len(signature)<=1024)
+            and type(limit) is int and 0<limit<2**63)
     require(all(type(k) is bytes and len(k)<=8192 and
                 re.fullmatch(b'-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n?',k)
                 for k in (release,public)))
     dep = station_deployment
     fields = [digest(public),resource,grant]
     require(key==(digest(release),digest(dep._encode([*dep._DOMAIN,*fields]))))
-    pin = digest(dep._encode([*dep._DOMAIN,image,*fields]))
     custody_issuer._point(public)
     end = time.monotonic()+10
     require(dep._key_identity(public,end)!=dep._key_identity(release,end))
-    dep._verify(release,dep._encode([*dep._RELEASE,*key,image,pin]),
-                signature,lambda:dep._budget(end))
     dep._budget(end)
 
 

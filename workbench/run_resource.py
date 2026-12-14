@@ -188,6 +188,11 @@ def _selected_scope(serial,lease,sources,live,end,*,endpoint=None,runtime=None,a
             options={} if endpoint is None else {'endpoint':endpoint}
             if runtime is not None:
                 options['runtime']=runtime
+            if authorization is not None:
+                from .deployment_identity import selected_identity
+                final=selected_identity(sources,end)
+                if final is not None:
+                    options['deployment']=final
             def measure(limit):
                 return observe_builds(serial,lease,sock,tid,check,limit,**options)
             if authorization is not None:

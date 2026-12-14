@@ -8,8 +8,8 @@ from . import station_deployment as dep, station_receipt
 from .custody_receiver import _CLIENTS, _claim, _check, _hex
 
 
-# Private approved build only. Exact release envelope and independent
-# operator selection: (release PEM, release signature, application tag,
+# Private approved build only. Release verifier and independent
+# operator selection: (release PEM, application tag,
 # command, normalized intent digest, maximum run nanoseconds).
 _OWNER = {}
 
@@ -36,18 +36,26 @@ class OwnerIssuer:
         self.service_end = end
         self.client = _CLIENTS[policy]
         self.entry = _OWNER[policy]
-        uid,cdhash,image,resource,grant,public = self.client
-        release,signature,tag,command,digest,limit = self.entry
+        uid,resource,grant,public = self.client
+        release,tag,command,digest,limit = self.entry
         _check(type(tag) is bytes and 1<=len(tag)<=128 and command in ('run','retest')
                and _hex(digest) and type(limit) is int and 0<limit<2**63)
+        from .custody_service import _LISTENERS
+        from .custody_receiver import _JOURNALS
+        from .deployment_identity import verified
+        self.final = verified(policy,release,public,resource,grant,uid,_LISTENERS[policy],
+                              command,digest,end,owner=(tag,limit,_JOURNALS[policy]))
+        image = self.final.images[0][1]
         fields = [dep._sha(public),resource,grant]
         scope = dep._sha(dep._encode([*dep._DOMAIN,*fields]))
         self.pin = dep._sha(dep._encode([*dep._DOMAIN,image,*fields]))
         _check(policy==(dep._sha(release),scope) and
                dep._key_identity(public,end)!=dep._key_identity(release,end))
-        dep._verify(release,dep._encode([*dep._RELEASE,*policy,image,self.pin]),
-                    signature,lambda:dep._budget(end))
         self.point = _point(public)
+        from .owner_activation import Boot
+        self.activation=Boot(self.final,release,end)
+        self.activation.await_approval(_JOURNALS[policy])
+        self.activation.check(end)
         self.hardware = hardware(tag,self.point)
         dep._budget(end)
         self.lock = threading.Lock()
@@ -64,13 +72,15 @@ class OwnerIssuer:
         dep._budget(end)
         _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.client
                and _OWNER.get(self.policy)==self.entry)
-        uid,_,_,resource,grant,_ = self.client
+        uid,resource,grant,_ = self.client
         row = _claim(body,json.loads(body)[12],uid,self.pin,resource,grant)
-        _,_,_,command,digest,limit = self.entry
+        _,_,command,digest,limit = self.entry
         _check(row[10]==command and row[11]==digest)
         if not cancel:
             _check(int(end*1e9)<=row[15])
             self._window(row[16],limit)
+            self.final.current(end)
+            self.activation.check(end)
 
     def _issue(self,op,body,proof,end):
         self._check(body,end,cancel=op=='cancel')

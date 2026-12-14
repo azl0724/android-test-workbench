@@ -22,7 +22,7 @@ from .device_lease import DeviceLease, operator_root
 
 
 # Independently enrolled custodian build data, never learned from a request.
-# policy -> (client uid, client CDHash, approved host SHA256, resource,
+# policy -> (client uid, resource,
 #            exact grant, issuer public PEM). No public client is enrolled.
 _CLIENTS = {}
 _JOURNALS = {}  # same sealed policy -> private, pre-initialized owner database
@@ -48,14 +48,19 @@ def _read(sock,size,end):
     return bytes(buf)
 
 
-def _request(sock,end):
+def _request(sock,end,final=None):
     magic,op,ns,n,k = struct.unpack('!4sBQHH',_read(sock,17,end))
-    _check(magic==b'WBC1' and op in (0,1,2) and 0<n<=16384
+    if final is not None:
+        _check(magic==b'WBC2' and _read(sock,32,end)==bytes.fromhex(final.digest))
+    else:
+        _check(magic==b'WBC1')
+    _check(op in (0,1,2) and 0<n<=16384
            and (0<k<=1024 if op==1 else k==0))
     end = min(end,ns/1e9)
     body,proof = _read(sock,n,end),_read(sock,k,end)
     sock.settimeout(dep._budget(end,cap=30))
-    _check(sock.recvmsg(1)[:3]==(b'',[],0))
+    if final is None or op!=1:
+        _check(sock.recvmsg(1)[:3]==(b'',[],0))
     dep._budget(end)
     return op,ns,body,proof,end
 
@@ -157,7 +162,10 @@ class Receiver:
     def __init__(self,policy,issuer):
         if policy not in dep._RELEASE_POLICY or policy not in _CLIENTS:
             raise ValueError('custody_client_not_enrolled')
-        self.policy,self.profile = policy,_CLIENTS[policy]
+        self.policy,self.enrollment = policy,_CLIENTS[policy]
+        uid,resource,grant,public=self.enrollment
+        _,image,cdhash=issuer.final.images[0]
+        self.profile=(uid,cdhash,image,resource,grant,public)
         uid,cdhash,image,resource,grant,public = self.profile
         _check(type(uid) is int and uid==os.getuid()==os.geteuid()
                and re.fullmatch('[0-9a-f]{40}',cdhash) and _hex(image) and _hex(resource)
@@ -174,6 +182,7 @@ class Receiver:
         BuiltinImporter.exec_module(module)
         self.identity = module.identity
         self.issuer = issuer
+        self.final=issuer.final
         _check(policy in _JOURNALS)
         self.journal = Journal(_JOURNALS[policy])
         _check(all(callable(getattr(issuer,name,None)) for name in ('reserve','redeem','cancel')))
@@ -192,7 +201,7 @@ class Receiver:
             self.lock.release()
 
     def _profile_current(self):
-        _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.profile
+        _check(self.policy in dep._RELEASE_POLICY and _CLIENTS.get(self.policy)==self.enrollment
                and _JOURNALS.get(self.policy)==str(self.journal.path))
 
     def serve(self,peer,end):
@@ -204,7 +213,11 @@ class Receiver:
             uid,cdhash,_,resource,grant,public = self.profile
             identity = self.identity(peer.fileno(),uid,cdhash,end)
             _check(type(identity) is tuple and len(identity)==2 and identity[1])
-            op,ns,body,proof,end = _request(peer,end)
+            final=getattr(self,'final',None)
+            op,ns,body,proof,end = _request(peer,end,final)
+            if final is not None and op!=2:
+                final.current(end)
+                self.issuer.activation.check(end)
             row = _claim(body,identity[0],uid,self.pin,resource,grant)
             binding = identity,body
             if op!=2:
@@ -216,6 +229,9 @@ class Receiver:
             # lock. An authenticated cancel fences the attempt even if its
             # own durable stop times out. Only the cancel operation can then
             # proceed; a missing receipt is not a successful drain.
+            if final is not None and op==2:
+                self.issuer.activation.close(end)
+
             def current():
                 _check(self.attempt.binding==binding and
                        self.attempt.stage==('pending','consuming','stopping')[op])
@@ -250,6 +266,12 @@ class Receiver:
                     _live(row,body,end)
                 with self._locked(end):
                     current()
+                    if final is not None and op!=2:
+                        final.current(end)
+                        self.issuer.activation.check(end)
+                        if op==1:
+                            wire+=self.issuer.activation.register(peer,body,end)
+                        dep._budget(end)
                     _check(peer.send(wire)==len(wire))
                     self.attempt.commit(op,binding,reply)
             return op

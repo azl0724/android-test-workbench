@@ -22,18 +22,7 @@ def require(ok):
         raise ValueError('deployment_input_mismatch')
 
 
-def android_set(rows):
-    # A stock byte digest never approves the two modified Android packages.
-    names = [item.package for item in _BUILDS]+['workbench.diagnostics.observer']
-    require(type(rows) is list and len(rows)==4)
-    for i,(name,row) in enumerate(zip(names,rows)):
-        require(type(row) is list and len(row)==3 and row[0]==name
-                and all(type(v) is str and re.fullmatch('[0-9a-f]{64}',v) for v in row[1:]))
-        if i<2:
-            require(row[1] not in {b.sha256 for b in _BUILDS})
-        if i==2:
-            require(row[1:]==[_BUILDS[i].sha256,_BUILDS[i].artifact_signer])
-    require(len({r[1] for r in rows})==4 and rows[0][2]==rows[1][2]==rows[3][2])
+from workbench.deployment_identity import android_set, image
 
 
 DISCOVERY = 'workbench.diagnostics.observer.permission.DISCOVER'
@@ -62,9 +51,9 @@ def verify(root,sdk,java):
     if counts['policies']!=1:
         raise ValueError('deployment_policy_missing')
     issuer,key,_,_=approved_spki(root)
-    uid,host_cd,host_hash,resource,grant,public=custody_receiver._CLIENTS[key]
-    release,_,tag,command,intent,limit=custody_issuer._OWNER[key]
-    _,_,owner_cd=station_exchange._PEERS[key[1]]
+    uid,resource,grant,public=custody_receiver._CLIENTS[key]
+    release,tag,command,intent,limit=custody_issuer._OWNER[key]
+    require(station_exchange._PEERS[key[1]]==(listener,uid))
     verify_toolchain(sdk,java)
     end=time.monotonic()+45
     stamps={}
@@ -88,15 +77,9 @@ def verify(root,sdk,java):
             capture_output=True,timeout=dep._budget(end,cap=10))
         require(done.returncode==0)
         return (done.stdout+done.stderr).decode('utf-8')
-    images=[]
-    for name,cd in [('workbench-host',host_cd),('workbench-custody-owner',owner_cd)]:
-        path=track(name)
-        output('/usr/bin/codesign','--verify','--strict','--all-architectures',path)
-        details=output('/usr/bin/codesign','-d','--verbose=4',path)
-        require(re.findall(r'^CDHash=([a-f0-9]{40})$',details,re.M)==[cd]
-                and 'Signature=adhoc' not in details)
-        images.append([name,stamps[path][0],cd])
-    require(images[0][1]==host_hash)
+    epoch=manifest.get('epoch')
+    require(type(epoch) is int and 0<epoch<2**63)
+    images=[image(track(name),end) for name in ('workbench-host','workbench-custody-owner')]
     tools=sdk/'build-tools/34.0.0'
     rows=[]
     for name in ('server','server-test','settings','observer'):
@@ -112,7 +95,7 @@ def verify(root,sdk,java):
         asset='assets/workbench/issuer.spki'
         require(z.namelist().count(asset)==1 and z.getinfo(asset).file_size==len(issuer)
                 and z.read(asset)==issuer)
-    expected=dict(schema='workbench.deployment-inputs/1',policy=list(key),issuer=dep._sha(public),
+    expected=dict(schema='workbench.deployment-inputs/2',epoch=epoch,policy=list(key),issuer=dep._sha(public),
                   resource=resource,grant=grant,uid=uid,listener=listener,journal=journal,
                   command=command,intent=intent,limit=limit,key_ref_digest=dep._sha(tag),
                   mac=images,android=rows,runtime=[b.sha256 for b in _BUILDS])

@@ -18,7 +18,7 @@ _TEST_BASE = 'f18ce4e6fc9ca7606875bca4f9739b2e1d3f0bf3544c432e071ff2d24f43ed31'
 _TEST_SIGNER = 'a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc'
 
 
-def validate_helper_identities(expected, observed, authorization_ref):
+def validate_helper_identities(expected, observed, authorization_ref, *, final=None):
     """Compare trusted verifier output, not user-supplied claims of installation.
 
     Pure contract only: this function never creates a session or touches a device.
@@ -26,6 +26,13 @@ def validate_helper_identities(expected, observed, authorization_ref):
     """
     if not isinstance(authorization_ref,str) or not authorization_ref:
         raise ValueError('helper_ownership_unknown')
+    base, signer = _TEST_BASE, _TEST_SIGNER
+    if final is not None:
+        from .deployment_identity import Identity
+        if type(final) is not Identity:
+            raise ValueError('helper_deployment_identity')
+        test=final.builds[1]
+        base,signer=test.sha256,test.artifact_signer
     for values in (expected,observed):
         if not isinstance(values,dict) or set(values)!=set(PACKAGES):
             raise ValueError('helper_missing_or_extra')
@@ -35,8 +42,8 @@ def validate_helper_identities(expected, observed, authorization_ref):
             fields={'version_code','signer_sha256','authorization_ref'}
             if identity['version_code']==0:
                 fields.add('installed_apk_sha256s')  # complete installed set, base first
-                if (package!=PACKAGES[1] or identity.get('installed_apk_sha256s')!=[_TEST_BASE]
-                        or identity.get('signer_sha256')!=_TEST_SIGNER):
+                if (package!=PACKAGES[1] or identity.get('installed_apk_sha256s')!=[base]
+                        or identity.get('signer_sha256')!=signer):
                     raise ValueError('helper_unrecognized_zero_version_build')
             if (set(identity)!=fields or identity['version_code']<0 or
                 not isinstance(identity['signer_sha256'],str) or
@@ -54,7 +61,7 @@ def prepare_run_channel(profile):
 
 
 def validate_bound_observation(expected, observation, *, device_key, lease_key,
-                               attempt_key, authorization_ref, now):
+                               attempt_key, authorization_ref, now, final=None):
     """Pure trusted-provider boundary; not an authenticator for profile JSON.
 
     Caller supplies current live lease/attempt context and a monotonic clock from
@@ -71,20 +78,21 @@ def validate_bound_observation(expected, observation, *, device_key, lease_key,
     if (any(type(v) not in (int,float) or not math.isfinite(v) for v in (start,end,now)) or
             not start <= now < end or not 0 < end-start <= 30):
         raise ValueError('helper_observation_expired')
-    return validate_helper_identities(expected,observation['components'],authorization_ref)
+    return validate_helper_identities(expected,observation['components'],authorization_ref,final=final)
 
 
 class HelperVerificationAttempt:
     """Single-use comparison of authority and observation under a live binding."""
     def __init__(self, expected, *, device_key, lease_key, attempt_key, authorization_ref,
-                 provider, active_context, clock):
+                 provider, active_context, clock, final=None):
         if not all(callable(f) for f in (provider,active_context,clock)):
             raise ValueError('helper_trusted_provider_required')
         self._expected=copy.deepcopy(expected)
         self._context=dict(device_key=device_key,lease_key=lease_key,attempt_key=attempt_key)
         if any(not isinstance(v,str) or not v for v in self._context.values()):
             raise ValueError('helper_observation_binding')
-        validate_helper_identities(self._expected,self._expected,authorization_ref)
+        self._final=final
+        validate_helper_identities(self._expected,self._expected,authorization_ref,final=final)
         self._authorization=authorization_ref
         self._provider,self._active,self._clock=provider,active_context,clock
         self._lock=threading.Lock();self._used=False
@@ -100,12 +108,12 @@ class HelperVerificationAttempt:
 
     def _validate_observation(self, observed):
         return validate_bound_observation(self._expected,observed,**self._context,
-                   authorization_ref=self._authorization,now=self._clock())
+                   authorization_ref=self._authorization,now=self._clock(),final=self._final)
 
 
 class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
     """Durable claim and two authority reads bracketing a single measurement."""
-    def __init__(self, expected, *, lease, attempt_key, authorization_ref, provider, clock, deadline, authority):
+    def __init__(self, expected, *, lease, attempt_key, authorization_ref, provider, clock, deadline, authority, final=None):
         if not callable(authority):raise ValueError('helper_authority_required')
         self._authority=authority
         self._lease,self._deadline=lease,deadline
@@ -115,7 +123,7 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
                 return None
             return dict(context)
         super().__init__(expected,**context,authorization_ref=authorization_ref,
-                         provider=provider,active_context=active,clock=clock)
+                         provider=provider,active_context=active,clock=clock,final=final)
         self._binding=hashlib.sha256(json.dumps(dict(context,expected=self._expected,
             authorization_ref=authorization_ref),sort_keys=True,allow_nan=False).encode()).hexdigest()
 
@@ -131,7 +139,7 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
                 or current['authorization_ref']!=self._authorization):
             raise ValueError('helper_authority_changed')
         try:
-            validate_helper_identities(self._expected,current['components'],self._authorization)
+            validate_helper_identities(self._expected,current['components'],self._authorization,final=self._final)
         except ValueError as exc:
             raise ValueError('helper_authority_changed') from exc
 
@@ -147,7 +155,7 @@ class LeaseBoundHelperVerificationAttempt(HelperVerificationAttempt):
         self._current_authority()
         now=self._fresh_time()
         return validate_bound_observation(self._expected,observed,**self._context,
-                   authorization_ref=self._authorization,now=now)
+                   authorization_ref=self._authorization,now=now,final=self._final)
 
 
 def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endpoint=None,
@@ -170,8 +178,11 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
     attempt='helper-live:'+lease.verification_key
     scope=dict(resource=lease.key,lease=lease.verification_key,attempt=attempt,
                transport=str(transport),peer=list(endpoint.address),user=0)
+    from .deployment_identity import selected_identity
+    final=selected_identity(channel,deadline)
+    builds=final.builds if final is not None else _BUILDS
     expected={}
-    for b in _BUILDS:
+    for b in builds:
         entry=dict(version_code=b.version,signer_sha256=b.artifact_signer,
                    authorization_ref=authorization)
         if b.version==0:
@@ -194,7 +205,7 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
         components=copy.deepcopy(reply['components'])
         if type(components) is not dict or set(components)!=set(PACKAGES):
             raise ValueError('helper_missing_or_extra')
-        for build in _BUILDS:
+        for build in builds:
             item=components[build.package]
             if type(item) is not dict or item.get('installed_apk_sha256s')!=[build.sha256]:
                 raise ValueError('helper_installed_set_mismatch')
@@ -212,7 +223,7 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
                 or not 0 < measurement.deadline <= deadline):
             raise ValueError('helper_measurement_binding')
         measurement.handoff()
-        if measurement.builds!=_BUILDS:
+        if measurement.builds!=builds:
             raise ValueError('helper_build_mismatch')
         # The shell independently confirms installed bytes, not signer lineage.
         # Carry the first validated station sample; the attempt checks a fresh
@@ -221,7 +232,9 @@ def verify_preinstalled_helpers(channel, *, lease=None, authorization=None, endp
 
     LeaseBoundHelperVerificationAttempt(expected,lease=lease,attempt_key=attempt,
         authorization_ref=authorization,provider=observe,clock=time.monotonic,
-        deadline=deadline,authority=authority).consume()
+        deadline=deadline,authority=authority,final=final).consume()
+    if final is not None:
+        final.current(deadline)
     check(deadline)
     measurement.handoff()
     return measurement

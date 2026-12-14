@@ -14,26 +14,8 @@ from .mac_guest_preflight import _open_peer, _peer, _service_owner_generation
 from .qt_adb_release import official_qt_adb
 
 
-# Exact monolithic releases from docs/driver-g0-three-component-contract.md.
-# The signer belongs to the byte-pinned artifact. It is NOT an observation
-# of PackageManager signing lineage, authorization, or runtime ownership.
-@dataclass(frozen=True, slots=True)
-class Build:
-    package: str
-    version: int
-    sha256: str
-    artifact_signer: str
+from .deployment_identity import Build, _BUILDS
 
-
-_BUILDS = (
-    Build(PACKAGES[0], 285, 'b0dea678506e4a1d98bd003a3c8842ae2ff119e3d17f63c9d657c2d61d9f198d', _TEST_SIGNER),
-    Build(PACKAGES[1], 0, _TEST_BASE, _TEST_SIGNER),
-    Build(PACKAGES[2], 203, '0f8de773243d45d2ecd05613e4fcce526d674738b1979212cd2cf5e5fe83f871',
-          '6d1150ac03787964b71ff149f36ba730b578d90909dd26629d21f3d9a3772edb'),
-)
-
-# Fixed package names only. Reject multi-line path replies (including splits).
-# Never emit APK bytes, paths, other packages or arbitrary diagnostic output.
 _SCRIPT = r"""set -o pipefail || exit 50
 current(){ u=$(am get-current-user) && [ "$u" = 0 ]; }
 version(){
@@ -61,7 +43,7 @@ done"""
 _SERVICE = 'shell,v2,raw:' + _SCRIPT
 
 
-def _read(sock, deadline):
+def _read(sock, deadline, builds=_BUILDS):
     out = bytearray()
     for _ in range(64):
         kind, size = struct.unpack('<BI', _recv(sock, 5, deadline))
@@ -76,10 +58,10 @@ def _read(sock, deadline):
             sock.settimeout(_remaining(deadline))
             if sock.recv(1):
                 break
-            expected = ''.join(f'{b.package} {b.version} {b.sha256}\n' for b in _BUILDS)
+            expected = ''.join(f'{b.package} {b.version} {b.sha256}\n' for b in builds)
             if out != expected.encode('ascii'):
                 raise ValueError('helper_build_mismatch')
-            return _BUILDS, bytes(out)
+            return builds, bytes(out)
         else:
             break
     raise ValueError('helper_build_unconfirmed')
@@ -99,8 +81,15 @@ class Measurement:
         self.validate(self.deadline)
 
 
-def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=None, runtime=None):
+def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=None, runtime=None, deployment=None):
     """Internal additional veto under the already admitted, retained selection."""
+    builds=_BUILDS
+    if deployment is not None:
+        from .deployment_identity import Identity
+        if type(deployment) is not Identity:
+            raise ValueError('helper_deployment_identity')
+        deployment.current(end)
+        builds=deployment.builds
     key = lease.verification_key
     if (type(serial) is not str or not re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}', serial)
             or hashlib.sha256(serial.encode()).hexdigest() != lease.key or not key
@@ -156,7 +145,7 @@ def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=
                 if struct.unpack('=Q', _recv(sock, 8, deadline))[0] != transport:
                     raise ValueError('helper_build_transport_changed')
                 _service(sock, _SERVICE, deadline, guard)
-                return _read(sock, deadline)
+                return _read(sock, deadline, builds)
             if runtime is not None:
                 from .appium_build_reader import read
                 if endpoint is None:
@@ -168,6 +157,8 @@ def observe_builds(serial, lease, selection, transport, check, end, *, endpoint=
                 live()
     # Context exits themselves may invalidate the service or consume the
     # remaining time. No admission decision inside those contexts survives.
+    if deployment is not None:
+        deployment.current(deadline)
     measurement = Measurement(result, generation, deadline)
     check(deadline)
     if not lease.acquired or lease.finished or lease.verification_key != key:

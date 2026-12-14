@@ -70,6 +70,17 @@ class ServiceGeneration:
         self._lock=threading.Lock()
         self._revoked=threading.Event()
 
+    def attach_sender(self,live,end):
+        if not self._lock.acquire(timeout=_remaining(end)):
+            raise GuestBaselineError('guest_read_deadline')
+        try:
+            if hasattr(self,'_sender'):
+                raise GuestBaselineError('guest_service_changed')
+            self._sender=live
+            self.check_live()
+            _remaining(end)
+        finally:self._lock.release()
+
     def revoke(self):
         with self._lock:
             self._revoked.set()
@@ -89,6 +100,11 @@ class ServiceGeneration:
         # A pending drain sets the stop bit even while a sender owns the lock.
         if self._revoked.is_set():
             raise GuestBaselineError('guest_service_changed')
+        if hasattr(self,'_sender'):
+            try:self._sender()
+            except BaseException:
+                self._revoked.set()
+                raise
 
     @contextmanager
     def sending(self,deadline):
