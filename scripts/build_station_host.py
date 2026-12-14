@@ -94,7 +94,9 @@ def _checked_seal(image, original):
     return seal
 
 
-def build(out, *, exchange_inputs=None, first=False):
+def build(out, *, exchange_inputs=None, first=False, helper_pin=None):
+    if helper_pin is not None and not first:
+        raise ValueError('incompatible_host_modes')
     if first and exchange_inputs is not None:
         raise ValueError('incompatible_host_modes')
     if (sys.platform != 'darwin' or platform.machine() != 'arm64'
@@ -115,7 +117,8 @@ def build(out, *, exchange_inputs=None, first=False):
     payload = out/'payload'
     payload.mkdir(mode=0o700)
     inputs = {}
-    for package, names in [('', ('smoke_settings.py',)), ('workbench', MODULES),
+    modules = MODULES + (['helper_install_read.py'] if helper_pin is not None else [])
+    for package, names in [('', ('smoke_settings.py',)), ('workbench', modules),
                               ('scripts', ('prepare_policy_driver.py', 'policy_caps.mjs',
                                            'owned_peer_session.mjs', 'owned_peer_wire.mjs',
                                            'owned_appium_routes.mjs'))]:
@@ -132,7 +135,8 @@ def build(out, *, exchange_inputs=None, first=False):
     worker = Path(sys.executable).resolve(strict=True)
     worker_sha = _file(worker, worker=True)[0]
     original = _compile(image,payload,inputs,worker,worker_sha,None if exchange_inputs is None else link,
-                        **({'first':True} if first else {}))
+                        **({'first':True} if first else {}),
+                        **({'helper_pin':helper_pin} if helper_pin is not None else {}))
     if exchange_inputs is not None and original is None:
         raise ValueError('station_review_changed')
     seal = _checked_seal(image,original)
@@ -147,11 +151,11 @@ def build(out, *, exchange_inputs=None, first=False):
     print('station-build-seal', json.dumps(seal, sort_keys=True))
 
 
-def _compile(image, payload, inputs, worker, worker_sha, link, *, first=False):
+def _compile(image, payload, inputs, worker, worker_sha, link, *, first=False, helper_pin=None):
     prefix = Path(sys.base_prefix).resolve(strict=True)
     stdlib = prefix/'lib/python3.12'
     entry = (f'PAYLOAD = {inputs!r}\nWORKER = {str(worker)!r}\n'
-             f'WORKER_SHA = {worker_sha!r}\n'
+             f'WORKER_SHA = {worker_sha!r}\nHELPER_PIN = {helper_pin!r}\n'
              + (MAC/'station_bootstrap.py').read_text(encoding='utf-8'))
     with tempfile.TemporaryDirectory() as tmp:
         extra,staged = ([],None) if link is None else link.stage(Path(tmp))
@@ -198,11 +202,35 @@ def _compile(image, payload, inputs, worker, worker_sha, link, *, first=False):
             return original
 
 
+def helper_reader(source, pin, out):
+    """Separate read-only image. The digest comes from a prior private review."""
+    import time
+    if not sys.flags.isolated or not sys.flags.no_site:
+        raise SystemExit('use python3.12 -I -S')
+    sys.path.insert(0, str(ROOT))
+    from scripts.prepare_first_site import review
+    from workbench import helper_install_read as reader, local_operator as op
+    root = source/'first-session'
+    if hashlib.sha256(review(source/'workbench-host', root)).hexdigest() != pin:
+        raise ValueError('helper_review_mismatch')
+    _, _, current = reader.inputs(root, pin, time.monotonic()+10)
+    snapshot = {name: op._private(root/name, 65536) for name in reader._FILES}
+    current()
+    build(out, first=True, helper_pin=pin)
+    target = out/'helper-inputs'
+    target.mkdir(mode=0o700)
+    for name, raw in snapshot.items():
+        op._publish(target/name, raw)
+    reader.inputs(target, pin, time.monotonic()+10)
+
+
 if __name__ == '__main__':
     if len(sys.argv)==2 and sys.argv[1] and not sys.argv[1].startswith('-'):
         build(Path(sys.argv[1]))
     elif len(sys.argv)==3 and sys.argv[1]=='--first-observation':
         build(Path(sys.argv[2]),first=True)
+    elif len(sys.argv)==5 and sys.argv[1]=='--helper-review':
+        helper_reader(Path(sys.argv[2]),sys.argv[3],Path(sys.argv[4]))
     elif (len(sys.argv)==4 and sys.argv[1]=='--link-exchange'
           and all(arg and not arg.startswith('-') for arg in sys.argv[2:])):
         try:

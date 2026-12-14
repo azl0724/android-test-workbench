@@ -188,10 +188,12 @@ def _reason(exc):
         'component_consumed','component_short_write','attended_not_authorized',
         'attended_console_changed','attended_console_unavailable','attended_policy_unavailable',
         'component_native_unavailable','guest_selection_peer_changed',
+        'helper_install_unverified','helper_install_invalid_frame',
         'component_audit_detached'} else 'component_unconfirmed'
 
 
-def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_end=None):
+def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_end=None,
+                        install_read=False):
     """save(record, last_check) checks immediately before exposing the audit."""
     attempt=None
     with ExitStack() as scope:
@@ -208,7 +210,8 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_e
             stage('native_import')
             try:from . import _mac_attended as native
             except ImportError:raise ValueError('component_native_unavailable') from None
-            if not all(callable(getattr(native,k,None)) for k in ('perform_component','console_session')):
+            operation='perform_install_read' if install_read else 'perform_component'
+            if not all(callable(getattr(native,k,None)) for k in (operation,'console_session')):
                 raise ValueError('component_native_unavailable')
             stage('verifying_image')
             _remaining(deadline)
@@ -216,7 +219,11 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_e
             stage('selection_reply')
             if reply.get('reply')!='OKAY':raise ValueError('component_binding')
             stage('selection_verified')
-            attempt=_Attempt(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline,stage,
+            kind=_Attempt
+            if install_read:
+                from .helper_install_read import _InstallRead
+                kind=_InstallRead
+            attempt=kind(serial,sock,reply.get('transport_id'),guard,owner,native.console_session,deadline,stage,
                              commit=stable)
             scope.callback(attempt.cancel)
             stage('initial_guard')
@@ -224,7 +231,7 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_e
             stage('native_call')
             attempt.native_checks=0
             try:
-                native.perform_component(attempt)
+                getattr(native,operation)(attempt)
             except ValueError as exc:
                 if str(exc)=='attended_not_authorized':stage('negative_callback_path')
                 raise
@@ -234,7 +241,8 @@ def observe_and_publish(serial,resource,stable,save,*,stage=lambda _:None,read_e
             with attempt.lock:
                 attempt.validate_publication()
                 record={'status':'observed','send_phase':'confirmed',
-                        'fields':{'launcher_component':attempt.value}}
+                        'fields':({'helpers':attempt.value,'transport_id':attempt.target.transport}
+                                  if install_read else {'launcher_component':attempt.value})}
                 def last_check():
                     try:attempt.validate_publication()
                     except _FAIL as exc:raise _InvalidPublication from exc

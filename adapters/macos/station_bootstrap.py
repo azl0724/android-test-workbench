@@ -50,6 +50,20 @@ except Exception:
 
 from workbench.cli import main, parser
 
+if HELPER_PIN is not None and sys.argv[1:] != ['--check-build']:
+    import json
+    from workbench.helper_install_read import run
+    if sys.argv[1:] not in (['--check-helper-read'], ['--attended-helper-installation']):
+        stop('helper_read_scope')
+    check = sys.argv[1] == '--check-helper-read'
+    try:
+        receipt = run(HELPER_PIN, check_only=check)
+    except (Exception, KeyboardInterrupt):
+        stop('helper_read_unconfirmed:quarantine_retained')
+    print(json.dumps(receipt, sort_keys=True))
+    # An observation never grants recovery or installation.
+    sys.exit(0 if check else 2)
+
 if sys.argv[1:] == ['--check-first-site']:
     from workbench.first_site import enabled, prepare_site
     from workbench.local_operator import inputs, source

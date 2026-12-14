@@ -81,13 +81,15 @@ static BOOL current(PyObject *op) {
     PyObject *r=PyObject_CallMethod(op,"pending",NULL);
     if(!r)return NO; Py_DECREF(r);return YES;
 }
-typedef enum { WBIdentity, WBComponent, WBHelpers, WBResource, WBRunResource } Scope;
+typedef enum { WBIdentity, WBComponent, WBHelpers, WBResource, WBRunResource, WBInstallRead } Scope;
 static PyObject *performScoped(PyObject *op,Scope scope) {
     @autoreleasepool {
-        PyObject *m=PyImport_ImportModule(scope==WBRunResource?"workbench.run_resource":scope==WBResource?"workbench.resource_nomination":scope==WBHelpers?"workbench.recovery_helpers":
+        PyObject *m=PyImport_ImportModule(scope==WBInstallRead?"workbench.helper_install_read":
+            scope==WBRunResource?"workbench.run_resource":scope==WBResource?"workbench.resource_nomination":scope==WBHelpers?"workbench.recovery_helpers":
             scope==WBComponent?"workbench.component_commit":"workbench.attended_identity");
         if(!m)return NULL;
-        PyObject *cls=PyObject_GetAttrString(m,scope==WBRunResource?"_RunChoice":scope==WBResource?"_Nomination":scope==WBHelpers?"_HelperAttempt":scope==WBComponent?"_Attempt":"_Prepared");Py_DECREF(m);
+        PyObject *cls=PyObject_GetAttrString(m,scope==WBInstallRead?"_InstallRead":
+            scope==WBRunResource?"_RunChoice":scope==WBResource?"_Nomination":scope==WBHelpers?"_HelperAttempt":scope==WBComponent?"_Attempt":"_Prepared");Py_DECREF(m);
         if(!cls)return NULL;
         BOOL exact=((PyObject*)Py_TYPE(op)==cls);Py_DECREF(cls);
         if(!exact)return fail("attended_operation_invalid");
@@ -98,7 +100,8 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
         const char *s=PyUnicode_AsUTF8(v);
         NSString *target=s?[NSString stringWithUTF8String:s]:nil;Py_DECREF(v);
         if(!target)return NULL;
-        NSString *reason=scope==WBRunResource?[NSString stringWithFormat:
+        NSString *reason=scope==WBInstallRead?[NSString stringWithFormat:
+            @"请核对原设备 %@：仅一次只读核对用户 0 的 Appium server、server.test、Settings 和 Workbench Observer 安装状态、UID 和 APK 摘要。无安装、启动、清理或解除隔离。",target]:scope==WBRunResource?[NSString stringWithFormat:
             @"#7 / rev1：请对照您的独立设备登记。仅当 %@ 是本次指定手机时，确认将该传输绑定到当前排他租约中的 Clone App 正式会话。仅在既有助手及收尾保护均成立时继续；不解除隔离、不更改权限。",target]:scope==WBResource?[NSString stringWithFormat:
             @"#7 / rev1，Clone App：请对照您原有的私有设备登记。仅在 %@ 确为您本次指定的设备时确认。本次仅在当前恢复锁内选择一次已有传输；不查询手机、不启动应用、不解除隔离。",target]:scope==WBHelpers?[NSString stringWithFormat:
             @"设备 %@：仅在当前 Android 用户为 0 时，一次检查 io.appium.uiautomator2.server、io.appium.uiautomator2.server.test、io.appium.settings 三个精确进程名是否有 PID 信号。不确认任务归属，不启动、停止或清理，不解除隔离。",target]:scope==WBComponent?[NSString stringWithFormat:
@@ -140,7 +143,7 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
             @synchronized(state) {
                 if(state->value.ok!=1 || state->value.domain!=0)return fail("attended_not_authorized");
             }
-            if(scope==WBComponent) {
+            if(scope==WBComponent || scope==WBInstallRead) {
                 PyObject *mark=PyObject_CallMethod(op,"_final_guard",NULL);
                 if(!mark)return NULL;
                 Py_DECREF(mark);
@@ -149,7 +152,7 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
             if(!current(op))return NULL;
             return PyObject_CallMethod(op,"_consume",NULL);
         } @finally {
-            if(scope==WBComponent) {
+            if(scope==WBComponent || scope==WBInstallRead) {
                 Reply observed;
                 @synchronized(state) { observed=state->value; }
                 snapshot(op,canIn,canOut,error,call,returned,observed,wait,guard,signalled);
@@ -161,6 +164,9 @@ static PyObject *performScoped(PyObject *op,Scope scope) {
 static PyObject *perform(PyObject *self,PyObject *op){return performScoped(op,WBIdentity);}
 static PyObject *performComponent(PyObject *self,PyObject *op){return performScoped(op,WBComponent);}
 static PyObject *performHelpers(PyObject *self,PyObject *op){return performScoped(op,WBHelpers);}
+#ifdef WB_FIRST_SESSION
+static PyObject *performInstallRead(PyObject *self,PyObject *op){return performScoped(op,WBInstallRead);}
+#endif
 static PyObject *performResource(PyObject *self,PyObject *op){return performScoped(op,WBResource);}
 static PyObject *performRunResource(PyObject *self,PyObject *op){return performScoped(op,WBRunResource);}
 // One transient P-256 key per bootstrapped channel. Never consult a
@@ -273,6 +279,9 @@ static PyMethodDef methods[]={
     {"sealed_peer",sealedPeer,METH_VARARGS,NULL},
     {"perform",perform,METH_O,NULL},{"perform_component",performComponent,METH_O,NULL},
     {"perform_helpers",performHelpers,METH_O,NULL},{"perform_resource",performResource,METH_O,NULL},
+#ifdef WB_FIRST_SESSION
+    {"perform_install_read",performInstallRead,METH_O,NULL},
+#endif
     {"perform_run_resource",performRunResource,METH_O,NULL},{"console_session",consoleSession,METH_NOARGS,NULL},
     {NULL,NULL,0,NULL}};
 static struct PyModuleDef module={PyModuleDef_HEAD_INIT,"_mac_attended",NULL,-1,methods};
