@@ -16,7 +16,14 @@
 
 在 Android 15 模拟器上，工具从界面入口自动生成了收藏持久性用例，发现书架数据丢失和帮助页闪退，并用同一问题记录复测修复版。[查看两份报告、失败现场与修复版复测结果](docs/acceptance/reader/README.md)
 
-## 运行一次
+## 整合候选的运行边界
+
+本候选的默认 AndroidDevice 在设备 I/O 前退出 2。下列直接连机示例仅为原版用法；
+独占任务以[保护型入口](docs/driver-legacy-entry.md)准入为准。受控 observed_home
+使用同会话结构证据和实际 Back 回执，选用 --html-report 时还在整版报告内展示。
+不要传入自选服务端口或 --page-evidence。离线 report、compare 仍可独立使用。
+
+## 运行一次（原版）
 
 在仓库根目录使用 Python 3.11+。先连接已授权的测试机或模拟器，并启动本机 Appium 3 与 UiAutomator2。随后用实际包名替换示例中的 `com.example.reader`。[环境准备](docs/getting-started.md)
 

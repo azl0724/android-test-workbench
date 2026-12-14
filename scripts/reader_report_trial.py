@@ -75,8 +75,8 @@ def trial(out):
     assert data["exit_code"] == 2 and data["startup_failure_stage"] == "device_context_entry"
     assert data["validation"]["coverage"] == [] and data["exploration"]["pages"] == []
     html = report.with_suffix(".html").read_text(encoding="utf-8")
-    assert "adb" in html and "用户动作 0，业务断言 0" in html and "无可判定用例" in html
-    print("missing evidence: no links; missing adb: exit 2;", report.with_suffix(".html"))
+    assert "driver_lifecycle_unverified" in html and "用户动作 0，业务断言 0" in html and "无可判定用例" in html
+    print("missing evidence: no links; unadmitted driver: exit 2;", report.with_suffix(".html"))
 
 
 if __name__ == "__main__":

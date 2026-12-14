@@ -496,7 +496,10 @@ def render(data, *, run_root=None, rule_definitions=(), live_frames=None):
         sections.append(table("独立退出观察（不计复现）", [("attempt","尝试"),("step","步骤"),
                               ("kind","类型"),("detail","退出记录")], exits))
     sections.append(evidence_table(data, rules, run_root))
-    if "page_evidence" in data:
+    if data.get("observed_trace"):
+        from .observed_html import fragment
+        sections.append(fragment(data))
+    elif isinstance(data.get("page_evidence"), list):
         sections.append(page_observations(data, live_frames))
     elif data.get("page_evidence_scope") == "issue_retest_without_navigation_observer":
         sections.append("<p>本次仅复测指定问题；未采集导航页面 XML 或窗口图。步骤与断言见本次复测记录。</p>")

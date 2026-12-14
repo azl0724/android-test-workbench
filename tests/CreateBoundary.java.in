@@ -1,0 +1,164 @@
+package workbench.runner;
+
+import android.app.Instrumentation;
+import android.os.Binder;
+import android.os.SystemClock;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+final class CreateBoundary {
+    static int resets, assignments, listeners, clears, scheduled, shutdowns;
+    static Runnable pending;
+    static Session selected;
+    static class Session {
+        String getSessionId() { return "s"; }
+        Object getCapabilities() { return null; }
+    }
+    static class Caps { String sessionId; }
+    static String order = "";
+    static Runnable revoke;
+    static volatile boolean crossed;
+    static class Logger {
+        static void info(String text) {
+            if (text.equals("Stopping ServerInstrumentation") && Binder.mode.equals("expire-server"))
+                SystemClock.now += 2000000000L;
+        }
+        static void debug(String text) {
+            if (text.startsWith("Stopping ")) {
+                if (Binder.mode.equals("expire-listener")) SystemClock.now += 2000000000L;
+                order += text.contains("toast") ? "N" : "O";
+            }
+        }
+    }
+    private static Instrumentation runner;
+    private static Object server;
+    static Instrumentation getInstrumentation() { return runner; }
+    static class ServerInstrumentation {
+        static ServerInstrumentation getInstance() { return (ServerInstrumentation) server; }
+        final Object WAKE_LOCK_TAG = new Object();
+        CountDownLatch shutdownLatch = new CountDownLatch(1);
+        void stopMjpegServer() { shutdowns++; }
+        void releaseWakeLock() {}
+        void stopHttpServer() {}
+        /* SHUTDOWN */
+    }
+    static class ScheduledActionsManager {
+        static ScheduledActionsManager INSTANCE;
+        final RunnableCounter activeActionNames = new RunnableCounter();
+        final java.util.Map<String,Object> scheduledActions = new java.util.HashMap<>();
+        final java.util.Map<String,Object> scheduledActionsHistory = new java.util.HashMap<>();
+        final java.util.Map<String,Object> actionResultCounts = new java.util.HashMap<>();
+        static class RunnableCounter {
+            void clear() {
+                clears++;
+                if (Binder.mode.equals("expire-clear")) throw new IllegalStateException("clear");
+            }
+        }
+        /* MANAGER */
+    }
+    static class Looper { static Object getMainLooper() { return null; } }
+    static class Handler {
+        Handler(Object ignored) {
+            if (Binder.mode.equals("expire-handler")) SystemClock.now += 2000000000L;
+        }
+        boolean postDelayed(Runnable task, int delay) {
+            scheduled++;
+            if (Binder.mode.endsWith("-post")) return false;
+            pending = task;
+            return true;
+        }
+    }
+    static class AppiumResponse { AppiumResponse(String id, Object... args) {} }
+    enum Settings {
+        OTHER, ENABLE_NOTIFICATION_LISTENER;
+        Settings getSetting() { return this; }
+        boolean isTiedToSession() { return true; }
+        void reset() {
+            if (this == OTHER) resets++;
+            else if (!NotificationListener.instance.isListening) NotificationListener.instance.start();
+        }
+        /* RESET */
+    }
+    static class AppiumUIA2Driver {
+        static AppiumUIA2Driver getInstance() { return new AppiumUIA2Driver(); }
+        String initializeSession(Object caps) { assignments++; return "s"; }
+        Session getSessionOrThrow() { return selected; }
+        Session getSession() { return selected; }
+    }
+    static void blockLookup() {
+        CountDownLatch acquired = new CountDownLatch(1);
+        Thread caller = Thread.currentThread();
+        Thread holder = new Thread(() -> {
+            synchronized (ScheduledActionsManager.class) {
+                acquired.countDown();
+                long until = System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+                while (caller.getState()!=Thread.State.BLOCKED && System.nanoTime()<until) Thread.yield();
+                if (caller.getState()!=Thread.State.BLOCKED) return;
+                StackTraceElement frame = caller.getStackTrace()[0];
+                if (!frame.getClassName().equals(ScheduledActionsManager.class.getName())
+                        || !frame.getMethodName().equals("getInstance")) return;
+                if (Binder.mode.equals("expire-lock-close")) revoke.run();
+                else SystemClock.now += 2000000000L;
+                crossed = true;
+            }
+        });
+        holder.start();
+        try {
+            if (!acquired.await(2,TimeUnit.SECONDS)) throw new AssertionError();
+        } catch (InterruptedException e) { throw new AssertionError(e); }
+    }
+
+    interface OnAccessibilityEventListener {}
+    static class Listener implements OnAccessibilityEventListener {
+        final Object listenerStateGuard = new Object(), currentComponentGuard = new Object();
+        Object currentComponent, activation;
+        boolean isListening, registered;
+        boolean isListening() { return isListening; }
+        void seedInitialComponentFromSessionCaps() {}
+        void markAccessibilityCacheStale() {}
+        Listener uiAutomation = this;
+        OnAccessibilityEventListener originalListener;
+        OnAccessibilityEventListener getOnAccessibilityEventListener() { return null; }
+        void setOnAccessibilityEventListener(OnAccessibilityEventListener target) {
+            if (target != this || !isListening) throw new AssertionError();
+            listeners++;
+            String mode = Binder.mode;
+            if (mode.startsWith(this instanceof NotificationListener ? "partial-n" : "partial-o"))
+                throw new IllegalStateException("registration");
+            if (listeners == 2 && mode.startsWith("expire")) {
+                android.os.SystemClock.now = 10001;
+                if (mode.equals("expire-changed")) selected = new Session();
+                if (mode.equals("expire-stale")) android.os.SystemClock.now += 2000000000L;
+                if (mode.startsWith("expire-lock")) blockLookup();
+            }
+        }
+    }
+    static class ActivityOrientationListener extends Listener {
+        static final ActivityOrientationListener instance = new ActivityOrientationListener();
+        static ActivityOrientationListener getInstance() { return instance; }
+        /* ORIENTATION */
+    }
+    static class NotificationListener extends Listener {
+        static final NotificationListener instance = new NotificationListener();
+        static NotificationListener getInstance() { return instance; }
+        /* NOTIFICATION */
+    }
+
+    static int inactive() {
+        int live = (ActivityOrientationListener.instance.isListening ? 1 : 0)
+                 + (NotificationListener.instance.isListening ? 1 : 0);
+        return listeners - live;
+    }
+
+    static AppiumResponse create(Instrumentation instrumentation, Object owner) {
+        runner = instrumentation;
+        server = owner;
+        Caps w3cCaps = new Caps();
+        Object parsedCaps = new Object();
+        /* HANDLER */
+    }
+
+    static void delete(Object currentSession, String sessionId) {
+        /* DELETE */
+    }
+}

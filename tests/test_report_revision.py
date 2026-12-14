@@ -11,6 +11,20 @@ ROOT = Path(__file__).resolve().parents[1]
 READER = ROOT / 'docs/acceptance/reader'
 
 
+# Legacy adapter failures are tested through the existing factory seam,
+# never by enabling the default device path. Only the temporary listing
+# program (or empty PATH) is available. No session can be created.
+OFFLINE = [sys.executable, '-c', """
+from functools import partial
+from workbench import cli, android
+def listing_only(package, serial=None):
+    android.pick_device(android.adb('devices','-l'), serial)
+    raise AssertionError('unexpected selection')
+cli.execute = partial(cli.execute, device_factory=listing_only)
+raise SystemExit(cli.main())
+"""]
+
+
 class Revision(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -19,7 +33,9 @@ class Revision(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.root / 'no-adb'))
 
     def invoke(self, *argv, code):
-        p = subprocess.run([sys.executable, '-m', 'workbench', *argv], cwd=ROOT,
+        entry = OFFLINE if argv[0] in ('run', 'retest') else [sys.executable, '-m', 'workbench']
+        self.assertIn(self.env['PATH'], (str(self.root), str(self.root/'empty'), str(self.root/'no-adb')))
+        p = subprocess.run([*entry, *argv], cwd=ROOT,
                            env=self.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
 
@@ -217,7 +233,10 @@ class Revision(unittest.TestCase):
                 extra=['--serial','synthetic-B'] if via=='argument' else []
                 with patch.dict(os.environ,ANDROID_SERIAL='synthetic-B' if not extra else ''), patch(
                         'workbench.android.adb',side_effect=listing_then_disconnect):
-                    self.assertEqual(cli.main(argv+extra+['--output',str(out)]),2)
+                    from functools import partial
+                    with patch.object(cli, 'execute', partial(cli.execute,
+                                     device_factory=lambda *a, **kw: cli.AndroidDevice(*a, **kw))):
+                        self.assertEqual(cli.main(argv+extra+['--output',str(out)]),2)
                 self.assertEqual(calls[0],('devices','-l'))
                 self.assertEqual(calls[1][:2],('-s','synthetic-B'))
                 archive=next(out.glob('*/report.json'))
@@ -379,7 +398,7 @@ class Revision(unittest.TestCase):
         stub.chmod(0o700)
         env=dict(self.env,PYTHONPATH=str(ROOT),PATH=str(self.root))
         for flag,value in (('--rules','REENTER_RULES'),('--check-saved-item','REENTER_CHECK_SAVED_ITEM')):
-            cmd=[sys.executable,'-m','workbench','run','--package','dev.reader',flag,value]
+            cmd=[*OFFLINE,'run','--package','dev.reader',flag,value]
             subprocess.run(cmd,env=env,cwd=self.root,check=False,capture_output=True,timeout=15)
         self.assertEqual(log.read_text().splitlines(),['listing','listing'])
 

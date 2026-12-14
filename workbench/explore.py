@@ -133,7 +133,7 @@ def _navigation_structure(node, kids, parents):
                            for ident in identifiers)
 
 
-def _screen(xml, package):
+def _screen(xml, package, *, preferred_entry=None):
     root = ET.fromstring(xml)
     visible = []
     parents = {}
@@ -187,8 +187,13 @@ def _screen(xml, package):
                                               if (v := n.get(attr, "").strip())))
         rid = node.get("resource-id", "")
         label = (descendant_labels or [rid or node.get("class") or "无标识入口"])[0]
-        selector = next(({key: node.get(attr)} for key, attr in _FIELDS
-                         if counts[key][node.get(attr)] == 1), None)
+        selectors = [{key: node.get(attr)} for key, attr in _FIELDS
+                     if counts[key][node.get(attr)] == 1]
+        selector = selectors[0] if selectors else None
+        # Only rank unique aliases on this very node, before dispatch.
+        # Keep every label and id for the independent risk checks below.
+        if preferred_entry is not None and len(selectors) > 1:
+            selector = next((s for s in selectors if preferred_entry({"tap": s})), selector)
         if not selector:
             selector = next(({key: n.get(attr)} for n in kids[1:] for key, attr in _FIELDS[1:]
                              if counts[key][n.get(attr)] == 1), None)
@@ -201,9 +206,10 @@ def _screen(xml, package):
             [_words(s) for s in descendant_labels]
         )):
             reason = "登录、权限或可能改变业务数据的入口"
-        elif any(n.get("checkable") == "true" or
+        elif ((root.get("source")=="flat-package-element-projection" and node.get("checkable")!="false")
+              or any(n.get("checkable") == "true" or
                  any(k in n.get("class", "") for k in ("Switch", "EditText", "CheckBox", "ToggleButton"))
-                 for n in kids):
+                 for n in kids)):
             reason = "需要明确输入或改变选项的业务用例"
         elif any(n is not node and n.get("clickable") == "true" for n in kids):
             reason = "容器内有独立控件，分别检查子入口"
@@ -236,7 +242,7 @@ def _screen(xml, package):
 
 
 def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evidence=None, page_event=None,
-            dispatches=None, partial=None, unstarted=None):
+            dispatches=None, partial=None, unstarted=None, checkpoint=None):
     """Map visible actions. max_actions counts new action attempts; restoration
     uses bounded, validated replays of paths no longer than max_depth. An optional
     evidence(name, xml) callback captures the current device while it is unchanged.
@@ -273,7 +279,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             pending.update(dispatch_state="acknowledged", reason="操作获确认，目的页待观察")
         return reply
 
-    def observed(key):
+    def note_page(key):
         if page_event and operations and operations[-1]["receipt"] == "acknowledged":
             operations[-1]["subsequently_observed_page"] = key or None
 
@@ -309,9 +315,11 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
         navigation += 1
         if pending is not None:
             pending.update(status="blocked", dispatch_state="unknown", reason="适配器调用中，派发未证")
-        _perform(device, step)
+        reply = _perform(device, step)
         if pending is not None:
             pending.update(dispatch_state="acknowledged", reason="操作获确认，目的页待观察")
+        if observed and observations is not None and isinstance(reply, dict):
+            observations['action_receipt'] = reply
 
     def report_fault(screen, xml, path):
         event = _issue_record(screen, package, path)
@@ -320,7 +328,19 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
 
     def add_page(screen, path, trail):
         pages.append(dict(id=screen.key, title=screen.title, path=path))
+        if observed:
+            trace = getattr(getattr(device, 'observer', None), 'trace', None)
+            if trace is not None and trace.scope and trace.last is not None:
+                # This is the source() consumed by _screen, not the adapter's
+                # earlier, immediate post-click snapshot.
+                event = trace.last
+                event['exploration_page'] = screen.key
+                pages[-1].update(observation=event['seq'], fingerprint=event['page'])
         known[screen.key] = screen
+        if observed and not screen.entries:
+            # This leaf is known before Back, even if its observation fails.
+            record(screen.key, screen.title, path, "blocked", "未暴露可操作的无障碍入口")
+            return
         queue.append((screen, path, trail))
         if unstarted is not None:
             for e in screen.entries:
@@ -334,7 +354,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
         current = ""
         dispatch({"restart":True}, None, device.restart)
         at = _screen(device.source(), package)
-        observed(at.key)
+        note_page(at.key)
         if at.key != root_key:
             raise RuntimeError("重启后的首页已变化或被遮挡")
         for step, dest in trail:
@@ -345,7 +365,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             at = _screen(device.source(), package)
             if at.key != dest or (session and device.session_fingerprint() != session):
                 raise RuntimeError("复测路径上的中间页面已变化")
-            observed(at.key)
+            note_page(at.key)
         current = at.key
 
     def result():
@@ -371,15 +391,21 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                                  statuses=dict(Counter(c["status"] for c in coverage))))
 
     approved_paths = {json.dumps([], sort_keys=True)}
+    observed=getattr(device,'observed_home',False) is True
     try:
-        first, xml = _observe(device, package, lambda: dispatch({"restart":True}, None, device.restart))
-        observed(first.key)
+        if observed:
+            xml=device.observe_home()
+            first=_screen(xml,package,preferred_entry=device.observed_entry)
+        else:
+            first, xml = _observe(device, package, lambda: dispatch({"restart":True}, None, device.restart))
+            note_page(first.key)
         if first.barrier:
             if first.fault:
                 report_fault(first, xml, [])
             record("", first.title, [], "failed" if first.fault else "blocked", first.barrier)
             return result()
     except Exception as exc:
+        if observed:raise
         record("", "启动目标应用", [], "blocked", str(exc))
         return result()
     root_key = current = first.key
@@ -401,6 +427,9 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             if entry.reason:
                 add("blocked", entry.reason)
                 continue
+            if observed and not device.observed_entry(entry.step):
+                add("blocked", "入口不在本轮导航范围")
+                continue
             if len(path) >= max_depth or actions >= max_actions:
                 add("skipped", "达到探索深度上限" if len(path) >= max_depth else "达到操作次数上限")
                 continue
@@ -413,24 +442,26 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
             current = ""
             before_key = None
             capture_session = None
-            observations = {}
+            receipt = {}
             pending = unstarted.get(id(entry)) if unstarted is not None else None
             if pending is not None:
                 pending.update(dispatch_state="not_sent", reason="操作尚未派发")
             def observed_action():
                 nonlocal before_key, capture_session
-                capture_session = perform(entry.step, page.key, observations, pending)
+                capture_session = perform(entry.step, page.key, receipt, pending)
                 if capture_session:
                     before_key = page.key
             try:
                 dest, xml = _observe(device, package, observed_action)
             except Exception as exc:
-                add("blocked", "操作或读取界面失败：" + str(exc), **observations)
+                add("blocked", "操作或读取界面失败：" + str(exc), **receipt)
                 continue
+            if not observed:
+                receipt = {}  # last_observed_page only belongs on blocked lookups
             if dest.barrier:
                 if dest.fault:
                     report_fault(dest, xml, next_path)
-                add("failed" if dest.fault else "blocked", dest.barrier)
+                add("failed" if dest.fault else "blocked", dest.barrier, **receipt)
                 continue
             current = dest.key
             if before_key and device.session_fingerprint() != capture_session:
@@ -438,9 +469,9 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 add("blocked", "导航观察跨越会话，结果未验证")
                 current = ""
                 continue
-            observed(dest.key)
+            note_page(dest.key)
             if dest.key == page.key:
-                add("same_page", "操作后可访问界面没有变化", target=dest.key)
+                add("same_page", "操作后可访问界面没有变化", target=dest.key, **receipt)
             elif dest.key in known:
                 add("explored", "动作确认后观察到已发现页面；变化原因未证" if page_event else "到达已发现页面", target=dest.key)
             elif len(pages) >= max_pages:
@@ -449,8 +480,19 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
                 if (json.dumps(path, sort_keys=True) in approved_paths and
                         json.dumps(entry.step, sort_keys=True) in page.replayable):
                     approved_paths.add(json.dumps(next_path, sort_keys=True))
+                add("explored", "动作确认后观察到新页面；变化原因未证" if page_event else "到达新页面",
+                    target=dest.key, **receipt)
+                reached = coverage[-1]
                 add_page(dest, next_path, trail + [(entry.step, dest.key)])
-                add("explored", "动作确认后观察到新页面；变化原因未证" if page_event else "到达新页面", target=dest.key)
+                if observed:
+                    navigation += 1
+                    if checkpoint is not None:
+                        checkpoint(result())
+                    try:
+                        reached['return_observation']=device.observed_return()
+                    except Exception as error:
+                        from .driver_errors import public_action_reason
+                        reached['return_observation']={'home_observed':None,'error':public_action_reason(error)}
             if page_event and before_key and dest.key != before_key:
                 if first_destination is None:
                     first_destination = dest.key
@@ -463,7 +505,7 @@ def explore(device, package, *, max_pages=12, max_depth=3, max_actions=40, evide
 
 def _perform(device, step):
     if "tap" in step:
-        device.tap(step["tap"])
+        return device.tap(step["tap"])
     else:
         device.scroll(step["scroll"])
 
