@@ -19,7 +19,7 @@ class BootstrapTests(unittest.TestCase):
         b.settimeout(1)
         return a,b
 
-    def setUp(self,*,defer_runner=False):
+    def setUp(self,*,defer_runner=False,reservation=None):
         f=self.f=fixtures.SelectionTests()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -30,8 +30,10 @@ class BootstrapTests(unittest.TestCase):
             yield self.wire,self.boundary
         f.ep=replace(f.ep,measurement=measurement)
         prior=f.ticket
+        if reservation is not None:
+            f.raw=reservation(f)
         t=self.ticket=f.ticket=IssuedTicket(f.raw,f.key,prior.resource,prior.run_ns,
-                         prior.identity,activation=b'fixture',original=prior.generation)
+                         prior.identity,activation=b'fixture',original=f.raw.generation)
         self.assertTrue(t.ready(f.end))
         self.enterContext(f.select())
         self.assertTrue(t.bind(f.ep,f.sock,7,f.end))

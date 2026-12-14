@@ -22,14 +22,28 @@ class CleanupTests(unittest.TestCase):
     def setUp(self):
         f=self.f=bootstrap.BootstrapTests()
         self.addCleanup(f.doCleanups)
-        f.setUp(defer_runner=getattr(getattr(self,self._testMethodName),'defer_runner',False))
+        method=getattr(self,self._testMethodName)
+        use_raw=getattr(method,'use_raw',False)
+        def reservation(fixture):
+            import os
+            from workbench.station_deployment import _Reservation
+            from workbench.station_exchange import _BoundReservation
+            plan=Mock(pid=os.getpid(),reservation=_Reservation())
+            plan.reservation.owner=plan
+            plan.reservation.key=fixture.key
+            raw=_BoundReservation(plan,b'synthetic',b'',[0]*13+[fixture.key,0,0,int(fixture.end*1e9)+1])
+            self.register(raw.generation,raw.withdraw,fixture.end)
+            raw.boot,raw.attest=self.sender
+            return raw
+        f.setUp(defer_runner=getattr(method,'defer_runner',False),
+                reservation=reservation if use_raw else None)
         self.t=t=f.ticket
         self.end=f.f.end
         # Inject only the in-memory frame keys for the isolated wire model.
         keys=(bytes(range(32)),bytes(range(1,33)))
         offer=Mock()
         offer.exchange.return_value=(bytes(range(2,34)),keys)
-        p=self.port=carrier.InventoryPort(t.raw,t,'synthetic')
+        p=self.port=t.raw.port if use_raw else carrier.InventoryPort(t.raw,t,'synthetic')
         p.reader=Mock()
         p.channel=carrier.Channel(f.inbox,offer,None,self.end)
         p.channel.count=4
@@ -37,6 +51,10 @@ class CleanupTests(unittest.TestCase):
         p.raw.port=p
         self.addCleanup(p.stack.close)
         self.ops=[]
+        if not use_raw:self.register(t.generation,p.withdraw,self.end)
+        self.addCleanup(self.stop)
+
+    def register(self,generation,withdraw,end):
         g=boot.BootTests()
         self.addCleanup(g.doCleanups)
         g.setUp()
@@ -44,9 +62,8 @@ class CleanupTests(unittest.TestCase):
         self.owner=g.boot
         a,b=socket.socketpair()
         with a,b:
-            a.sendall(g.boot.register(a,b'intent',self.end))
-            retain(b,b'intent',t.generation,g.final,self.end,withdraw=p.withdraw)
-        self.addCleanup(self.stop)
+            a.sendall(g.boot.register(a,b'synthetic',end))
+            self.sender=retain(b,b'synthetic',generation,g.final,end,withdraw=withdraw)
 
     def stop(self):
         if not self.owner.confirmed.is_set():
@@ -176,6 +193,21 @@ class CleanupTests(unittest.TestCase):
 
     @defer_runner
     def test_launch_to_close_original_readers(self):
+        self.lifecycle(False)
+
+    @defer_runner
+    def test_raw_roles_join_at_terminal(self):
+        self.lifecycle(True)
+
+    test_raw_roles_join_at_terminal.use_raw=True
+
+    @defer_runner
+    def test_withdrawn_raw_observes_final_idle_without_releasing(self):
+        self.lifecycle(True,withdraw=True)
+
+    test_withdrawn_raw_observes_final_idle_without_releasing.use_raw=True
+
+    def lifecycle(self,raw,withdraw=False):
         t,p,f=self.t,self.port,self.f
         f.wire,f.boundary=f.runner,Mock()
         p.raw.end=self.end
@@ -183,6 +215,12 @@ class CleanupTests(unittest.TestCase):
         p.write=lambda target,data,end:p.send(target,data,end,f.boundary)
         t.watch='a'*64
         self.drain.phase=2
+        ids=(b'10001',b'10002')
+        if raw:
+            t.raw.baseline((*ids,b'10003'),self.end)
+            t.reads=2
+            with self.assertRaises(ValueError):t.raw.sample(ids[::-1],False,self.end)
+            t.raw.sample(ids,False,self.end)
         launch=[]
         def status(name):
             data=b'INSTRUMENTATION_STATUS: workbench_'+name+b'='+launch[0].hex().encode()+b'\n'
@@ -212,26 +250,69 @@ class CleanupTests(unittest.TestCase):
             (8,lambda _:struct.pack('!7Q',*range(1,8))),(9,lambda _:b'WBCX\3'+p.channel.digest)])
         reader=self.enterContext(ThreadPoolExecutor(1)).submit(shell)
         p.peer=carrier.RunnerInstance(p,self.end)
-        with t._evidence(self.end):
-            t.handle=p.peer.launch(self.end)
-        p.peer.accept(self.end)
+        if raw:
+            args=(f.f.ep,7,t.key,self.end)
+            with t._evidence(self.end):
+                self.assertIs(t.launch_peer(*args),p.peer)
+            self.assertIs(t.peer_instance(*args)[0],p.peer)
+        else:
+            with t._evidence(self.end):
+                t.handle=p.peer.launch(self.end)
+            p.peer.accept(self.end)
+            with t._evidence(self.end):
+                t.bootstrap.retain('runner',p.peer.stream,self.end)
+            t.bootstrap.start_drain()
+            t.peer_generation=p.peer.generation
         reader.result()
-        with t._evidence(self.end):
-            t.bootstrap.retain('runner',p.peer.stream,self.end)
-        t.bootstrap.start_drain()
         self.assertTrue(p.peer.ready.wait(1))
-        t.peer_generation=p.peer.generation
         p.peer.created('inner',self.end)
-        t.session='inner'
-        self.stop()
-        task=self.inner()
-        self.assertTrue(p.close(self.end))
-        task.result()
+        if raw:
+            self.assertEqual(len(t.observe_android('started',self.end)['events']),6)
+        if raw and not withdraw:
+            claim=(p.peer,p.peer.generation,'inner',self.end)
+            self.drain.claim_delete(*claim)
+            self.drain.confirm_response(*claim)
+            t.confirm_peer_delete(*claim)
+            t.observe_peer_exit(self.end)
+            with self.assertRaises(ValueError):t.raw.observe_android('terminal',self.end)
+            with self.assertRaises(ValueError):t.raw.sample(ids[::-1],True,self.end)
+            t.raw.sample(ids,True,self.end)
+            events=t.observe_android('terminal',self.end)['events']
+            self.assertEqual([e[0] for e in events[-4:]],['instrumentation_finished',
+                'terminal_idle','server_exited','terminal_idle'])
+            self.assertEqual(t.session,'inner')
+            self.assertTrue(p.close(self.end))
+        else:
+            t.session='inner'
+            self.stop()
+            task=self.inner()
+            if withdraw:
+                from workbench.peer_bridge import role_query
+                from workbench.helper_terminal import HELPERS
+                wire,remote=f.pair()
+                def sample():
+                    take=lambda n:carrier._recv(remote,n,self.end)
+                    self.assertEqual(take(int(take(4),16)),b'host:tport:serial:synthetic')
+                    remote.sendall(b'OKAY'+struct.pack('=Q',7))
+                    self.assertEqual(take(int(take(4),16)),role_query(False).encode())
+                    body=b''.join(pkg.encode()+b' '+uid+b' 20 (NONEXISTENT)\n'
+                                  for pkg,uid in zip(HELPERS,ids))
+                    remote.sendall(b'OKAY'+struct.pack('<BI',1,len(body))+body+struct.pack('<BIB',3,1,0))
+                    remote.shutdown(socket.SHUT_WR)
+                idle=self.enterContext(ThreadPoolExecutor(1)).submit(sample)
+                f.boundary.side_effect=lambda:setattr(f,'wire',wire) if f.boundary.call_count==4 else None
+            self.assertTrue(p.close(self.end))
+            if withdraw:
+                idle.result()
+                self.assertEqual(self.drain.cleanup_idle,ids)
+                self.assertEqual(len(t.raw.samples),2)
+                self.assertTrue(p.stop.is_set())
+            task.result()
         future.result()
         self.assertEqual(self.ops,[5,6,7,8,9])
         self.assertTrue(t.bootstrap.result)
         self.assertEqual(self.drain.correlation['dead'],7)
-        self.assertFalse(t.terminal)
+        self.assertEqual(t.terminal,raw and not withdraw)
 
     def test_unknown_never_replays(self):
         self.arm()

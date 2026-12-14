@@ -337,7 +337,9 @@ class OwnedTicket:
                 self.check(end)
                 require(self.phase==pending and type(result) is bool and (release or result))
                 generation.check_live()
-                self.phase=('closed' if result else 'denied') if release else 'unbound'
+                from .station_exchange import _BoundReservation
+                closed='closing_owner' if type(self.raw) is _BoundReservation else 'closed'
+                self.phase=(closed if result else 'denied') if release else 'unbound'
                 return result
         except BaseException as exc:
             self.cleanup_failure=dict(phase='provider_'+op,type=type(exc).__name__,
@@ -580,7 +582,7 @@ class IssuedTicket(OwnedTicket):
             # stream are still available. Preserve the inventory first error.
             self.bootstrap.stop()
             if self.observer_pending:
-                try:self.close_pending(end)
+                try:self.close_pending(self.run_ns/1e9)
                 except BaseException:pass  # recorded separately by close_pending
             raise
 
@@ -641,6 +643,8 @@ class IssuedTicket(OwnedTicket):
         with self._evidence(end):
             context[0].generation.check_live()
             self.generation.check_live()
+            from .station_exchange import _BoundReservation
+            if type(self.raw) is _BoundReservation:self.raw.check_carrier(end)
             if phase==0:
                 self.inventory=frozen
                 self._inventory_link=next_link
@@ -680,10 +684,10 @@ class IssuedTicket(OwnedTicket):
 
     def close_pending(self,end):
         if not self.observer_pending:return
-        require(self.observer_close.acquire(False))
+        end=min(end,self.run_ns/1e9,time.monotonic()+1)
+        require(time.monotonic()<end and self.observer_close.acquire(False))
         self.observer_receipt='unknown'
         try:
-            end=min(end,self.run_ns/1e9,time.monotonic()+1)
             require(self._retire_observer is not None)
             self._retire_observer(end)
             self.observer_receipt='confirmed'
@@ -696,6 +700,30 @@ class IssuedTicket(OwnedTicket):
     def unbind(self,end):
         self.close_pending(end)
         return super().unbind(end)
+
+    def release(self,end):
+        from .station_exchange import _BoundReservation
+        if type(self.raw) is not _BoundReservation:return super().release(end)
+        # The authenticated cancel intentionally revokes this generation.
+        # Finish the generation-protected detach first; never re-open it
+        # to acknowledge the separate durable Owner receipt.
+        if not super().release(end):return False
+        try:
+            require(self.phase=='closing_owner')
+            raw=self.raw
+            plan=raw.plan
+            require(plan.revoke_reservation(self.resource,self.key,end) is True)
+            receipt=plan.reservation.cancellation
+            require(raw is self.raw and raw.origin is self.generation is raw.generation
+                    and receipt.local and receipt.done.is_set() and receipt.confirmed
+                    and receipt.settled.is_set() and time.monotonic()<end)
+            self.phase='closed'
+            return True
+        except BaseException as exc:
+            self.phase='unconfirmed'
+            self.cleanup_failure=dict(phase='provider_release',type=type(exc).__name__,
+                                      reason='driver_provider_release_unconfirmed')
+            raise
 
     def prepare_observer(self,end):
         require(self.reads==2 and self.watch is not None and not self.launched)

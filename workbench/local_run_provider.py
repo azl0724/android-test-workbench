@@ -219,7 +219,12 @@ class Coordinator:
                     if op in ('bind','check','helper_authority','started','terminal'):
                         endpoint,_,_=self.selected
                         peer.setblocking(False)
-                        with endpoint.generation.sending(deadline),self.permission(deadline):
+                        with endpoint.generation.sending(deadline),self.permission(deadline) as live:
+                            from .station_exchange import _BoundReservation
+                            raw_ticket=getattr(self.ticket,'raw',None)
+                            if type(raw_ticket) is _BoundReservation:
+                                live()
+                                raw_ticket.check_carrier(deadline)
                             _require(peer.send(wire)==len(wire))
                     else:
                         peer.settimeout(_remaining(deadline))

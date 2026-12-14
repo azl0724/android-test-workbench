@@ -30,6 +30,14 @@ def terminal_confirmed(receipt, *, owner, endpoint, session, exchange=None):
 
 
 def _owned_stops(events,generation):
+    # Legacy receipts use stop_owned twice. The scoped pair has one
+    # registered instrumentation and one target process, never two PIDs.
+    if events and any(type(e) is list and e and e[0] in
+                      ('instrumentation_finished','server_exited') for e in events):
+        return events==[['instrumentation_finished',HELPERS[1],generation],
+                        ['terminal_idle',HELPERS[1],generation],
+                        ['server_exited',HELPERS[0],generation],
+                        ['terminal_idle',HELPERS[0],generation]]
     phases={pkg:'stop_owned' for pkg in HELPERS}
     for event in events:
         if not isinstance(event,list) or len(event)!=3:

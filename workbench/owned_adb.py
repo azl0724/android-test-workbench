@@ -211,15 +211,25 @@ def host_owner(lease, platform_tools, deadline, *, sealed=False):
             @contextmanager
             def measurement(selection, limit, *, cleanup=False):
                 # Both ends must belong to our exact foreground process.
-                def verify():
+                def verify(until=limit):
+                    _remaining(until)
                     active()
                     check(running and child.poll() is None and selection.getpeername()==local
-                          and owner_pid(selection,limit)==child.pid, 'owned_adb_peer')
+                          and owner_pid(selection,until)==child.pid, 'owned_adb_peer')
                 verify()
                 with connected(limit, cleanup=cleanup) as (sock,current):
                     def both():
                         verify()
                         current()
+                    # Initial acquisition stays on its short budget. Only
+                    # recheck the already retained pair for later frames.
+                    def retained(call_end):
+                        until=min(deadline,call_end)
+                        verify(until)
+                        check(sock.getpeername()==local and owner_pid(sock,until)==child.pid
+                              and child.poll() is None,'owned_adb_peer')
+                        _remaining(until)
+                    both.retained=retained
                     yield sock, both
 
             def version():

@@ -14,7 +14,7 @@ class SealedListener:
     # Startup, resource selection, measurement, instrumentation, session and
     # terminal legs. Never reopen the pathname or fall back to TCP on depletion.
     SETUP = 5  # version, held selection, builds, idle pair, create
-    ACTIVATION = 4  # initial transfer, observer launch, record stream, runner
+    ACTIVATION = 5  # UID/support baseline, initial transfer, observer launch, record stream, runner
     SESSION = 27  # fixed observed-home round trip
     TERMINAL_STREAMS = 2  # peer DELETE and the separate post-exit sample
 

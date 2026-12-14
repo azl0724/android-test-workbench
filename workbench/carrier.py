@@ -99,26 +99,38 @@ class Channel:
 
 def selected(stack,endpoint,held,tid,serial,end,write,budget):
     """Open a queue slot under the existing owner, recheck its actual tport."""
-    sock,check=stack.enter_context(endpoint.measurement(held,end))
+    from contextlib import ExitStack
+    end=min(end,budget)
+    _remaining(end)
+    pending=ExitStack()
+    sock,check=pending.enter_context(endpoint.measurement(held,end))
     def commit(target,frame,limit):
         target.setblocking(False)
         def final():
-            check()
+            if hasattr(check,'retained'):check.retained(limit)
+            else:check()
             require(target is sock and not _half_close(held)
                     and select.select([target,held],[],[target,held],0)==([],[],[]))
         write(target,frame,limit,final)
-    end=min(end,budget)
-    _service(sock,'host:tport:serial:'+serial,end,commit)
-    require(struct.unpack('=Q',_recv(sock,8,end))[0]==tid)
+    with pending:
+        _remaining(end)
+        _service(sock,'host:tport:serial:'+serial,end,commit)
+        require(struct.unpack('=Q',_recv(sock,8,end))[0]==tid)
+        _remaining(end)
+        stack.enter_context(pending.pop_all())
     return sock,commit,check
 
 
 def attach(stack,endpoint,held,tid,serial,offer,reply,end,write,*,budget):
-    sock,commit,_=selected(stack,endpoint,held,tid,serial,end,write,budget)
-    _service(sock,'localabstract:wb.'+hashlib.sha256(offer.hello).hexdigest(),budget,commit)
-    channel=Channel(sock,offer,reply,end)
-    require(channel.call(0,b'',budget,commit)==b'')
-    return channel,commit
+    from contextlib import ExitStack
+    with ExitStack() as pending:
+        limit=min(end,budget)
+        sock,commit,_=selected(pending,endpoint,held,tid,serial,end,write,limit)
+        _service(sock,'localabstract:wb.'+hashlib.sha256(offer.hello).hexdigest(),limit,commit)
+        channel=Channel(sock,offer,reply,end)
+        require(channel.call(0,b'',limit,commit)==b'')
+        stack.enter_context(pending.pop_all())
+        return channel,commit
 
 
 class StatusDrain:
@@ -133,16 +145,16 @@ class StatusDrain:
         import re
         try:
             output=bytearray()
-            err=0
             seen=0
             prefix=b'INSTRUMENTATION_STATUS: workbench_carrier='
             for _ in range(256):
                 require(self.identity==_identity(self.sock))
                 kind,n=struct.unpack('<BI',_recv(self.sock,5,self.end))
-                require(0<n<=65536-len(output)-err)
+                require(0<n<=65536-len(output))
+                require(kind in (1,3))
                 part=_recv(self.sock,n,self.end)
                 if kind==3:
-                    require(part==b'\x00' and not err and seen==1
+                    require(part==b'\x00' and seen==1
                             and output.splitlines()[-1:]==[b'INSTRUMENTATION_CODE: -1']
                             and output.count(b'INSTRUMENTATION_CODE:')==1
                             and b'INSTRUMENTATION_FAILED' not in output
@@ -152,16 +164,19 @@ class StatusDrain:
                     require(self.sock.recv(1)==b'' and self.identity==_identity(self.sock))
                     self.result=hashlib.sha256(output).digest()
                     return
-                if kind==2:
-                    err+=n
-                    continue
+                # A stderr frame is already a failure, not an invitation
+                # to wait for the final exit or a later success marker.
                 require(kind==1)
                 output.extend(part)
+                require(not any(marker in output for marker in (
+                    b'INSTRUMENTATION_FAILED', b'INSTRUMENTATION_ABORTED',
+                    b'shortMsg=', b'INSTRUMENTATION_STATUS: stack=',
+                    b'INSTRUMENTATION_STATUS_CODE: -')))
                 lines=bytes(output).split(b'\n')[:-1]
                 keys=[line[len(prefix):].rstrip(b'\r') for line in lines if line.startswith(prefix)]
                 require(len(keys)<=1)
                 if keys and not seen:
-                    require(not err and re.fullmatch(b'[0-9a-f]{194}',keys[0]))
+                    require(re.fullmatch(b'[0-9a-f]{194}',keys[0]))
                     self.response=bytes.fromhex(keys[0].decode())
                     seen=1
                     self.ready.set()
@@ -197,6 +212,7 @@ class InventoryPort:
             self.raw.plan.final.current(end)
             final()
             if self.reader is not None:self.reader.check()
+            if self.channel is not None:self.channel.current(end)
             self.ticket.bootstrap.check(*self.ticket.first,end)
             with self.arbiter:
                 require(not self.stop.is_set() and time.monotonic()<end)
@@ -218,6 +234,15 @@ class InventoryPort:
         run_end=owner.end
         # The selection was already verified. Spend WBI1 before any launch,
         # so even an unknown instrumentation write has a cleanup owner.
+        from contextlib import ExitStack
+        from .peer_bridge import role_query,role_read
+        with ExitStack() as checked:
+            probe,commit,verify=selected(checked,*scope,run_end,self.send,end)
+            _service(probe,role_query(True),end,commit)
+            baseline=role_read(probe,end,True)
+            verify()
+            with self.ticket._evidence(end):
+                owner.baseline(baseline,end)
         shell,dispatch,_=selected(self.stack,*scope,run_end,self.send,end)
         message=take(inventory_record=True)
         _service(shell,'shell,v2,raw:am instrument --user 0 -w -r --no-test-api-access -e wb_offer '+
@@ -396,6 +421,42 @@ class ClosePermit:
         self.received_delete(instance,g,sid,end)
         self.ticket.bootstrap.finish_runner(end)
         self.terminal(end)
+        from .station_exchange import _BoundReservation
+        if type(self.ticket.raw) is _BoundReservation:
+            self.final_idle(end)
+
+    def final_idle(self,end):
+        # Independent evidence after business withdrawal. No publish of
+        # business results, grant renewal or lease release on this path.
+        from .peer_bridge import role_query,role_read
+        self.guard(end)
+        require(self.correlation is not None and self.port.stop.is_set()
+                and self.lock.acquire(False))
+        try:
+            require('idle' not in self.spent)
+            self.spent.add('idle')
+            with self.endpoint.measurement(self.first[1],end,cleanup=True) as (sock,identity):
+                def send(target,data,limit):
+                    target.setblocking(False)
+                    with self.daemon.sending(limit):
+                        identity()
+                        self.shell.check()
+                        self.guard(limit)
+                        self.match(*self.session[:3])
+                        require(target is sock and not _half_close(self.channel.stream)
+                                and select.select([sock],[],[sock],0)==([],[],[]))
+                        _remaining(limit)
+                        require(sock.send(data)==len(data))
+                _service(sock,'host:tport:serial:'+self.serial,end,send)
+                require(struct.unpack('=Q',_recv(sock,8,end))[0]==self.tid)
+                _service(sock,role_query(False),end,send)
+                ids=role_read(sock,end,False)
+                identity()
+                self.guard(end)
+                require(self.ticket.raw.samples==[ids,ids])
+                self.cleanup_idle=ids
+        finally:
+            self.lock.release()
 
     def received_delete(self,instance,generation,session,end):
         require(self.confirmed is not None and self.confirmed is self.session)
@@ -447,7 +508,13 @@ class RunnerInstance:
         self.ready=threading.Event()
         self.session=None
         self.started=None
-        self.stream,_,self.verify_stream=selected(port.stack,*self.ticket.first,port.serial,port.raw.end,port.send,end)
+        from contextlib import ExitStack
+        with ExitStack() as pending:
+            self.prepare(pending,port,end)
+            port.stack.enter_context(pending.pop_all())
+
+    def prepare(self,pending,port,end):
+        self.stream,_,self.verify_stream=selected(pending,*self.ticket.first,port.serial,port.raw.end,port.send,end)
         self.identity=_identity(self.stream)
         self.stream.setblocking(False)
         # op5 is answered by the registered dynamic receiver on the Android

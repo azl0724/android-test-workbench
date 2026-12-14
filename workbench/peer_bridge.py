@@ -29,6 +29,56 @@ done
 user=$(am get-current-user) && [ "$user" = 0 ] || exit 55
 echo match"""
 
+# Fixed user and components only. Keep the existing pidof veto. Require
+# positive AMS NONEXISTENT answers, not silence or a missing process name.
+_OBSERVER='workbench.diagnostics.observer'
+_UID_READ=r"""
+for package in {packages}; do
+    line=$(pm list packages -U --user 0 "$package" | grep -F "package:$package uid:") || exit 56
+    number=${{line##*uid:}}
+    case "$number" in ''|*[!0-9]*) exit 57;; esac
+    [ "$line" = "package:$package uid:$number" ] || exit 58
+    unique=$(pm list packages --user 0 --uid "$number") || exit 59
+    [ "$unique" = "package:$package" ] || exit 60
+    state=$(am get-uid-state "$number") || exit 61
+    [ "$state" = '20 (NONEXISTENT)' ] || exit 62
+    printf '%s %s %s\n' "$package" "$number" "$state"
+done
+user=$(am get-current-user) && [ "$user" = 0 ] || exit 63
+"""
+_SUPPORT="""
+help=$(am help) || exit 64
+case "$help" in *--no-test-api-access*) ;; *) exit 65;; esac
+"""
+def role_query(initial):
+    roles=(*PACKAGES[:2],_OBSERVER) if initial else PACKAGES[:2]
+    return _PAIR.removesuffix("echo match")+_SUPPORT+_UID_READ.format(packages=" ".join(roles))
+
+
+def role_read(sock,end,initial):
+    roles=(*PACKAGES[:2],_OBSERVER) if initial else PACKAGES[:2]
+    raw=bytearray()
+    for _ in range(32):
+        kind,n=struct.unpack('<BI',_recv(sock,5,end))
+        if kind==3:
+            _require(n==1 and _recv(sock,1,end)==b'\0')
+            sock.settimeout(_remaining(end))
+            _require(not sock.recv(1))
+            break
+        _require(kind==1 and 0<n<=512-len(raw))
+        raw.extend(_recv(sock,n,end))
+    else:raise ValueError('driver_peer_unverified')
+    lines=bytes(raw).split(b'\n')
+    _require(len(lines)==len(roles)+1 and lines[-1]==b'')
+    ids=[]
+    for package,line in zip(roles,lines):
+        found=re.fullmatch(re.escape(package.encode())+rb' (1[0-9]{4}) 20 \(NONEXISTENT\)',line)
+        _require(found and found[1] not in ids)
+        ids.append(found[1])
+    _remaining(end)
+    return tuple(ids)
+
+
 _DEVICE = 'tcp:6790'  # UiAutomator2 8.7.3 DEVICE_PORT, not an Appium host port
 _CREATE = hashlib.sha256(
     b'{"capabilities":{"firstMatch":[{"platformName":"Android"}],"alwaysMatch":{}}}').hexdigest()
@@ -199,9 +249,18 @@ class PeerBridge:
                         _require(target.send(frame) == len(frame))
                 _service(sock, 'host:tport:serial:' + self.serial, end, send)
                 _require(struct.unpack('=Q', _recv(sock, 8, end))[0] == tid)
-                _service(sock, _PAIR, end, send)
-                _confirmed_match(sock, end)
-                identity()
+                from .station_exchange import _BoundReservation
+                from .station_runtime import IssuedTicket
+                if type(ticket) is IssuedTicket and type(ticket.raw) is _BoundReservation:
+                    _service(sock,role_query(False),end,send)
+                    samples=role_read(sock,end,False)
+                    identity()
+                    with current():
+                        ticket.raw.sample(samples,exiting,end)
+                else:
+                    _service(sock, _PAIR, end, send)
+                    _confirmed_match(sock, end)
+                    identity()
 
         if not exiting:
             sample_pair()

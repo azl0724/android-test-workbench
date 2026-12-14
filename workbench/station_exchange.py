@@ -28,29 +28,156 @@ class _BoundReservation:
         self.generation = ServiceGeneration()
         self.plan, self.body, self.proof = plan, body, proof
         self.key, self.end = claim[13], claim[16]/1e9
+        self.origin=self.generation
+        self.samples=[]
+        self.detached=False
+        self.admitted=False
+
+    def ready(self,end):
+        # Only the verified redemption exchange installs both the retained
+        # monitor and the one-use proof callback. Never accept a reservation.
+        plan=self.plan
+        _require(not self.admitted and self.origin is self.generation and
+                 plan.pid==os.getpid() and plan.issued.locked() and
+                 type(getattr(self,'boot',None)) is bytes and len(self.boot)==32
+                 and callable(getattr(self,'attest',None)))
+        plan.final.current(end)
+        plan.release.commit(end)
+        self.origin.check_live()
+        state=plan.reservation
+        with state.decision:
+            _require(not state.cancelled and state.owner is plan and state.key==self.key
+                     and not self.admitted and time.monotonic()<end<=self.end)
+            self.admitted=True
+        return True
+
+    def baseline(self,ids,end):
+        port=self.port
+        _require(self.admitted and not self.samples and len(ids)==3 and len(set(ids))==3
+                 and port.ticket.key==self.key and self.origin is self.generation
+                 and port.ticket.first==self.bound and time.monotonic()<end)
+        self.sample_origin=(port.ticket.first,self.bound[0].generation,self.origin,port.ticket._lease)
+        self.samples.append(ids[:2])
+
+    def sample(self,ids,exiting,end):
+        t=self.port.ticket
+        first,daemon,authority,lease=self.sample_origin
+        _require(t.first is first and self.bound[0].generation is daemon and t._lease is lease
+                 and t.generation is authority is self.generation and t.key==self.key
+                 and len(self.samples)==(2 if exiting else 1) and ids==self.samples[0])
+        if exiting:
+            _require(t.exited and self.port.drain.correlation is not None
+                     and t.runner_result==t.bootstrap.result and t.runner_result is not None)
+        else:
+            _require(not t.launched and t.reads==2 and self.port.peer is None)
+        self.current(self.bound[0],self.bound[2],end)
+        self.samples.append(ids)
+
+    def observe_android(self,op,end):
+        from .helper_terminal import HELPERS
+        from .carrier import RunnerInstance
+        port=self.port
+        t=port.ticket
+        peer=port.peer
+        drain=port.drain
+        terminal=op=='terminal'
+        _require(op in ('started','terminal') and type(peer) is RunnerInstance
+                 and peer is t.handle and peer.started is not None and peer.ready.is_set()
+                 and len(self.samples)==(3 if terminal else 2))
+        first,daemon,authority,lease=self.sample_origin
+        ep,_,tid=first
+        _require(first is t.first and daemon is ep.generation and lease is t._lease
+                 and authority is self.generation is t.generation and self.key==t.key)
+        g,sid=peer.generation,peer.session
+        _require(drain.session==(peer,g,sid,t.watch,peer.started) and g==t.peer_generation
+                 and t.bootstrap.runner_nonce==peer.nonce.hex().encode('ascii'))
+        events=[[label,pkg,self.key] for label in ('baseline_idle','preflight_stop_idle')
+                for pkg in HELPERS]
+        events.extend([['start',g,HELPERS[1]],['peer_post',g]])
+        life=dict(challenge=t.watch,opened=peer.started[0],started=peer.started[1])
+        row=dict(instance=peer,endpoint=ep,transport=tid,lease=self.key,generation=g,
+                 session=sid,events=events,lifetime=life)
+        if terminal:
+            drain.match(peer,g,sid)
+            record=drain.correlation
+            _require(t.exited and t.delete_receipt=='confirmed' and t.runner_result is not None
+                     and t.bootstrap.instrumentation_result==(drain.runner[1],t.bootstrap.runner_nonce,
+                         (b'http_bound',b'delete_received'),t.runner_result)
+                     and record['session']==sid and record['challenge']==t.watch)
+            life.update(deleted=record['deleted'],dead=record['dead'])
+            row['correlation']=dict(record)
+            # The test component ran inside the server, not in a second PID.
+            events.extend([['peer_delete',g],['exit',g],['instrumentation_finished',HELPERS[1],g],
+                           ['terminal_idle',HELPERS[1],g],['server_exited',HELPERS[0],g],
+                           ['terminal_idle',HELPERS[0],g]])
+        else:
+            _require(not t.bootstrap.retiring and not t.bootstrap.drained.is_set())
+        self.current(ep,tid,end)
+        return row
+
+    def unbind(self,end):
+        p=self.port
+        t=p.ticket
+        _require(not self.detached and t.first==self.bound and t.key==self.key
+                 and t._lease.acquired and not t._lease.finished and not t.observer_pending)
+        if p.reader is not None or t.observer_receipt is not None:
+            _require(t.observer_receipt=='confirmed' and p.drain.receipt is not None
+                     and p.reader.result is not None and p.close_once.locked())
+        _require(not (t.launched or p.peer is not None) or
+                 (t.terminal and t.exited and len(self.samples)==3))
+        self.bound[0].generation.check_live()
+        if not p.close_once.locked():
+            p.withdraw()
+            p.stack.close()
+        self.origin.check_live()
+        _require(time.monotonic()<end<=self.end)
+        self.detached=True
+        return True
+
+    def release(self,end):
+        # Local detach precedes the separate acknowledged Owner cancellation.
+        _require(not hasattr(self,'bound') or self.detached)
+        self.origin.check_live()
+        _require(self.origin is self.generation and time.monotonic()<end<=self.end)
+        self.withdraw()
+        return True
 
     def withdraw(self):
         port=getattr(self,'port',None)
         if port is not None:port.withdraw()
 
     def bind(self,endpoint,sock,tid,end):
-        _require(self.port.ticket.first==(endpoint,sock,tid) and not hasattr(self,'bound'))
+        _require(self.admitted and not self.detached and self.port.ticket.first==(endpoint,sock,tid) and not hasattr(self,'bound'))
         self.bound=endpoint,sock,tid
         return self.current(endpoint,tid,end)
 
     def current(self,endpoint,tid,end):
-        _require(endpoint is self.bound[0] and tid==self.bound[2] and not self.port.stop.is_set())
+        _require(not self.detached and endpoint is self.bound[0] and tid==self.bound[2] and not self.port.stop.is_set())
         self.plan.final.current(end)
         self.port.ticket.bootstrap.check(*self.bound,end)
-        if self.port.reader is not None:self.port.reader.check()
+        self.origin.check_live()
+        self.check_carrier(end)
         return True
+
+    def check_carrier(self,end):
+        p=self.port
+        _require(not p.stop.is_set() and p.raw is self and p.ticket.raw is self)
+        if p.reader is not None:p.reader.check()
+        if p.channel is not None:p.channel.current(end)
+        _require(time.monotonic()<end<=self.end)
 
     def installed_on(self,endpoint,sock,tid,key,*args):
         from .helper_admission import PACKAGES
         _require(key==self.key and self.bound==(endpoint,sock,tid))
         take,challenge,end=(None,*args) if len(args)==2 else args
         self.current(endpoint,tid,end)
-        batch=self.port.pull(challenge,end,take)
+        try:
+            batch=self.port.pull(challenge,end,take)
+        except BaseException:
+            if self.port.drain is None:
+                self.port.withdraw()
+                self.port.stack.close()
+            raise
         self.current(endpoint,tid,end)
         return batch,{name:self.plan.grant for name in PACKAGES}
 

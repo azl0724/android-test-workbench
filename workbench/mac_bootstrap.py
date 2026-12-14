@@ -238,6 +238,11 @@ class MacBootstrapTicket:
                 continue
             output.extend(piece)
             if nonce is not None:
+                if any(marker in output for marker in (b'INSTRUMENTATION_FAILED',
+                        b'INSTRUMENTATION_ABORTED',b'shortMsg=',b'INSTRUMENTATION_STATUS: stack=',
+                        b'INSTRUMENTATION_STATUS_CODE: -')):
+                    self.stop()
+                    continue
                 prefix=b'INSTRUMENTATION_STATUS: workbench_'
                 seen=[]
                 for line in bytes(output).split(b'\n')[:-1]:

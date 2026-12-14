@@ -61,7 +61,7 @@ class WireTests(unittest.TestCase):
                 self.exchange('create', body)
 
     def test_bounded_chain(self):
-        for capacity, extra, completed in ((34,1,26), (38,1,27), (38,4,27), (38,5,26)):
+        for capacity, extra, completed in ((34,1,26), (38,1,27), (38,4,27), (38,5,26), (39,5,27), (39,6,26)):
             pool = SealedListener()
             pool.listener = Mock()
             pool.listener.fileno.return_value = 1
@@ -73,10 +73,10 @@ class WireTests(unittest.TestCase):
             if completed < 27:
                 with self.assertRaisesRegex(ValueError, 'owned_adb_pool_exhausted'):
                     pool.take()
-            if capacity == 38 and extra == 4:
+            if capacity == 39 and extra == 5:
                 self.assertEqual(capacity, pool.CAPACITY)
                 with self.assertRaisesRegex(ValueError, 'owned_adb_pool_exhausted'):
                     pool.take()
-                self.assertEqual([pool.take(cleanup=True) for _ in range(2)], [36,37])
+                self.assertEqual([pool.take(cleanup=True) for _ in range(2)], [37,38])
                 with self.assertRaisesRegex(ValueError, 'owned_adb_pool_exhausted'):
                     pool.take(cleanup=True)

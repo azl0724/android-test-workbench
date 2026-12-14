@@ -68,18 +68,39 @@ suggestion is not an issue. The scoped result is a flat package element
 projection, not hierarchical XML or pixels. A click and a Back each need
 their own receipt and subsequent observation.
 
-## Not connected
+## Role evidence and remaining gates
 
-The exchange link, release policy, approval envelope, deployment and issuer
-asset remain independent inputs. Even with these, the raw reservation lacks
-ready, observe_android, unbind and release. IssuedTicket.require_observers
-continues to block it. PeerBridge._PAIR only vetoes conflicts. The test
-instrumentation runs inside the server target, not a second attested
-process. The missing evidence is independent per-role baseline_idle and
-preflight_stop_idle, then stop_owned and terminal_idle for the same generation.
-Neither a reservation, the framework result nor the server Binder death
-provides those facts. No live issuer, device or signed deployment was tested.
+The raw reservation is eligible only after the signed exchange has attached
+the original boot monitor, the release and image generation are current and
+the same reservation has actually been delivered. This check is not an
+activation grant. The APK and signer measurements remain mandatory.
 
-Host tests: test_carrier_cleanup (including the complete isolated 5–9
-sequence), test_mac_bootstrap and test_activation_transfer. The synthetic
-peers and injected frame keys test ordering and failure boundaries only.
+The fixed shell-v2 preflight on the selected transport checks user 0,
+registration, advertised --no-test-api-access support and explicit AMS UID
+state for each role. Before Observer launch this includes the Observer.
+The existing pre-launch and post-exit samples now also require the *same*
+two distinct, singly assigned application UIDs to read 20 (NONEXISTENT).
+The original pidof check remains a veto only. No force-stop or generic
+command route. Unsupported output, an occupied UID or any ambiguity stops
+the attempt. Check the target OS's actual output, permission and flag
+semantics separately before deployment. The bounded queue is 39: five setup,
+five activation (including the new baseline), 27 session, two cleanup.
+
+The test instrumentation runs in the server target. instrumentation_finished
+requires the retained nonce-correlated -w result; server_exited requires
+the corresponding authenticated seven marks including death. Neither
+alone suffices: both require the verified DELETE sequence and matching final
+per-role UID observations. No second process death is invented. A sample
+is point-in-time evidence, not continuous protection against unrelated
+processes restarting. The two legacy stop_owned records remain readable
+but are not mixed with the scoped pair. After a business stop the permit
+may still fetch the same final idle evidence; this does not reopen business,
+publish a successful terminal, or waive quarantine. Local detach alone is
+not release: the acknowledged cancellation for the exact reservation must
+also finish under the original deadline.
+
+Host tests use temporary leases, synthetic shell replies, local socketpairs
+and isolated approval doubles. They do not verify the actual OS, deployment
+or handset. Private release inputs, issuer, fresh boot approval, scoped
+profile/task and separate deployment review are still required. No outbound
+policy has been enabled.
