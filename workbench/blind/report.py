@@ -1,0 +1,168 @@
+"""Render local evidence. No remote services or spreadsheet dependencies."""
+import base64
+from html import escape
+import io
+import re
+from zipfile import ZipFile, ZIP_DEFLATED
+from .common import POLICY, put, read, sha
+from .engine import cases_from, feature_rows, load_sealed
+
+HEADER = ['功能 ID','模块','功能','入口','前置条件','操作步骤','预期或观察到的行为',
+          '证据（截图、XML）','验证状态','复测结果','未覆盖或失败原因']
+LABEL = {'passed':'通过','failed':'失败','blocked':'未覆盖','skipped':'未覆盖',
+         'unchanged':'未覆盖','cycle':'未覆盖','new':'未覆盖','observed':'未覆盖'}
+
+
+def xlsx(rows):
+    """Minimal OOXML with inline strings only (never evaluate screen text as formulas)."""
+    buf = io.BytesIO()
+    rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    def relationships(typ, dest):
+        return (f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                f'<Relationship Id="rId1" Type="{rel}/{typ}" Target="{dest}"/></Relationships>')
+    def cell(s):
+        safe = escape(re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(s))[:32000])
+        return f'<c t="inlineStr"><is><t xml:space="preserve">{safe}</t></is></c>'
+    cols = ''.join(f'<col min="{i}" max="{i}" width="{n}" customWidth="1"/>'
+                   for i,n in enumerate([12,25,32,32,40,62,60,64,16,16,48],1))
+    data = ''.join('<row>'+''.join(map(cell,r))+'</row>' for r in [HEADER]+rows)
+    with ZipFile(buf,'w',ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml','''<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>''')
+        z.writestr('_rels/.rels',relationships('officeDocument','xl/workbook.xml'))
+        z.writestr('xl/_rels/workbook.xml.rels',relationships('worksheet','worksheets/sheet1.xml'))
+        z.writestr('xl/workbook.xml', f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>'
+                   '<sheet name="功能需求表" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr('xl/worksheets/sheet1.xml',f'<worksheet xmlns="{main}"><sheetViews><sheetView workbookViewId="0">'
+                   '<pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews>'
+                   f'<cols>{cols}</cols><sheetData>{data}</sheetData><autoFilter ref="A1:K{len(rows)+1}"/></worksheet>')
+    return buf.getvalue()
+
+
+def result(r):
+    return LABEL[r.get('replay',{}).get('status',r['status'])]
+
+
+def reason(r):
+    return (r.get('replay',{}).get('reason') or r['reason'] or
+            ('尚未独立复测' if result(r)=='未覆盖' else ''))
+
+
+def stats(run):
+    rows = feature_rows(run)
+    passed = [r for r in rows if result(r)=='通过']
+    distinct = {r['to'] for r in passed}
+    known = len(rows)
+    covered = sum(r['status'] in ('observed','cycle','unchanged') for r in rows)
+    deep = any(r['depth'] >= POLICY['minimum_deep_path'] for r in passed)
+    separate = (len(run['sessions'])==2 and len({s['alias'] for s in run['sessions']})==2 and
+                all(s['cleanup']=='confirmed' for s in run['sessions']))
+    enough = (len(distinct) >= POLICY['minimum_unique_features'] and
+              len({r['entry']['key'] for r in passed}) >= POLICY['minimum_unique_features'] and deep)
+    return dict(passed=len(passed), failed=sum(result(r)=='失败' for r in rows),
+                uncovered=sum(result(r)=='未覆盖' for r in rows), distinct_targets=len(distinct),
+                discovery=f'{covered}/{known} · {covered/known:.1%}' if known else '0/0 · 不可评估',
+                states=len(run['states']), pages=len({s['page'] for s in run['states'].values()}),
+                depth=run['depth'], actions=run['actions'], end=run['end'],
+                isolated=separate, minimum_met=bool(separate and enough))
+
+
+def row_values(r, target):
+    replay = r.get('replay', {})
+    matched = result(r)=='通过'
+    observed = ('观察到 ' + r['observed']+' · '+r['to'] if r.get('to') else '未确认')
+    if replay:
+        observed += ' / 复测 '+replay['observed']+' · '+replay['actual']
+    steps = [s['entry']['label'] for s in r['path']]
+    proof = list(dict.fromkeys(r['proof']+replay.get('proof',[])))
+    return [r['id'], r['module'], '访问 '+r['entry']['label'], r['from']+' / '+steps[-1],
+            target['package']+' '+target['app_version']+' · 起点 '+r['path'][0]['source'],
+            '启动 → '+' → '.join(steps), observed,
+            '、'.join(k+'.png / '+k+'.xml' for k in proof),
+            '已验证' if matched else '推断', result(r), reason(r)]
+
+
+def h(v):
+    return escape(str(v))
+
+
+def links(keys):
+    return ' '.join(f'<a href="#{h(k)}">{h(k)}</a>' for k in dict.fromkeys(keys))
+
+
+def report(folder, task, run):
+    rows = feature_rows(run)
+    metrics = stats(run)
+    if run.get('plan_sha256'):
+        plan = load_sealed(folder,run['plan_sha256'])
+    else:
+        plan = {'target':task['target'],'cases':cases_from(rows)}
+    results = {r['id']: r.get('replay', {'status':'uncovered','reason':reason(r)}) for r in rows}
+    put(folder/'cases.json', dict(**plan, results=results, frozen_sha256=run.get('plan_sha256')))
+    put(folder/'features.xlsx', xlsx([row_values(r,task['target']) for r in rows]))
+    title = h(task['target']['package'])+' · '+h(task['target']['app_version'])
+    html = [f'''<!doctype html><html lang="zh"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<title>自动探索 · {title}</title>
+<style>body{{font:15px/1.6 system-ui;margin:auto;padding:28px;max-width:1160px;color:#173548}}
+h1,h2{{line-height:1.3}}h2{{margin-top:2em}}small{{color:#52697b}}a{{color:#006959}}
+article,aside{{border-top:1px solid #cbdbdc;padding:14px 0;overflow-wrap:anywhere}}
+strong{{color:#006959}}.red{{color:#a03913}}.stats{{padding:15px;background:#e7f5f1}}
+img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}:target{{background:#eef7fd}}</style>
+<body id="top"><small>ANDROID / B-01　{h(task["id"])}　{h(task["target"]["model"])}　{h(task["status"])}</small>
+<h1>{title}</h1>
+<div class="stats">通过 {metrics["passed"]}　失败 {metrics["failed"]}　未覆盖 {metrics["uncovered"]}
+　已发现入口探索率 {h(metrics["discovery"])}<br>页面 {metrics["pages"]}　状态 {metrics["states"]}
+　最深 {metrics["depth"]}　探索动作 {metrics["actions"]}　探索耗时 {run["elapsed"]} 秒</div>
+<p>结束原因　{h(run["end"])}　{h(task.get("error",""))}</p>
+<p>分母按来源状态、控件和动作去重，受阻、跳过、预算未执行只计分母。滚动和返回不计功能。未知入口总量不可评估。
+复测通过只证明本次可观察行为一致。未触发的异常、隐藏或不可访问的页面与业务规则仍未验证。</p>
+<p>独立会话及清理　{h(run["sessions"])}<br>候选提交　{h(task["commit"])}<br>冻结用例　{h(run.get("plan_sha256","无"))}</p>
+<a href="#timeline">前后证据</a>　<a href="#missing">未覆盖</a><h2>功能与复测断言</h2>''']
+    for r in rows:
+        vals = row_values(r, task['target'])
+        rp = r.get('replay',{})
+        color = '' if result(r)=='通过' else 'red'
+        html.append(f'<article id="{r["id"]}"><strong class="{color}">{r["id"]}　{h(vals[2])} · {vals[8]} · {vals[9]}</strong>'
+                    f'<br>{h(vals[5])}<br>{h(vals[6])} {h(vals[10])}<br>探索 {links(r["proof"])}　复测 {links(rp.get("proof",[]))}</article>')
+    html.append('<h2 id="missing">未覆盖、跳过与受阻</h2>')
+    for r in run['entries']:
+        if result(r)=='未覆盖' and (r['entry']['kind']=='tap' or r['reason']):
+            html.append(f'<aside>{r["id"]} · {h(r["entry"]["label"])}　{h(reason(r))}　{links(r["proof"])}</aside>')
+    html.append('<h2 id="timeline">动作与现场</h2>')
+    for i,e in enumerate(run['events'],1):
+        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}　{links([e["before"]])} → '
+                    + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
+                    f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')
+    html.append('<h2>原始证据</h2>')
+    missing = []
+    for f in run['frames']:
+        k = f['name']
+        html.append(f'<article id="{k}"><b>{k} · {h(f["title"])}</b>　<a href="#timeline">返回动作</a><br>')
+        for ext,mime in [('png','image/png'),('xml','application/xml')]:
+            path = folder/(k+'.'+ext)
+            if not path.exists() or sha(data:=path.read_bytes()) != f[ext]:
+                missing.append(path.name)
+                html.append('<b>证据缺失或已变更</b>')
+                continue
+            b = base64.b64encode(data).decode()
+            tag = f'data:{mime};base64,{b}'
+            if ext=='png':
+                html.append(f'<img loading="lazy" alt="{k}" src="{tag}"><br>')
+            else:
+                html.append(f'<a download="{k}.xml" href="{tag}">下载 XML</a>')
+        html.append('</article>')
+    html.append('</body></html>')
+    put(folder/'report.html',''.join(html).encode())
+    metrics['missing'] = missing
+    if missing or any('after' not in e for e in run['events']):
+        metrics['minimum_met'] = False
+    task['summary'] = metrics
+    task['artifacts'] = {f:sha((folder/f).read_bytes()) for f in
+                         ['features.xlsx','cases.json','report.html','run.json','inputs.json','frozen.json']
+                         if (folder/f).is_file()}
