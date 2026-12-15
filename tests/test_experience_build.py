@@ -1,0 +1,65 @@
+"""The redacted distribution is reproducible and cannot alter the device archive."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+from workbench.experience import __main__ as app
+
+
+class PreviewBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_reproducible_distribution(self):
+        one, two = self.root / "one", self.root / "two"
+        meta = app.build(one)
+        self.assertEqual(meta["local_pairs"], 0)
+        self.assertEqual(meta["historical"], 32)
+        self.assertEqual(meta["historical_verified"], 6)
+        self.assertEqual(meta, app.build(two))
+        for path in one.iterdir():
+            self.assertEqual(path.read_bytes(), (two / path.name).read_bytes())
+        self.assertEqual(len(list(one.iterdir())), 4)
+        raw = (one / "report.html").read_text(encoding="utf-8")
+        embedded = json.loads(raw.split('id="data">', 1)[1].split("</script>", 1)[0])
+        self.assertIsNone(embedded["current"])
+        self.assertFalse(embedded["local_only"])
+        history = json.loads((one / "history.json").read_bytes())
+        self.assertEqual(embedded["entries"], history["entries"])
+        self.assertEqual(sum(c["executed"] for c in history["entries"]), 7)
+        self.assertEqual(len([c for c in history["entries"] if not c["verified"]]), 26)
+        self.assertEqual([c["id"] for c in history["entries"] if c["verified"]], app.BASE["verified"])
+        for line in (one / "SHA256SUMS.txt").read_text().splitlines():
+            digest, file = line.split("  ")
+            self.assertEqual(digest, hashlib.sha256((one / file).read_bytes()).hexdigest())
+        with ZipFile(one / "features.xlsx") as book:
+            xml = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            ids = [r[0].findtext(".//{*}t") for r in xml.findall(".//{*}row")]
+            self.assertEqual(ids[1:], [row["id"] for row in history["entries"]])
+            self.assertFalse(xml.findall(".//{*}f"))
+            self.assertFalse(xml.findall(".//{*}hyperlink"))
+
+    def test_refuse_existing_or_private_output(self):
+        out = self.root / "existing"
+        out.mkdir()
+        with self.assertRaises(FileExistsError):
+            app.build(out)
+        with self.assertRaises(RuntimeError):
+            app.build(out / "new", self.root)
+        self.assertFalse(list(out.iterdir()))
+
+    def test_reject_incomplete_and_inconsistent_indexes(self):
+        for key, field, invalid in (("F0005", 2, 3), ("F0005", 5, [45]),
+                                    ("F0003", 6, []), ("F0007", 4, "unknown"),
+                                    ("F0001", 3, "../../private")):
+            with self.subTest(id=key):
+                index = app.read(app.HERE / "index.json")
+                index[key][field] = invalid
+                with self.assertRaises(RuntimeError):
+                    app.entries(index)

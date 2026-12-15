@@ -1,0 +1,24 @@
+[
+  {
+    "title": "原机校验 · 12 月 15 日",
+    "pairs": 44,
+    "result": "已核对 B-01 历史记录。历史验证数不计入本轮。",
+    "steps": [
+      {"label": "检查冻结记录", "actual": "PR #22 的 c716ee10 在原 Mac 运行队列审计，退出码 0。", "status": "verified"},
+      {"label": "核对入口", "actual": "32 个入口中点击 7 个。6 个导航目标复现，F0007 点击后无可验证变化。", "status": "observed"},
+      {"label": "核对缺口", "actual": "25 个未点击，1 个点击后未验证。脚本和 DeepSeek 的 26 项分类相符。", "status": "verified"}
+    ],
+    "cleanup": "只读核验，未连接手机。"
+  },
+  {
+    "title": "设备预检 · 18:11",
+    "pairs": 0,
+    "result": "设备身份核对超时，退出码 2。没有执行界面操作。",
+    "steps": [
+      {"label": "开始执行", "actual": "原工作台领取任务并获得独占锁。", "status": "observed"},
+      {"label": "核对设备", "actual": "等待 ADB 45 秒后超时，尚未创建 Appium 会话。", "status": "blocked"},
+      {"label": "添加克隆与搜索", "actual": "两次会话均未开始，无法判断产品行为。", "status": "blocked"}
+    ],
+    "cleanup": "18:12 确认原服务和锁恢复。未写入手机。"
+  }
+]

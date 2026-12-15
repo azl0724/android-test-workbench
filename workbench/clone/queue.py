@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import time
 
@@ -98,6 +99,25 @@ class Capture:
         return view, proof
 
 
+def _identify_operation(cmd):
+    # Match only the argument shapes used by blind.device.identify. Neither
+    # the executable path nor the selected serial belongs in diagnostics.
+    match cmd:
+        case [_, 'devices', '-l']:
+            return 'select_device'
+        case [_, '-s', _, 'shell', 'getprop', 'ro.product.model']:
+            return 'read_model'
+        case [_, '-s', _, 'shell', 'getprop', 'ro.build.version.sdk']:
+            return 'read_sdk'
+        case [_, '-s', _, 'shell', 'dumpsys', 'package', package] if package == HOST:
+            return 'read_package'
+        case [_, '-s', _, 'shell', 'cmd', 'package', 'resolve-activity', '--brief',
+              '-a', _, '-c', _, '-p', package] if package == HOST:
+            return 'resolve_activity'
+        case _:
+            return 'unknown'
+
+
 def execute(folder, ref, rows, task):
     target = read(ref / 'task.json')
     sessions, capture = [], Capture(folder)
@@ -111,7 +131,18 @@ def execute(folder, ref, rows, task):
             chain, entries, program = data['chain'], data['entries'], data['program']
             require(verify.plan(chain+entries) == read(folder/'frozen.json'), '复测前计划不符')
         require(build() == task['build'], '运行文件已更改')
-        serial, current = identify(HOST)
+        started = time.monotonic()
+        try:
+            serial, current = identify(HOST)
+        except subprocess.TimeoutExpired as exc:
+            limit = exc.timeout
+            if type(limit) not in (int, float) or not 0 < limit <= sys.float_info.max:
+                limit = None
+            # work() persists this together with the original error and exit code.
+            task['identify_timeout'] = dict(
+                stage=stage, operation=_identify_operation(exc.cmd), timeout_seconds=limit,
+                elapsed_seconds=round(time.monotonic() - started, 3), session_created=False)
+            raise
         if sha(serial.encode()) != target['device_key'] or current != target['target']:
             task['restored'] = True
             raise RuntimeError('设备或版本与原任务不符')

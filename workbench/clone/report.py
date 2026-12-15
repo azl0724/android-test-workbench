@@ -186,15 +186,22 @@ def _sheet_row(i, values):
 
 
 def _xlsx(cases):
+    return spreadsheet([_row(c) for c in cases], report_links=True)
+
+
+def spreadsheet(records, *, report_links=False):
+    """Build an 11-column feature sheet. Only full reports have evidence anchors."""
+    _require(all(len(r) == len(HEADER) and re.fullmatch(r"[FNL][0-9a-f]+", r[0])
+                 for r in records), "无效的表格行")
     columns = "".join(f'<col min="{i}" max="{i}" width="{width}" customWidth="1"/>'
                       for i, width in enumerate(_WIDTHS, 1))
-    rows = _sheet_row(1, HEADER) + "".join(_sheet_row(i, _row(c)) for i, c in enumerate(cases, 2))
-    links = "".join(f'<hyperlink ref="H{i}" r:id="rId1" location="{c["id"]}" tooltip="查看两轮证据"/>'
-                    for i, c in enumerate(cases, 2))
+    rows = _sheet_row(1, HEADER) + "".join(_sheet_row(i, r) for i, r in enumerate(records, 2))
+    links = "".join(f'<hyperlink ref="H{i}" r:id="rId1" location="{r[0]}" tooltip="查看两轮证据"/>'
+                    for i, r in enumerate(records, 2)) if report_links else ""
     worksheet = (f'<worksheet xmlns="{_MAIN}" xmlns:r="{_REL}"><sheetViews>'
                  '<sheetView workbookViewId="0" showGridLines="0"><pane xSplit="1" ySplit="1" '
                  'topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>'
-                 f'<cols>{columns}</cols><sheetData>{rows}</sheetData><autoFilter ref="A1:K{len(cases)+1}"/>'
+                 f'<cols>{columns}</cols><sheetData>{rows}</sheetData><autoFilter ref="A1:K{len(records)+1}"/>'
                  + (f"<hyperlinks>{links}</hyperlinks>" if links else "") + "</worksheet>")
     types = "".join(f'<Override PartName="/xl/{name}.xml" ContentType="application/'
                     f'vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml"/>'

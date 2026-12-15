@@ -4,6 +4,8 @@
 
 [功能测试指南](docs/functional-testing.md) · [首次连接设备](docs/getting-started.md) · [架构与执行流程](docs/architecture.md) · [产品需求](docs/product-requirements.md) · [文档目录](docs/README.md)
 
+[试用 Clone App 离线对照工具 0.1.0-preview.1](docs/clone-preview.md) · 查看历史 32 个入口、筛选缺口、导入本轮用例。
+
 ## 先看看测到了什么
 
 以阅读器为例，首页的“详情”和“书架”是两个可以自动探索的入口。进入书架说明路径可达。要确认收藏功能有效，还需收藏《Atlas》、检查书架、重启阅读器，再检查这本书是否仍然存在。仓库提供了这一流程的规则。[阅读器规则](examples/reader.json)
