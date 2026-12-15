@@ -1,0 +1,392 @@
+{
+  "version": "clone-v1",
+  "target": {
+    "package": "com.pengyou.cloneapp",
+    "app_version": "4.1.0",
+    "version_code": "763"
+  },
+  "goal": "Clone App 全链路和全部发现入口逐项验证。B-01 保持冻结，App B 暂缓。",
+  "status": "独立开发分支。尚无本轮真机证据。",
+  "baseline": {
+    "commit": "b125fa402e61cf961db21a59a2d1f539195196d2",
+    "build": "c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98",
+    "sha256": {
+      "frozen.json": "27a727f4c751090ffeea1a7d5b61e67626fe1ee0cbfa97d628fe4838bea4f9d2",
+      "features.xlsx": "f2d4404bda76ef4cbc6fa7aa4af8576bb01fb0c0bab6a1b3e67c09a30545215f",
+      "cases.json": "3e948adf8381566af4f9c00bcac657feae78e1aceb333d3766c1907bfac6245b",
+      "report.html": "0d15759ac22e7053c66dac81d8c815d937abeb7744ddee5b50649100f2a63535",
+      "inputs.json": "f7267d3cdb601d0cbb76098b2ae0ea4413af59f81affa0c681e8cdfe17e4a04f",
+      "run.json": "a6d998b1a2d45c9415750a43afb88ed38799d13cca2a22e2c56382e80e941c59"
+    },
+    "pairs": 44,
+    "tap": 32,
+    "executed": 7,
+    "verified": [
+      "F0002",
+      "F0003",
+      "F0008",
+      "F0017",
+      "F0028",
+      "F0033"
+    ],
+    "unverified": {
+      "total": 26,
+      "unsafe": 12,
+      "unknown": 7,
+      "inputs_or_mutations": 5,
+      "depth_limit": 1,
+      "no_observable_change": [
+        "F0007"
+      ],
+      "blocked": 0
+    },
+    "source": "仅在原工作台本机读取旧任务，验摘要再解析 44 对。缺原件不得补造 F 编号。"
+  },
+  "owners": [
+    "集成人负责唯一出口、任务队列及最终核验。直接读写项目或私有任务目录，不转派。",
+    "Codex 探索器",
+    "全链路及动作约束",
+    "三项产物及覆盖",
+    "Astra 独立反例。DeepSeek 分析原件。Muse 仅提供可运行建议。Dots 仅环境接续。无接入则记录缺口。"
+  ],
+  "policy": {
+    "max_depth": 20,
+    "max_actions": 240,
+    "max_seconds": 3600,
+    "allow": "仅测试分身及其专属选项、临时搜索输入。仅用已确认的无账号离线测试夹具。先对比完整基线和本次唯一标识，再启动或清理。",
+    "deny": "账号、支付、发送、授权、既有分身、原应用写入、全局设置、不可逆及不确定动作。禁止重发未知结果。未确认清理不能复测。",
+    "lease": "同一个工作台 root/device.lock 串行排队，两次独立 Appium 会话，首轮清理后封存计划再复测。原件、地址、任务与会话标识仅本机。"
+  },
+  "ids": "F 保留冻结 tap ID，按原来源状态和控件键精确匹配。新入口 N + sha256(UTF8(state + '|' + key + '|' + kind)) 前16位。L01…L11 仅链路断言，不计入口。滚动、返回不计入口。",
+  "chain": [
+    "首页及基线",
+    "添加克隆",
+    "选择测试应用",
+    "创建测试分身",
+    "精确识别新增分身",
+    "启动本次分身",
+    "写入并回读测试标记",
+    "返回首页",
+    "原应用基线不变且没有分身标记",
+    "终止后确认停止，重开同一分身检查标记",
+    "仅删除本次分身并还原核对"
+  ],
+  "outputs": {
+    "features.xlsx": [
+      "功能 ID",
+      "模块",
+      "功能",
+      "入口",
+      "前置条件",
+      "操作步骤",
+      "预期或观察到的行为",
+      "证据（截图、XML）",
+      "验证状态",
+      "复测结果",
+      "未覆盖或失败原因"
+    ],
+    "report.html": "入口统计、链路逐步预期和两轮实际、受阻与风险、复测差异、按 ID 关联本地 XML/PNG。",
+    "cases.json": "遵循 cases_schema。steps 是可复走有序步骤。每个 proof.name 为任务内无扩展名的帧名，xml 和 png 为文件 SHA256。"
+  },
+  "cases_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "required": [
+      "version",
+      "target",
+      "cases",
+      "coverage"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "version": {
+        "const": "clone-v1"
+      },
+      "target": {
+        "type": "string",
+        "minLength": 1
+      },
+      "cases": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "module",
+            "label",
+            "precondition",
+            "steps",
+            "expected",
+            "runnable",
+            "status",
+            "reason",
+            "first",
+            "replay"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^(F[0-9]{4}|N[0-9a-f]{16}|L[0-9]{2})$"
+            },
+            "module": {
+              "type": "string",
+              "minLength": 1
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "precondition": {
+              "type": "string",
+              "minLength": 1
+            },
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1
+            },
+            "expected": {
+              "type": "string",
+              "minLength": 1
+            },
+            "runnable": {
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "verified",
+                "failed",
+                "blocked"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "first": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "before",
+                    "after",
+                    "actual",
+                    "passed"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "session": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "before": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "xml",
+                        "png"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "xml": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "png": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "after": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "xml",
+                        "png"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "xml": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "png": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "actual": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "replay": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "before",
+                    "after",
+                    "actual",
+                    "passed"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "session": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "before": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "xml",
+                        "png"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "xml": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "png": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "after": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "xml",
+                        "png"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "xml": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "png": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "actual": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "coverage": {
+        "type": "object",
+        "required": [
+          "known",
+          "executed",
+          "verified",
+          "failed",
+          "blocked",
+          "baseline_known",
+          "baseline_executed",
+          "baseline_verified"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "known": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "executed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verified": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blocked": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "baseline_known": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "baseline_executed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "baseline_verified": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "coverage": "按 F/N 唯一功能 ID 统计。executed 为有 first 证据的入口数。verified、failed、blocked 互斥且和为 known。baseline_* 仅本轮命中 F。历史 7/32 与 6/32 另列，禁止沿用。",
+  "interfaces": {
+    "explorer": "workbench.clone.explorer.inspect(xml:str, package:str, front:str) -> dict(page,state,title,barrier,entries:list[dict(id,key,kind,label,selector,reason)])。explore(start, move, *, max_depth=20, max_actions=240) start 为 inspect 返回值，move(entry) 返回下一 inspect 结果，返回可序列化探索轨迹。仅安全导航，业务动作另行授权。",
+    "lifecycle": "workbench.clone.lifecycle.run(port, token:str) -> list[case]，单轮 first，replay=null。port.perform(op:str, token:str) -> dict(before:proof,after:proof,facts:dict)，port.session 为别名。op 依序 home,add,select,create,visible,launch,write,back,isolation,restart,cleanup。业务模块定义 facts 和防护，集成人实现真机 port。",
+    "report": "workbench.clone.report.export(folder:Path, target:str, cases:list[dict]) -> cases.json 对象，写三件。workbench.clone.report.coverage(cases) -> dict。",
+    "baseline": "workbench.clone.baseline.load(folder:Path) -> list[B-01 tap 原始行]。本机只读，拒绝缺失、篡改、数量异常。"
+  },
+  "acceptance": [
+    "同一版本同机两轮不同会话、标记独立、清理均确认。每步两轮均有断言和前后 XML/PNG，核对摘要及归属。首轮成功未复测记受阻，断言明确不符记失败，受阻必须有原因。",
+    "冻结 32 项全部对账，其中原 26 项逐条结论，新增单列，本轮原入口执行超过 7。11 项全过，原始数据未变、分身清理可证，才算全链路通过。",
+    "离线 python -m unittest discover -s tests -v 与 CI 不代替真机。退出码 0 通过，1 断言失败，2 受阻或证据不全。长期自动协作门控维持。"
+  ],
+  "gaps": [
+    "原始 44 对和精确控件映射待本机校验。",
+    "本次尚无队列回执、已确认可克隆夹具或写操作真机回证。"
+  ]
+}
