@@ -1,4 +1,5 @@
 """Offline fixture build. Python 3.11+, JDK 17+, Android SDK platform/build-tools 34+."""
+import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -28,9 +29,22 @@ def toolchain(sdk):
     return android, tools
 
 
-def build():
+def manifest_bytes(source, label_suffix=None):
+    raw = source.read_bytes()
+    if label_suffix is None:
+        return raw
+    if not re.fullmatch(r"[0-9A-F]{8}", label_suffix):
+        raise SystemExit("--label-suffix requires exactly eight uppercase hexadecimal digits.")
+    label = b'android:label="ATW Probe"'
+    if raw.count(label) != 1 or raw.count(b'android:label=') != 1:
+        raise SystemExit("Expected exactly one ATW Probe label.")
+    return raw.replace(label, b'android:label="ATW Probe ' + label_suffix.encode("ascii") + b'"')
+
+
+def build(label_suffix=None):
     if APK.exists():
         raise SystemExit("Output already exists. Reuse the same APK for both sessions.")
+    manifest = manifest_bytes(ROOT / "AndroidManifest.xml", label_suffix)
     sdk = os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME")
     if not sdk:
         raise SystemExit("Set ANDROID_SDK_ROOT to a local Android SDK.")
@@ -48,10 +62,11 @@ def build():
                 raise SystemExit(f"Missing local tool {command}")
             subprocess.run([executable, *map(str, args)], check=True, cwd=tmp, env=env)
 
+        (tmp / "AndroidManifest.xml").write_bytes(manifest)
         (tmp / "gen").mkdir()
         (tmp / "classes").mkdir()
         run("aapt2", "compile", "--dir", ROOT / "res", "-o", "res.zip")
-        run("aapt2", "link", "-I", android, "--manifest", ROOT / "AndroidManifest.xml",
+        run("aapt2", "link", "-I", android, "--manifest", tmp / "AndroidManifest.xml",
             "--java", "gen", "-o", "base.apk", "res.zip")
         run("javac", "-encoding", "UTF-8", "-source", "8", "-target", "8",
             "-bootclasspath", android, "-d", "classes", ROOT / "MainActivity.java",
@@ -74,4 +89,7 @@ def build():
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--label-suffix", metavar="XXXXXXXX",
+                        help="Eight uppercase hex digits. Build once in a fresh copy for both sessions.")
+    build(parser.parse_args().label_suffix)

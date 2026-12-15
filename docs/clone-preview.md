@@ -35,6 +35,16 @@ python3 -B -m workbench.clone.recheck delta "$BEFORE_PICKER" "$AFTER_PICKER"
 
 `delta` 只读核对安装前后两张选择页的可见行。原有每种名称的数量必须保持一致，测试名称只能从 0 项变成 1 项。两次列表都从 5 行变成 6 行，也可能有一次出现两个同名候选。此时返回 2。输出只含计数和布尔值。单独的差集不能证明安装身份，命令没有设备操作能力。
 
+若同名候选出现冲突，可在独立工作目录构建带本次标签的 ATW Probe。构建只在临时清单中更改显示名，包名、代码、入口和权限保持原样。两轮使用同一份已验签 APK。示例中的变量只用于本地匹配，不能替代应用身份与归属验证。
+
+```sh
+SUFFIX=$(python3 -c 'import secrets; print(secrets.token_hex(4).upper())')
+python3 -B fixtures/clone_probe/build.py --label-suffix "$SUFFIX"
+python3 -B -m workbench.clone.recheck delta "$BEFORE_PICKER" "$AFTER_PICKER" --label-suffix "$SUFFIX"
+```
+
+这两个命令只负责构建与原件核对。它们不会连接或安装到手机。带后缀的显示名只供本机受控的定向试验使用，通用队列的包名和行内校验规则保持不变。若实际列表仍有多个候选或既有行缺失，不能据此选取任何一项。
+
 ### 复核隔离与重开后的数据
 
 在本地按顺序选取原应用基线、分身初启、保存后、原应用复查、分身重开这五份 XML。每份 XML 旁边应有同名 PNG。以下变量对应实际文件路径。

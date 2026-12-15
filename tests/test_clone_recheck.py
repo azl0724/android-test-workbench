@@ -64,6 +64,27 @@ class TestRecheck(unittest.TestCase):
                 rows_before=5, rows_after=6, candidates_before=0, candidates_after=count,
                 prior_rows_preserved=code == 0, single_addition=code == 0))
 
+    def test_build_label_must_match_exactly_and_still_be_unique(self):
+        from copy import deepcopy
+        apps = self.picker()
+        before = self.file.with_name("before.xml")
+        before.write_bytes(ET.tostring(self.root))
+        before.with_suffix('.png').write_bytes(PNG)
+        apps.append(deepcopy(apps[0]))
+        apps[-1][1].set('text', LABEL + ' 1AF20C30')
+        for suffix, duplicate, code in [('1AF20C30', False, 0), ('1AF20C31', False, 2),
+                                        ('1af20c30', False, 2), ('', False, 2),
+                                        ('1AF20C30', True, 2)]:
+            if duplicate:
+                apps.append(deepcopy(apps[-1]))
+            self.file.write_bytes(ET.tostring(self.root))
+            buf = StringIO()
+            with redirect_stdout(buf), redirect_stderr(buf):
+                rc = recheck.main(['delta', str(before), str(self.file), '--label-suffix', suffix])
+            self.assertEqual(rc, code)
+            self.assertNotIn('1AF20C30', buf.getvalue())
+            self.assertNotIn('private', buf.getvalue())
+
     def test_structure_does_not_authorize_app_selection(self):
         apps = self.picker()
         self.assertEqual(self.run_check(), dict(view='picker', complete_rows=5))

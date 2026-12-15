@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 import xml.etree.ElementTree as ET
@@ -43,7 +44,7 @@ def inspect(path, kind):
     return dict(view='search', initial_value=status, focus=field.get('focused') == 'true')
 
 
-def _visible_names(path):
+def _visible_names(path, label):
     ns = _host_nodes(path)
     picker(ns)
     rows = _complete_rows(ns)
@@ -53,18 +54,20 @@ def _visible_names(path):
     check(names and all(n.get('class') == 'android.widget.TextView' and
           n.get('text', '').strip() for n in names), '应用行缺少名称')
     check(all(n in names for n in ns if n.get('resource-id') == NAME or
-              n.get('text', '').strip() == LABEL), '存在不完整或列表外的同名项')
+              n.get('text', '').strip() == label), '存在不完整或列表外的同名项')
     return Counter(n.get('text').strip() for n in names)
 
 
-def picker_delta(paths):
+def picker_delta(paths, suffix=None):
     """Only diagnose two visible lists. Never provide an action or a selector."""
     check(len(paths) == 2, '需要安装前和安装后两份选择页')
-    before, after = map(_visible_names, paths)
+    check(suffix is None or re.fullmatch('[0-9A-F]{8}', suffix), '轮次标签格式不符')
+    label = LABEL if suffix is None else LABEL + ' ' + suffix
+    before, after = (_visible_names(p, label) for p in paths)
     return dict(rows_before=before.total(), rows_after=after.total(),
-                candidates_before=before[LABEL], candidates_after=after[LABEL],
+                candidates_before=before[label], candidates_after=after[label],
                 prior_rows_preserved=not bool(before - after),
-                single_addition=not before[LABEL] and after == before + Counter({LABEL: 1}))
+                single_addition=not before[label] and after == before + Counter({label: 1}))
 
 
 def _snapshot(path, *, original, saved):
@@ -131,12 +134,15 @@ def main(argv=None):
     parser.add_argument('kind', choices=['picker', 'search', 'delta', 'markers'],
                         help='delta 对比安装前后可见行。markers 核对五对本地原件，不能证明停止操作')
     parser.add_argument('captures', type=Path, nargs='+')
+    parser.add_argument('--label-suffix', help='仅 delta 使用，匹配本次构建的八位标签')
     args = parser.parse_args(argv)
+    if args.label_suffix is not None and args.kind != 'delta':
+        return 2
     if args.kind == 'markers':
         return _marker_command(args.captures)
     try:
         if args.kind == 'delta':
-            result = picker_delta(args.captures)
+            result = picker_delta(args.captures, args.label_suffix)
             print(json.dumps(result))
             return 0 if result['single_addition'] else 2
         results = [inspect(p, args.kind) for p in args.captures]
