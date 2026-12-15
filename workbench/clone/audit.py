@@ -3,7 +3,7 @@ import json
 import struct
 import zlib
 from . import lifecycle
-from .port import HOST, PROBE, home, nodes, owned_row, fixture_row, option_field
+from .port import HOST, PROBE, home, nodes, owned_row, picker, fixture_row, option_field
 from ..blind.common import require, sha
 
 
@@ -88,6 +88,7 @@ def verify_queue(folder, payload):
             name = rows[key][phase]['after']['name']
             require(lookup[name]['front']==package, '夹具与分身前台混淆')
             return xml(name)
+        picker(after('L02'))
         # L03 ends at options. Recheck the picker frame immediately preceding
         # selection, including when the transient search was cleared first.
         selected = rows['L03'][phase]

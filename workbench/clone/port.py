@@ -93,9 +93,44 @@ def owned_row(ns, token, inventory):
     return row
 
 
+def picker_rows(ns):
+    """Count visible complete app rows without reading or exporting app names."""
+    live = set(ns)
+    lists = [n for n in ns if n.get('package') == HOST and
+             n.get('class', '').rsplit('.', 1)[-1] == 'RecyclerView']
+    if len(lists) != 1:
+        return 0
+    count = 0
+    for row in lists[0]:
+        if row not in live or row.get('package') != HOST:
+            continue
+        controls = [item.get('resource-id') for item in row.iter()
+                    if item in live and item.get('package') == HOST]
+        if all(controls.count(HOST + ':id/' + short) == 1
+               for short in ('iv_icon', 'tv_name', 'iv_btn')):
+            count += 1
+    return count
+
+
 def picker(ns):
-    check(any(n.get('text') in ('添加克隆','选择应用','添加应用','选择要克隆的应用') for n in ns)
-          and not any(n.get('resource-id') == ADD for n in ns), '未确认选择应用页面')
+    check(not any(n.get('package') != HOST or n.get('resource-id') in
+                  (ADD, HOST + ':id/tv_btn_ok', HOST + ':id/tv_btn_no') or
+                  n.get('text') in ('同意', '不同意', '确认', '取消', '允许', '拒绝')
+                  for n in ns), '首页、授权提示或其他窗口，不能认定为选择页')
+    # A list is an observation, not permission to select a specific row.
+    # fixture_row independently requires a verified package on the same row.
+    controls = [n for n in ns if n.get('class', '').endswith('RecyclerView')]
+    descendants = {child for control in controls for child in control.iter()}
+    titles = {n.get('text', '').strip() for n in ns if n not in descendants and
+              n.get('class', '').endswith('TextView')}
+    exact = bool(titles & {'添加克隆', '选择应用', '添加应用', '选择要克隆的应用'})
+    if not controls:
+        # Retain the compact, non-scrolling picker with a dedicated search box.
+        check(exact and any(n.get('class') == 'android.widget.EditText' and
+              n.get('content-desc') in ('搜索应用', '搜索') for n in ns), '未确认选择应用页面')
+        return True
+    check((exact or '选择应用程序' in titles) and picker_rows(ns) > 0,
+          '标题或可选应用行证据不足')
     return True
 
 
