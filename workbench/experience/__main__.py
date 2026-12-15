@@ -11,10 +11,10 @@ import sys
 from ..blind.common import read, require, sha
 from ..clone import baseline, queue, report
 from .preview import render
-from . import preflight
+from . import preflight, summary
 
 HERE = Path(__file__).parent
-VERSION = "0.1.0-preview.5"
+VERSION = "0.1.0-preview.6"
 BASE = report.BASE
 REASONS = {
     "verified": "历史导航已独立复现，未断言目标页内的业务行为。",
@@ -74,22 +74,6 @@ def entries(index, original=None):
     return rows
 
 
-def sheet(rows):
-    table = []
-    for row in rows:
-        passed = row["verified"]
-        frames = ("探索　" if row["executed"] else "来源　") + " → ".join(row["first"])
-        if passed:
-            frames += "\n复测　" + " → ".join(row["replay"])
-        table.append([row["id"], "历史 · " + row["source"], row["label"], row["steps"][-1],
-                      "B-01 · Clone App 4.1.0 首页\n路径仅供定位。未授权的操作须停在入口。",
-                      "\n".join(f"{i}. {s}" for i, s in enumerate(row["steps"], 1)),
-                      "导航目标状态可复现" if passed else row["reason"], frames,
-                      "已验证" if passed else "受阻", "导航通过" if passed else "未复测",
-                      "" if passed else row["reason"]])
-    return report.spreadsheet(table)
-
-
 def build(out, root=None):
     folder = None
     original = None
@@ -112,10 +96,12 @@ def build(out, root=None):
     data = dict(history, version=VERSION, target="Android · 4.1.0 · " + VERSION,
                 note=note, trials=read(HERE / "trials.json"), review=review, current=None, local_only=bool(folder))
     out.mkdir(mode=0o700)
+    data["summary"] = summary.build(rows)
     data["preflight"] = preflight.export(out / "preflight", rows)
     exports = {
         "history.json": (json.dumps(history, ensure_ascii=False, indent=2)+"\n").encode(),
-        "features.xlsx": sheet(rows),
+        "review.json": (json.dumps(data["summary"], ensure_ascii=False, indent=2)+"\n").encode(),
+        "features.xlsx": summary.sheet(data["summary"]),
         "report.html": render(data).encode(),
     }
     if folder:

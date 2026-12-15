@@ -26,7 +26,7 @@ class PreviewBuild(unittest.TestCase):
         for path in one.rglob("*"):
             if path.is_file():
                 self.assertEqual(path.read_bytes(), (two / path.relative_to(one)).read_bytes())
-        self.assertEqual(len(list(one.iterdir())), 5)
+        self.assertEqual(len(list(one.iterdir())), 6)
         raw = (one / "report.html").read_text(encoding="utf-8")
         embedded = json.loads(raw.split('id="data">', 1)[1].split("</script>", 1)[0])
         self.assertIsNone(embedded["current"])
@@ -53,10 +53,33 @@ class PreviewBuild(unittest.TestCase):
         for line in (one / "SHA256SUMS.txt").read_text().splitlines():
             digest, file = line.split("  ")
             self.assertEqual(digest, hashlib.sha256((one / file).read_bytes()).hexdigest())
+        summary = json.loads((one / "review.json").read_bytes())
+        self.assertEqual(summary, embedded['summary'])
+        self.assertEqual(summary["version"], "clone-review-v1")
+        self.assertNotIn("coverage", summary)
+        self.assertEqual(len(summary['cases']), 43)
+        self.assertEqual({c["id"] for c in summary['cases']}, {c["id"] for c in trial['cases']})
+        self.assertIn("旧", summary["incident"] + summary["title"])
+        for item in summary["cases"]:
+            self.assertTrue(item["evidence"] and item["steps"] and item["expected"])
+            self.assertNotIn("预检受阻", item["module"])
+            if item['id'].startswith('L') and int(item['id'][1:]) >= 7:
+                self.assertIn('非空即停止写入', item['steps'][6])
+            if item['id'] == 'L07':
+                self.assertIn('断言失败', item['evidence'])
+                self.assertIn('复核退出 1', item['evidence'])
+            if item['id'].startswith('F') and item['status'] == 'verified':
+                self.assertIn('仅核对目标页面', item['expected'])
+                self.assertEqual(item['expected'], item['steps'][-1])
+            if item["id"] in review:
+                self.assertEqual([item["status"], item["actual"]], review[item["id"]])
         with ZipFile(one / "features.xlsx") as book:
             xml = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
             ids = [r[0].findtext(".//{*}t") for r in xml.findall(".//{*}row")]
-            self.assertEqual(ids[1:], [row["id"] for row in history["entries"]])
+            self.assertEqual(ids[1:], [row["id"] for row in summary["cases"]])
+            for line, item in zip(xml.findall(".//{*}row")[1:], summary["cases"], strict=True):
+                self.assertEqual(line[8].findtext(".//{*}t"),app.report.STATUS[item["status"]])
+                self.assertEqual(line[7].findtext(".//{*}t"),item["evidence"])
             self.assertFalse(xml.findall(".//{*}f"))
             self.assertFalse(xml.findall(".//{*}hyperlink"))
 

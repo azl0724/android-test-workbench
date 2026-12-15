@@ -6,7 +6,7 @@
     "version_code": "763"
   },
   "goal": "Clone App 全链路和全部发现入口逐项验证。B-01 保持冻结，App B 暂缓。",
-  "status": "2026-12-15 · PR #22。导航两轮各点击 8 个原入口，7 个双轮通过。原 26 项跨任务逐项验证了 3 项，23 项受阻。分段走完 11 步并清理，独立双轮仍受阻于选择测试应用。",
+  "status": "2026-12-15 · PR #22。导航每轮点击 8/32，7 项双轮通过。原有 26 个缺口中 3 项已验证，23 项受阻。同包删除再建后读到上一分身的合成标记，原应用为空。",
   "baseline": {
     "commit": "b125fa402e61cf961db21a59a2d1f539195196d2",
     "build": "c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98",
@@ -389,7 +389,7 @@
     "离线 python -m unittest discover -s tests -v 与 CI 不代替真机。退出码 0 通过，1 断言失败，2 受阻或证据不全。长期自动协作门控维持。"
   ],
   "gaps": [
-    "创建、启动、隔离、停止重开、删除均有分段实测。独立复测中，默认和定制显示名均遇到两条候选，列表未保留全部旧行。禁止猜测点击。",
+    "通过完整扫描、排除最近列表和同一界面树中的行绑定，已实际选择、创建并启动。重新创建的分身出现旧合成标记。导航、分段实测和独立双轮分别计数。",
     "原机核对过历史 44 对及 32 个入口，历史 26 个缺口均已分组。新一轮的入口结果须另计。",
     "已授权在原机核实未安装后临时安装仓库自有 ATW Probe，测试后仅清理本次包及本次分身。安装和清理须由原机队列明确确认。",
     "选择页标题为“选择应用程序”，每行有图标、名称与操作控件，未见独立包名列。选择页识别不授予操作某一行的权限。搜索字段 text 与 hint 一致且缺少可区分标志。",
@@ -420,7 +420,20 @@
         16
       ],
       "new_entries": 0
-    }
+    },
+    "recreation": {
+      "first_pairs": 28,
+      "cleanup_pairs": 14,
+      "first_exit": 2,
+      "cleanup_exit": 0,
+      "initial_value_matches_previous": true,
+      "distinct_process": true,
+      "original_empty": true,
+      "write_count": 0,
+      "recheck_exit": 1,
+      "recheck_commit": "df395c291d7281d02ab5ddd36469853baa45337c"
+    },
+    "fixture_clear": "仅在本次唯一新增且已确认归属的分身内使用。输入账本记录的完整合成值，前台、状态与文件必须相符。不得对原应用或既有分身输入。恢复记录与重建失败分别保留。"
   },
   "operations": {
     "scope": "原 Mac 已安装应用、Appium 及同一设备的同一工作台根目录。ROOT 指原工作台共用 device.lock 和 exploration 所在目录，KEY 是本轮唯一任务键。请从独立检出的 PR #22 根目录使用 Python 3.11+。",
@@ -453,7 +466,8 @@
     "preview_scope": "便携版为脱敏索引，--root 版先核对原件。preflight 记录 18:16 建会前受阻范围，不能作为已执行结果。",
     "markers": "python3 -B -m workbench.clone.recheck markers \"$BASE\" \"$OPENED\" \"$SAVED\" \"$ORIGINAL\" \"$REOPENED\"",
     "compare_pickers": "python3 -B -m workbench.clone.recheck delta \"$BEFORE_PICKER\" \"$AFTER_PICKER\"",
-    "probe_build_labeled": "python3 -B fixtures/clone_probe/build.py --label-suffix \"$SUFFIX\""
+    "probe_build_labeled": "python3 -B fixtures/clone_probe/build.py --label-suffix \"$SUFFIX\"",
+    "recreation": "python3 -B -m workbench.clone.recheck recreation \"$SAVED\" \"$REOPENED\" \"$NEW_ORIGINAL\" \"$NEW_OPENED\""
   },
   "history": {
     "first_commit": "669e90339f0d243edd61c454a9c41d2413f4cf75",
@@ -598,5 +612,70 @@
       "blocked",
       "外部网站超出本次应用内操作范围。"
     ]
+  },
+  "portable_review": {
+    "version": "clone-review-v1",
+    "title": "同包重建后首次打开出现旧标记，尚无两轮独立全程通过记录",
+    "incident": "同包重建检查失败。原应用为空，新分身在不同进程首次打开时显示上次保存的标记，保存键已禁用。未覆盖旧值。界面删除和系统卸载均有回执，尚不能确定数据保留的原因。",
+    "steps": {
+      "L01": [
+        "blocked",
+        "记录了已有分身、空任务列表和原应用空值。",
+        "重建试验 · 首页与原应用基线"
+      ],
+      "L02": [
+        "blocked",
+        "两次从首页进入应用选择页。",
+        "重建试验 · 安装前后全量扫描"
+      ],
+      "L03": [
+        "blocked",
+        "“最近”和字母 A 分组各有一行。核对完整清单后选中 A 分组的唯一新增项，进入配置页。",
+        "重建试验 · 第 25 帧及选择回执"
+      ],
+      "L04": [
+        "blocked",
+        "配置页提交创建并收到结果。",
+        "重建试验 · 第 25–28 帧"
+      ],
+      "L05": [
+        "blocked",
+        "首页比原清单多出唯一测试分身。",
+        "重建试验 · 第 25–28 帧"
+      ],
+      "L06": [
+        "blocked",
+        "新分身已进入前台。进程与上次首启、上次重开和本次原应用都不同。",
+        "重建试验 · 第 28 帧"
+      ],
+      "L07": [
+        "blocked",
+        "重建后出现旧标记且保存键禁用，写入 0 次。分段试验曾完成写入和回读。",
+        "重建试验 · 第 28 帧及上轮保存和重开帧"
+      ],
+      "L08": [
+        "blocked",
+        "上轮已返回首页。重建在写入前停止，随后的返回属于独立清退。",
+        "分段试验 · 返回首页"
+      ],
+      "L09": [
+        "blocked",
+        "上轮保存后原应用仍为空。重建时原应用为空，未执行本轮新值写入。",
+        "分段试验 · 原应用前后两帧"
+      ],
+      "L10": [
+        "blocked",
+        "上轮单项停止后任务行消失，重开后进程发生变化，原值保留。",
+        "分段试验 · 停止回执及重开帧"
+      ],
+      "L11": [
+        "blocked",
+        "已删除本轮唯一新增项。首页、任务和原应用均恢复，卸载退出 0。未证实底层数据擦除。",
+        "重建试验 · 独立清退 14 对"
+      ]
+    },
+    "incident_status": "failed",
+    "incident_check_exit": 1,
+    "incident_evidence": "前次保存和重开、本次原应用和新分身首次打开。四对原件核对退出 1。"
   }
 }

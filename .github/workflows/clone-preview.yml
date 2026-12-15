@@ -36,6 +36,7 @@ jobs:
           name: clone-app-preview-${{ github.event.pull_request.head.sha }}
           path: |
             review/report.html
+            review/review.json
             review/history.json
             review/features.xlsx
             review/SHA256SUMS.txt

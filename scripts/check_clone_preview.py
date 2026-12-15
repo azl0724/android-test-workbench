@@ -14,6 +14,35 @@ CHECK = r"""<script>
   const input = find('input[type=search]');
   const query = value => { input.value = value; input.dispatchEvent(new Event('input')); };
   expect(shown().length === 32);
+  const snapshot = JSON.parse(find('#data').textContent).summary;
+  const incident = find('#incident');
+  const detail = find('#retestDetail');
+  expect(snapshot && !find('#retest').hidden && detail.hidden);
+  expect(incident.textContent.includes('失败') && incident.textContent.includes('旧标记'));
+  expect(snapshot.incident && find('#incident p').textContent === snapshot.incident);
+  expect(incident.getBoundingClientRect().height > 0);
+  const buttons = [...document.querySelectorAll('#retestSteps button')];
+  expect(buttons.length === 11);
+  find('#toggleRetest').click();
+  expect(!detail.hidden && find('#retestDetail code').textContent === 'L07');
+  for (const [index,button] of buttons.entries()) {
+    const id = 'L' + String(index+1).padStart(2,'0');
+    const item = snapshot.cases.find(row => row.id === id);
+    expect(button.textContent === id && item);
+    button.click();
+    expect(button.getAttribute('aria-pressed') === 'true');
+    expect(find('#retestDetail code').textContent === id);
+    expect(find('#retestDetail h3').textContent === item.label);
+    const status = {verified:'已验证',blocked:'受阻',failed:'失败'}[item.status];
+    expect(find('#retestDetail .badge').textContent === status);
+    const parts = selector => [...detail.querySelectorAll(selector)].map(n => n.textContent);
+    expect(JSON.stringify(parts('li')) === JSON.stringify(item.steps));
+    expect(JSON.stringify(parts('dd')) === JSON.stringify([item.expected,item.actual,item.evidence]));
+    expect(detail.getBoundingClientRect().height > 0 && incident.getBoundingClientRect().height > 0);
+    expect(document.documentElement.scrollWidth <= innerWidth + 1);
+  }
+  find('#toggleRetest').click();
+  expect(detail.hidden && incident.getBoundingClientRect().height > 0);
   expect(!find('#review').hidden);
   find('#reviewTabs button:first-child').click();
   expect(document.querySelectorAll('#reviewList .line').length === 26);
@@ -90,7 +119,7 @@ def smoke(path):
             parser.feed(result.stdout.decode())
             if not parser.passed:
                 raise SystemExit(f"Chrome interaction check failed at {width}px")
-            print(f"Chrome {width}px OK: 32 entries, 26 gaps, two add paths, F0007, F0028, 44 frames, 43 blocked cases")
+            print(f"Chrome {width}px OK: 11 retest steps, failure notice, 32 entries, 26 gaps, two add paths, F0007, F0028, 44 frames, 43 blocked cases")
 
 
 if __name__ == "__main__":

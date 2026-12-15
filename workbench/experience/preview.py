@@ -51,7 +51,15 @@ ol.steps {padding:0;list-style:none;counter-reset:item;margin-bottom:14px}
 .warn {color:#8f4600;background:#ffebc9}
 .bad {color:#aa2a37;background:#ffe3e6}
 .history {padding:18px 20px 0}
-#review {padding:16px 18px}
+#retest,#review {padding:16px 18px}
+#incident {border-left:4px solid #ae3040;border-radius:6px;background:#fff0f1;color:#842535;padding:10px 12px;margin:12px 0;font-size:14px}
+#retestSteps {display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:6px}
+#retestSteps button {font:600 14px ui-monospace,monospace;padding:6px 0}
+#retestSteps button[data-key] {border-bottom:3px solid #078775}
+#retestDetail {margin:12px 0 0}
+#retestDetail dl {display:grid;grid-template-columns:3em minmax(0,1fr);gap:8px;margin:10px 0 0}
+#retestDetail dt {color:#546579}
+#retestDetail dd {margin:0;white-space:pre-line}
 #review .row {margin:10px 0}
 #reviewList {max-height:350px;overflow:auto;scrollbar-gutter:stable}
 #reviewList .line {display:grid;grid-template-columns:76px minmax(118px,1fr) auto 3fr;align-items:center;gap:12px;border-top:1px solid #e5ebf0;padding:10px 0;font-size:14px}
@@ -98,6 +106,8 @@ footer {padding-bottom:32px}
 #frameInfo .row {margin-top:10px}
 #frameInfo button {font-size:13px}
 @media(max-width:730px) {
+ #retest {padding:14px}
+ #retestSteps {grid-template-columns:repeat(6,minmax(0,1fr))}
  #reviewList .line {grid-template-columns:62px 1fr auto;gap:8px}
  #reviewList .reason {grid-column:1/-1}
  main,.bar {padding-inline:14px}
@@ -130,6 +140,16 @@ Android Test Workbench
 <div class="row"><h1>Clone App</h1><span class="badge" id="target"></span>
 <small class="push">离线快照 · 仅供查阅</small></div>
 <p id="note"></p>
+</section>
+<section id="retest" class="panel" hidden>
+<div class="row"><h2>分身复测</h2><small id="retestTitle"></small></div>
+<div id="incident"><strong>独立失败记录 · 旧标记重现</strong><p></p><small></small></div>
+<div class="row" style="margin-bottom:10px">
+<small>选择步骤查看操作、预期与证据</small>
+<button id="toggleRetest" class="push" aria-expanded="false" aria-controls="retestDetail">展开详情</button>
+</div>
+<div id="retestSteps" role="group" aria-label="分身复测步骤"></div>
+<div id="retestDetail" class="detail" aria-live="polite" hidden></div>
 </section>
 <section id="review" class="panel" hidden>
 <h2>原 26 个缺口的实测进展</h2>
@@ -196,6 +216,52 @@ function badge(parent, status) {
 
 $('#target').textContent = data.target;
 $('#note').textContent = data.note;
+if (data.summary) {
+  const {title, incident, cases} = data.summary;
+  const chain = cases.filter(item => /^L(0[1-9]|1[01])$/.test(item.id))
+    .sort((a,b) => a.id.localeCompare(b.id));
+  $('#retest').hidden = false;
+  $('#retestTitle').textContent = title;
+  $('#incident p').textContent = incident;
+  $('#incident small').textContent = data.summary.incident_evidence || '';
+  const steps = $('#retestSteps'), detail = $('#retestDetail'), toggle = $('#toggleRetest');
+  let selected = chain.find(item => item.id === 'L07') || chain[0];
+
+  function showStep(item) {
+    selected = item;
+    detail.replaceChildren();
+    const heading = add(detail, 'div', '', 'row');
+    add(heading, 'code', item.id);
+    add(heading, 'h3', item.label);
+    badge(heading, item.status);
+    add(detail, 'b', '复测步骤');
+    const path = add(detail, 'ol');
+    for (const step of item.steps) add(path, 'li', step);
+    const facts = add(detail, 'dl');
+    for (const [key, value] of [['预期',item.expected],['实际',item.actual],['证据',item.evidence]]) {
+      add(facts, 'dt', key);
+      add(facts, 'dd', value);
+    }
+    expand(true);
+  }
+  function expand(open) {
+    detail.hidden = !open;
+    toggle.setAttribute('aria-expanded', open);
+    toggle.textContent = open ? '收起详情' : '展开详情';
+    for (const button of steps.children)
+      button.setAttribute('aria-pressed', open && button.textContent === selected.id);
+  }
+  for (const item of chain) {
+    const button = add(steps, 'button', item.id);
+    button.title = item.label;
+    button.setAttribute('aria-label', item.id + ' ' + item.label);
+    button.setAttribute('aria-controls', 'retestDetail');
+    button.setAttribute('aria-pressed', 'false');
+    if (['L07','L11'].includes(item.id)) button.dataset.key = item.id;
+    button.onclick = () => showStep(item);
+  }
+  toggle.onclick = () => detail.hidden ? showStep(selected) : expand(false);
+}
 for (const trial of data.trials) {
   const card = add($('#runs'), 'article', '', 'trial panel');
   const heading = add(card, 'div', '', 'row');
@@ -391,7 +457,7 @@ function showCurrent(doc) {
       c.verified + ' · 失败 ' + c.failed + ' · 受阻 ' + c.blocked);
     for (const item of cases) if (!item.id.startsWith('L')) currentCase(panel,item);
   } else {
-    add(panel, 'span', '暂无本轮数据', 'badge warn');
+    add(panel, 'span', '尚未导入单次任务的 cases.json', 'badge warn');
     add(panel, 'span', ' 尚未收录 11 步链路与本轮入口结果，无法判断是否通过。', 'muted');
   }
   $('#results').replaceChildren(panel);
