@@ -160,7 +160,13 @@ class Phone:
                 "appium:noReset": True, "appium:fullReset": False,
                 "appium:autoLaunch": False, "appium:autoGrantPermissions": False,
                 "appium:preservePlatformPolicy": True,
+                "appium:skipDeviceInitialization": True, "appium:skipUnlock": True,
+                "appium:skipLogcatCapture": True, "appium:disableWindowAnimation": False,
+                "appium:shouldTerminateApp": False,
+                "appium:disableSuppressAccessibilityService": True,
                 "appium:newCommandTimeout": 60}
+        if os.getenv("AT01_PREINSTALLED") == "1":
+            caps["appium:skipServerInstallation"] = True
         self.guard()
         marker = self.folder / "session.private.json"
         dump(marker, {"creating": now()})
