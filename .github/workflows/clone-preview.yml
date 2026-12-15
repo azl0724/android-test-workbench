@@ -54,6 +54,9 @@ jobs:
           persist-credentials: false
       - name: Build and verify the disposable fixture using only API 34
         run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
           sdk="$RUNNER_TEMP/fixture-sdk"
           mkdir -p "$sdk/platforms" "$sdk/build-tools"
           platform="$ANDROID_HOME/platforms/android-34"
