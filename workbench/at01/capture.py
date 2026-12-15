@@ -6,10 +6,33 @@ import sys
 import time
 from pathlib import Path
 
-from .phone import PACKAGE, Phone, consent, current_nodes, now, dump, release, require, exact, load
+from .phone import PACKAGE, Phone, app_list_prompt, consent, current_nodes, now, dump, release, require, exact, load
 
 
-def capture(root, accept=False, entry=None):
+def accept_list_once(phone, root, folder, mark):
+    """Explicit operator opt-in only. Persist the intent before sending the one tap."""
+    before = phone.snapshot("07a-before-app-list")
+    require(phone.front() == PACKAGE and app_list_prompt(current_nodes(before)),
+            "未匹配指定应用列表提示，未同意")
+    button = {"resource-id": PACKAGE + ":id/tv_btn_ok", "text": "同意",
+              "enabled": "true", "clickable": "true"}
+    require(len(exact(current_nodes(before), button)) == 1, "同意控件不可操作")
+    with (root / "app-list-consent-once").open("x", encoding="utf-8") as receipt:
+        receipt.write(folder.name + "\n")
+        receipt.flush()
+        os.fsync(receipt.fileno())
+    mark("app_list_consent_requested")
+    phone.click(button)
+    mark("app_list_consent_clicked")
+    phone.wait_for(lambda ui: ui and not app_list_prompt(ui))
+    time.sleep(2)
+    after = phone.snapshot("07b-after-app-list")
+    require(phone.front() == PACKAGE and current_nodes(after)
+            and not app_list_prompt(current_nodes(after)), "同意后未取得可识别页面")
+    mark("post_consent_page_captured")
+
+
+def capture(root, accept=False, entry=None, list_once=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = (root / "device.lock").open("a+")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -56,7 +79,12 @@ def capture(root, accept=False, entry=None):
             phone.click(data["entry"])
             mark("open_picker")
             time.sleep(2)
-            phone.snapshot("07-picker-candidate")
+            destination = phone.snapshot("07-picker-candidate")
+            if list_once:
+                require(data["entry"].get("resource-id") == PACKAGE + ":id/iv_btn_create"
+                        and data["entry"].get("content-desc") == "添加克隆", "添加入口不符")
+                require(app_list_prompt(current_nodes(destination)), "未识别预期弹窗，未发送同意")
+                accept_list_once(phone, root, folder, mark)
             require(phone.front() == PACKAGE, "进入列表时目标已切换")
             if data.get("picker") and len(exact(current_nodes(phone.source()), data["picker"])) == 1:
                 phone.snapshot("08-before-back")
@@ -90,6 +118,10 @@ if __name__ == "__main__":
     cli.add_argument("--root", type=Path, default=Path.home()/".at01")
     cli.add_argument("--accept-first-dialog", action="store_true")
     cli.add_argument("--inspect-picker", type=Path)
+    cli.add_argument("--allow-app-list-once", action="store_true",
+                     help="仅经授权，允许 Clone App 收集已装应用信息，独立于普通任务与复测")
     args = cli.parse_args()
-    sys.exit(capture(args.root.resolve(), args.accept_first_dialog, args.inspect_picker))
+    if args.allow_app_list_once and (args.accept_first_dialog or not args.inspect_picker):
+        cli.error("仅指定已校准首页与入口，不能同时授权首启弹窗")
+    sys.exit(capture(args.root.resolve(), args.accept_first_dialog, args.inspect_picker, args.allow_app_list_once))
 

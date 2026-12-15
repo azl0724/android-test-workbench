@@ -1,7 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from workbench.at01.capture import accept_list_once
 
 from workbench.at01 import phone
 
@@ -17,6 +18,26 @@ class ConsentCheck(unittest.TestCase):
         for invalid in (nodes[:1], nodes + nodes[:1], phone.current_nodes(layout),
                         phone.current_nodes(xml.replace("不同意", "取消"))):
             self.assertIsNone(phone.consent(invalid))
+
+    def test_separate_app_list_consent_is_never_replayed(self):
+        xml = ('<hierarchy><node package="APP" text="获取已安装的应用程序"/>'
+               '<node package="APP" resource-id="APP:id/tv_btn_ok" text="同意" clickable="true" enabled="true"/>'
+               '<node package="APP" resource-id="APP:id/tv_btn_no" text="不同意"/></hierarchy>').replace("APP", phone.PACKAGE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transport = Mock()
+            transport.front.return_value = phone.PACKAGE
+            transport.snapshot.return_value = xml.replace("获取已安装的应用程序", "其他")
+            with self.assertRaises(RuntimeError):
+                accept_list_once(transport,root,root/"sample",Mock())
+            transport.click.assert_not_called()
+            transport.snapshot.return_value = xml
+            transport.click.side_effect = TimeoutError("lost reply")
+            with self.assertRaises(TimeoutError):
+                accept_list_once(transport,root,root/"sample",Mock())
+            with self.assertRaises(FileExistsError):
+                accept_list_once(transport,root,root/"sample2",Mock())
+            transport.click.assert_called_once()
 
     def test_disabled_row_is_not_a_selectable_application(self):
         xml = ('<hierarchy><node clickable="true" enabled="true" package="APP">'
