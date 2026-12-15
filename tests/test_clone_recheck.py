@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 from test_clone_port import HOST, PNG, widget
 from workbench.clone import recheck
-from workbench.clone.port import Blocked, nodes, fixture_row
+from workbench.clone.port import Blocked, nodes, fixture_row, LABEL, PROBE
 
 
 class TestRecheck(unittest.TestCase):
@@ -87,3 +87,27 @@ class TestRecheck(unittest.TestCase):
         self.picker()
         self.file.with_suffix('.png').unlink()
         self.run_check(code=2)
+
+    def test_same_label_outside_the_list_or_in_a_subtitle_never_selects(self):
+        apps = self.picker()
+        row = apps[0]
+        row.set('clickable', 'true')
+        outer = widget(self.root, 'outer', cls='LinearLayout', click=True)
+        widget(outer, 'tv_name', LABEL)
+        widget(outer, 'package', PROBE)
+        with self.assertRaises(Blocked):
+            fixture_row(nodes(ET.tostring(self.root)))
+        self.root.remove(outer)
+        subtitle = widget(row, 'subtitle', LABEL)
+        widget(row, 'package', PROBE)
+        with self.assertRaises(Blocked):
+            fixture_row(nodes(ET.tostring(self.root)))
+        row.remove(subtitle)
+        row[1].set('text', LABEL)
+        with self.assertRaises(Blocked):
+            fixture_row(nodes(ET.tostring(self.root)))
+        row[2].set("clickable", "false")
+        self.assertEqual(fixture_row(nodes(ET.tostring(self.root))).get('class'), 'android.widget.LinearLayout')
+        row.remove(row[0])
+        with self.assertRaises(Blocked):
+            fixture_row(nodes(ET.tostring(self.root)))

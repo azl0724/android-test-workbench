@@ -93,14 +93,14 @@ def owned_row(ns, token, inventory):
     return row
 
 
-def picker_rows(ns):
-    """Count visible complete app rows without reading or exporting app names."""
+def _complete_rows(ns):
+    """Resolve direct visible children of the single picker list."""
     live = set(ns)
     lists = [n for n in ns if n.get('package') == HOST and
              n.get('class', '').rsplit('.', 1)[-1] == 'RecyclerView']
     if len(lists) != 1:
-        return 0
-    count = 0
+        return []
+    rows = []
     for row in lists[0]:
         if row not in live or row.get('package') != HOST:
             continue
@@ -108,8 +108,12 @@ def picker_rows(ns):
                     if item in live and item.get('package') == HOST]
         if all(controls.count(HOST + ':id/' + short) == 1
                for short in ('iv_icon', 'tv_name', 'iv_btn')):
-            count += 1
-    return count
+            rows.append(row)
+    return rows
+
+
+def picker_rows(ns):
+    return len(_complete_rows(ns))
 
 
 def picker(ns):
@@ -155,8 +159,16 @@ def _fixture_identity(visible, *, required):
 def fixture_row(ns):
     picker(ns)
     label = one(n for n in ns if n.get('text') == LABEL and n.get('class') != 'android.widget.EditText')
-    row = one(n for n in ns if label in list(n))
-    check(label.get('package') == row.get('package') == HOST and
+    if any(n.get('class', '').endswith('RecyclerView') for n in ns):
+        check(label.get('resource-id') == NAME and label.get('class') == 'android.widget.TextView',
+              '目标名称必须来自应用行的唯一名称字段')
+        row = one((n for n in _complete_rows(ns) if label in list(n)),
+                  '目标不属于唯一列表中的完整应用行')
+    else:
+        row = one(n for n in ns if label in list(n))
+        check(label.get('resource-id') in (NAME, HOST + ':id/name') and
+              row.get('class') == 'android.widget.LinearLayout', '非列表目标结构不明确')
+    check(label.get('package') == row.get('package') == HOST and row.get('enabled') == 'true' and
           row.get('scrollable') != 'true' and label.get('enabled') != 'false',
           '不能从当前应用列表唯一选择测试对象')
     live = set(ns)
