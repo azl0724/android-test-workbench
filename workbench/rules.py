@@ -1,6 +1,7 @@
 """Run explicit, repeatable business checks against an installed Android app."""
 
 import json
+import hashlib
 import os
 import re
 import time
@@ -11,6 +12,18 @@ ATTR = {"text": "text", "desc": "content-desc", "id": "resource-id"}
 ASSERTIONS = {"expect", "expect_absent"}
 RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def rule_kind(rule, package):
+    """Classify a validated definition, independently of its exact evidence hash."""
+    steps = rule['steps']
+    if (len(steps) >= 2 and set(steps[-1]) == {'expect'}
+            and all(len(s) == 1 and next(iter(s)) in {'tap', 'back', 'scroll'} for s in steps[:-1])):
+        anchor = steps[-1]['expect']
+        identity = hashlib.sha256(json.dumps([package, steps[:-1], anchor], sort_keys=True).encode()).hexdigest()[:12]
+        if rule['id'] == 'nav-' + identity:
+            return 'navigation_reachability'
+    return 'business'
 
 
 def _text(value):
@@ -97,7 +110,8 @@ def _target_nodes(device, package):
     foreground = getattr(device, "foreground", None)
     if foreground is not None and foreground() != package:
         raise Blocked("前台应用与测试目标不符")
-    nodes = [n for n in ET.fromstring(device.source()).iter()
+    xml = device.observe_home() if getattr(device,'observed_home',False) is True else device.source()
+    nodes = [n for n in ET.fromstring(xml).iter()
              if n.get("package") and n.get("displayed") != "false"]
     if any(n.get("package") not in {package, "com.android.systemui"} for n in nodes):
         raise Blocked("外部应用、输入法或系统窗口覆盖页面")
@@ -110,6 +124,16 @@ def _target_nodes(device, package):
 def _target_description(selector):
     key, value = next(iter(selector.items()))
     return f"{ATTR[key]}={value!r}"
+
+
+def _assertion_receipt(device, op, selector):
+    hook=getattr(device,'assertion_receipt',None)
+    if not callable(hook):
+        return None  # Compatibility: no provenance is invented for legacy devices.
+    receipt=hook(op,selector)
+    if not isinstance(receipt,dict):
+        raise Blocked('assertion_observation_receipt_missing')
+    return receipt
 
 
 def _wait(device, package, op, selector, timeout):
@@ -125,11 +149,11 @@ def _wait(device, package, op, selector, timeout):
             matched = any(n.get(attr) == value for n in nodes)
             if op == "expect_absent":
                 if not matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时目标仍然可见"
             else:
                 if matched:
-                    return
+                    return _assertion_receipt(device,op,selector)
                 reason = "等待结束时未发现指定的可见节点"
             outcome = Blocked if op == "require" else Mismatch
         except Blocked as error:
@@ -152,6 +176,11 @@ def _describe_step(step):
     return {"restart": "保留数据并重启应用", "back": "返回上一页"}[op]
 
 
+class InterruptedAttempt(KeyboardInterrupt):
+    def __init__(self, record):
+        self.record = record
+
+
 def _attempt(device, package, rule, number, evidence):
     record = {"attempt": number, "status": "passed", "step": 0, "steps": [], "evidence": []}
     has_input = False
@@ -160,22 +189,46 @@ def _attempt(device, package, rule, number, evidence):
         if "env" in input_spec and not os.environ.get(input_spec["env"]):
             return dict(record, status="blocked", actual="测试输入的环境变量未设置")
     try:
-        record["steps"].append("保留数据并重启应用")
-        device.restart()
+        if getattr(device,'observed_home',False) is True:
+            record["steps"].append("核对当前首页（未重启）")
+            # _target_nodes validates the home anchor in the assertion
+            # snapshot (also on polls), not in a separate pre-read.
+        else:
+            record["steps"].append("保留数据并重启应用")
+            device.restart()
         for pos, step in enumerate(rule["steps"], start=1):
             op, value = next(iter(step.items()))
             record.update(step=pos, operation=op)
             record["steps"].append(_describe_step(step))
             if op in ASSERTIONS | {"require"}:
-                _wait(device, package, op, value, rule.get("timeout", 5))
+                receipt=_wait(device, package, op, value, rule.get("timeout", 5))
+                if isinstance(receipt,dict):
+                    record.setdefault('assertions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "input":
                 has_input = True
                 data = os.environ[value["env"]] if "env" in value else value["value"]
                 device.input(value["selector"], data)
             elif op == "tap":
-                device.tap(value)
+                receipt=device.tap(value)
+                if isinstance(receipt,dict):
+                    record.setdefault('actions',[]).append(dict(step=pos,receipt=receipt))
             elif op == "scroll":
                 device.scroll(value)
+                reader = getattr(device, 'scroll_receipt', None)
+                if callable(reader):
+                    receipt = reader(value)
+                    if not isinstance(receipt, dict):
+                        raise Blocked('scroll_action_receipt_missing')
+                    record.setdefault('actions', []).append(dict(step=pos,receipt=receipt))
+            elif op == "back":
+                action = getattr(device, 'rule_back', None)
+                if callable(action):
+                    receipt = action()
+                    if not isinstance(receipt, dict):
+                        raise Blocked('back_action_receipt_missing')
+                    record.setdefault('navigation_actions', []).append(dict(step=pos,receipt=receipt))
+                else:
+                    device.back()
             else:
                 getattr(device, op)()
     except Mismatch as error:
@@ -185,6 +238,10 @@ def _attempt(device, package, rule, number, evidence):
                 record["evidence"] = list(evidence(f"{rule['id']}-step{record['step']}-run{number}") or [])
             except Exception as capture_error:
                 record["evidence_note"] = f"现场保存失败 ({type(capture_error).__name__})"
+            except KeyboardInterrupt:
+                record['evidence_note'] = '现场保存中断 (KeyboardInterrupt)'
+                record['interrupted'] = True
+                raise InterruptedAttempt(record)
         elif has_input:
             record["evidence_note"] = "本次已输入测试数据，仅记录操作轨迹"
     except Blocked as error:
@@ -195,16 +252,32 @@ def _attempt(device, package, rule, number, evidence):
     return record
 
 
-def run_rules(device, package, rules, *, repeats=1, evidence=None):
-    """Restart without clearing app data for each attempt and aggregate actual observations."""
+def run_rules(device, package, rules, *, repeats=1, evidence=None, progress=None):
+    """Restart by default; an explicit observed-home task checks the current page instead."""
     validate_rules(rules)
     if type(repeats) is not int or not 1 <= repeats <= 20:
         raise ValueError("repeats must be an integer from 1 to 20")
     coverage, issues = [], []
     for rule in rules:
-        attempts = [_attempt(device, package, rule, i, evidence) for i in range(1, repeats + 1)]
+        attempts = []
+        interrupted = None
+        for i in range(1, repeats + 1):
+            try:
+                # Only the live loop knows the dispatch ordinal. Never infer it
+                # from array position while rebuilding an archived report.
+                observation = _attempt(device, package, rule, i, evidence)
+                attempts.append({"attempt": i, **observation})
+            except KeyboardInterrupt as error:
+                attempts.append(error.record if isinstance(error, InterruptedAttempt) else
+                                dict(attempt=i, status='unknown', step=0, steps=[], evidence=[],
+                                     interrupted=True, actual='interrupted_attempt_outcome_unknown'))
+                interrupted = error
+                break
         statuses = {a["status"] for a in attempts}
         coverage.append({"rule_id": rule["id"], "name": rule["name"],
+                         "rule_hash": hashlib.sha256(json.dumps(rule, sort_keys=True, ensure_ascii=False,
+                                                               separators=(',', ':')).encode()).hexdigest(),
+                         "assertion_kind": rule_kind(rule, package), "planned_attempts": repeats,
                          "status": next(iter(statuses)) if len(statuses) == 1 else "mixed",
                          "attempts": attempts})
         failed_steps = sorted({a["step"] for a in attempts if a["status"] == "failed"})
@@ -217,7 +290,12 @@ def run_rules(device, package, rules, *, repeats=1, evidence=None):
             issues.append({"id": f"rule:{rule['id']}:{pos}", "rule_id": rule["id"],
                            "kind": "business_assertion", "title": rule["name"] + " · " + first["expected"],
                            "expected": first["expected"], "actual": first["actual"],
-                           "steps": first["steps"], "attempts": repeats, "failures": len(failed),
+                           "steps": first["steps"], "attempts": len(attempts), "planned_attempts": repeats,
+                           "failures": len(failed),
                            "observed": observed, "severity": "待评估",
                            "evidence": [p for a in failed for p in a["evidence"]]})
+        if progress:
+            progress({"coverage": coverage, "issues": issues})
+        if interrupted is not None:
+            raise interrupted
     return {"coverage": coverage, "issues": issues}

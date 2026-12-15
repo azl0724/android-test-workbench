@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>Android 自动探索工作台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color:#153849;background:#f0f6f5;font:16px/1.6 system-ui}
+main{max-width:940px;margin:5vh auto;padding:0 16px}section{padding:24px;background:white;border-radius:14px;margin:18px 0}
+h1{margin:0}small{color:#446778}input,select,button{font:inherit;margin:4px 3px;padding:9px;border:1px solid #aecaca;border-radius:8px}
+button{background:#00695c;color:white;padding:9px 20px;cursor:pointer}button:disabled{opacity:.45;cursor:default}
+#stop{background:#893d2e}a{color:#00695c;margin-right:16px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#err{color:#94350a}
+</style>
+<main><small>ANDROID　 /　 B-01</small><h1>自动探索工作台</h1>
+<section><label>设备 <select id="device"></select></label>
+<label>已安装应用 <input id="package" placeholder="输入应用包名" autocomplete="off"></label>
+<button id="start">开始探索</button><p id="err" role="alert"></p>
+<small>只读导航 · 限深 4 · 100 次设备动作或 20 分钟 · 受阻保留证据，继续其他入口</small></section>
+<section><select id="history" aria-label="历史任务"></select>
+<button id="stop" disabled>停止</button><button id="again" disabled>复测冻结用例</button>
+<p id="downloads"></p><pre id="status" aria-live="polite">等待选择应用</pre><small id="build"></small></section></main>
+<script>
+const el=id=>document.getElementById(id), route='/api/tasks';
+let busy=false;
+async function api(path,data){
+ const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+ const v=await res.json(); if(!res.ok)throw Error(v.error);return v
+}
+async function refresh(want){
+ const a=await api(route), list=el('history'),key=want||list.value||a.active||a.ids[0];
+ el('device').replaceChildren(new Option(a.device));el('build').textContent='提交 '+a.commit;
+ el('start').disabled=busy||!!a.active;
+ if(!key)return;
+ if(list.length!==a.ids.length)list.replaceChildren(...a.ids.map(id=>new Option(id,id)));
+ list.value=key; const url=route+'/'+key,t=await api(url);if(list.value!==key)return;
+ el('stop').disabled=a.active!==key;el('again').disabled=!!a.active||!t.artifacts?.['frozen.json'];
+ const names={'features.xlsx':'功能需求表','cases.json':'测试用例','report.html':'测试报告','inputs.json':'输入审计','run.json':'完整轨迹','frozen.json':'冻结预期'};
+ el('downloads').replaceChildren(...Object.keys(t.artifacts||{}).map(f=>{
+ const link=document.createElement('a');link.href=url+'/'+f;link.textContent=names[f]||f;
+ if(f==='report.html')link.target='_blank';else link.download=f;return link}));
+ const s=t.summary;
+ el('status').textContent=[t.target.package+'　'+t.target.app_version+'　'+t.phase+' / '+t.status,
+ '已发现 '+t.states+' 个状态，'+t.entries+' 个操作入口，探索动作 '+t.actions+' 次',
+ s?'通过 '+s.passed+'　失败 '+s.failed+'　未覆盖 '+s.uncovered+'　覆盖 '+s.discovery+'　'+s.end:'',
+ t.error,...t.recent.map(e=>[e.stage,e.label,e.error||e.barrier||e.after||'执行中'].join(' · '))].filter(Boolean).join('\n');
+}
+const fail=e=>el('err').textContent=e.message;
+async function submit(action){
+ if(busy)return;busy=true;el('err').textContent='';
+ try{const r=await api(route+(action?'/'+el('history').value+'/'+action:''),action?{}:{device:el('device').value,package:el('package').value.trim()});await refresh(r.id)}
+ catch(e){fail(e)}finally{busy=false}
+}
+el('start').onclick=()=>submit('');el('stop').onclick=()=>submit('stop');el('again').onclick=()=>submit('retest');
+el('history').onchange=()=>refresh().catch(fail);
+async function poll(){try{await refresh()}catch(e){fail(e)}finally{setTimeout(poll,1800)}}poll();
+</script></html>

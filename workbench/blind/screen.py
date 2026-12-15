@@ -1,0 +1,170 @@
+"""Visible Android hierarchy -> conservative observations. No app rules."""
+from collections import Counter
+from dataclasses import dataclass
+import re
+import xml.etree.ElementTree as ET
+
+from workbench.explore import _screen, _words, _RISK, _NAV
+from .common import canonical, sha
+
+AUTH = re.compile(r'登录|登陆|注册|验证码|人机验证|授权|权限申请|身份验证|密码|\b(?:log ?in|sign ?in|sign ?up|otp|captcha|password|permission|authorize|verification code)\b', re.I)
+RISK = re.compile(r'开启|关闭|停止|结束|清理|修复|获取|迁移|隐藏|重启|解绑|备份|加速|解锁|更新|编辑|修改|移除|开通|兑换|分享|关注|点赞|取消|扫一扫|重置|同意|拒绝|立即|添加|安装|卸载|清理|还原|恢复|反馈|邀请|升级|创建|开关|购买|付费|续费|加入|启用|切换|绑定|复制|导出|导入|同步|申请|选择|领取|下载|\b(?:write|edit|enable|disable|toggle|switch|select|activate|active|hide|wipe|close|stop|terminate|kill|move|migrate|repair|join|like|create|update|upgrade|subscribe|publish|download|install|uninstall|trash|grant|accept|change|reward|restore|invite|rate|follow|apply|redeem|new|sync|export|import|copy|start|create|feedback|camera|capture|record)\b', re.I)
+NAV = _NAV | set('帮助中心 关于我们 常见问题 更多信息 个人中心 我的 说明 教程 使用说明 常见问题解答 分类列表 服务条款 隐私政策 隐私声明 版本信息 版本记录 导航栏 导航 文章 新闻 专题 阅读 推荐 排行 榜单 精选 选项 更多选项 工具 资料 首页 个人信息 菜单栏 帮助与支持 使用指南 使用教程 问题解答 文档 更多设置 通用设置 介绍 帮助与反馈 FAQ faq support account options navigation drawer sidebar hamburger dashboard tutorials news topics recent resources privacy categories articles documentation profile me settings avatar'.lower().split()) | {
+    'help center', 'user guide', 'privacy policy', 'terms of use', 'user center',
+    'open navigation drawer', 'more options', 'my profile', 'about us', 'navigation menu',
+    'open menu', 'my account', 'view more', 'view all', 'all categories', 'release notes'}
+TIMER = re.compile(r'(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\b\d{10,}\b')
+NOTICE = re.compile(r'出错|加载失败|请求失败|服务异常|网络异常|加载错误|something went wrong|failed to load|unexpected error', re.I)
+MUTABLE = re.compile('EditText|CheckBox|Switch|Toggle|SeekBar|RadioButton|RatingBar|Spinner|NumberPicker')
+KIND = re.compile(r'^(?:iv|tv|img|btn|icon|image|button|container|item|ic|layout|navigation|nav|tab|ll|rl|fl|icon|action|toolbar|view|menu item) | (?:btn|button|view|layout|icon|item|image|tab)$')
+
+
+def role(identifier):
+    # Conventional Android view prefixes may be nested. Never strip risk words.
+    while identifier:
+        stripped = KIND.sub('',identifier).strip()
+        if stripped == identifier:
+            break
+        identifier = stripped
+    return identifier
+
+
+def navigation_row(kids, labels):
+    # Restrict inferred category links to single-title, non-interactive
+    # disclosure rows. Neither icon count nor a trailing chevron suffices.
+    if len(labels) != 1 or any(n.get('long-clickable')=='true' for n in kids):
+        return False
+    if not re.fullmatch(r'(?:[一-龥]{1,8}(?:列表|中心|信息|管理|指南|目录|总览|记录|详情)|'
+                        r'[a-zA-Z ]{1,32} (?:list|center|management|manager|overview|history|guide|details))',
+                        labels[0], re.I):
+        return False
+    content=[n for n in kids[1:] if n.get('class','').endswith(('TextView','ImageView'))]
+    roles=[n.get('class','').rsplit('.',1)[-1] for n in content]
+    return (roles in (['TextView','ImageView'],['ImageView','TextView','ImageView'])
+            and content[-2].get('text')==labels[0] and not label_of(content[-1]))
+
+
+def signature(data):
+    return sha(canonical(data))[:24]
+
+
+@dataclass
+class View:
+    page: str
+    state: str
+    title: str
+    choices: list
+    barrier: str = ''
+    notice: str = ''
+
+
+def label_of(node):
+    if node.get('password') == 'true':
+        return []
+    return [x for key in ('text', 'content-desc') if (x := node.get(key, '').strip())]
+
+
+def interpret(xml, package, front):
+    base = _screen(xml, package)
+    reason = base.barrier or ('前台已离开目标应用' if front != package else '')
+    if reason:
+        why = ' '.join(x for x in (reason, base.fault, base.attribution) if x)
+        return View('', '', base.title, [], why)
+    root = ET.fromstring(xml)
+    visible, parents = [], {}
+
+    def visit(n):
+        if n.get('displayed') == 'false':
+            return
+        if n.get('package') == package:
+            visible.append(n)
+        for child in n:
+            parents[child] = n
+            visit(child)
+    visit(root)
+    live = set(visible)
+    labels = [s for n in visible for s in label_of(n)]
+    names = [TIMER.sub('#', x) for x in labels]
+    shape = [(n.get('class'), n.get('resource-id'), n.get('clickable'),
+              n.get('scrollable')) for n in visible]
+    flags = [(n.get('enabled'), n.get('checked'), n.get('selected')) for n in visible]
+    headings = [v for n in visible if re.search(r'(?:^|[_/])(?:title|heading|header)$',
+                n.get('resource-id', '')) and n.get('clickable') != 'true' for v in label_of(n)]
+    static = [TIMER.sub('#',n.get('text')) for n in visible if n.get('text') and
+              n.get('clickable') != 'true' and n.get('password') != 'true' and
+              'TextView' in n.get('class','')]
+    title = (headings or static or names or ['未命名界面'])[0][:80]
+    page = signature([shape, [TIMER.sub('#', h) for h in headings[:1]]])
+    state = signature([page, flags, names])
+    combined = ' '.join(labels)
+    notice = next((s[:90] for s in labels if NOTICE.search(s)), '')
+    auth = any(n.get('password') == 'true' for n in visible) or any(
+        AUTH.search(s) for s in headings) or bool(re.search(
+        r'请先登录|需要登录|请输入验证码|输入密码|登录后继续|请授予|申请权限|sign in to continue|enter (?:the )?code', combined, re.I))
+    if auth:
+        return View(page, state, title, [], '登录、验证码或授权界面', notice)
+
+    items = []
+    for n in visible:
+        tap = n.get('clickable') == 'true'
+        scroll = n.get('scrollable') == 'true'
+        if not tap and not scroll:
+            continue
+        kids = [c for c in n.iter() if c in live]
+        ancestors = []
+        a = n
+        while a in parents:
+            a = parents[a]
+            ancestors.append(a)
+        local = list(dict.fromkeys(s for child in kids for s in label_of(child)))
+        identifiers = [_words(c.get('resource-id', '').split('/')[-1]) for c in kids]
+        rid = identifiers[0]
+        tokens = ' '.join(identifiers + [_words(s) for s in local])
+        label = (local or [rid or '无标签控件'])[0][:100]
+        attrs = {k: n.get(k) for k in ('resource-id', 'class', 'text', 'content-desc')
+                 if n.get(k) and n.get('password') != 'true'}
+        selector = {'attrs': attrs}
+        if local and not label_of(n):
+            selector['child'] = local[0]
+        blocked = ''
+        if n.get('enabled') != 'true' or any(c.get('enabled') == 'false' for c in ancestors):
+            blocked = '控件不可用'
+        elif any(MUTABLE.search(c.get('class', '')) or c.get('checkable') == 'true' or
+                 c.get('password') == 'true' for c in kids + ancestors):
+            blocked = '需输入或可能修改选项'
+        if tap:
+            nav = role(rid)
+            if not local and nav in NAV:
+                label = nav
+            is_back = nav in {'back','navigate up','up','return'} or any(
+                _words(v) in {'返回','后退','向上导航','back','navigate up','go back'} for v in local)
+            reason = blocked
+            if AUTH.search(tokens):
+                reason = '受阻 · 登录、验证码或授权'
+            elif _RISK.search(tokens) or RISK.search(tokens):
+                reason = '风险操作或涉及数据变更'
+            elif any(c.get('clickable') == 'true' for c in kids[1:]):
+                reason = '容器含多个控件，独立判断子项'
+            elif any(c.get('clickable') == 'true' and
+                     (_RISK.search(_words(c.get('resource-id', ''))) or
+                      RISK.search(' '.join(label_of(c)))) for c in ancestors):
+                reason = '上层控件有风险'
+            elif is_back:
+                reason = '仅用于返回，不作为功能入口'
+            elif not reason:
+                safe = (all(_words(v) in NAV for v in local) or navigation_row(kids,local)
+                        if local else nav in NAV)
+                if not safe or not (attrs or selector.get('child')):
+                    reason = '用途不明，未证实为只读导航'
+            items.append(dict(kind='back' if is_back else 'tap', label=label, selector=selector, reason=reason))
+        if scroll:
+            reason = '不可安全滚动' if n.get('enabled') != 'true' or MUTABLE.search(n.get('class','')) else ''
+            if not re.search('ScrollView|RecyclerView|ListView|GridView|LazyColumn', n.get('class','')):
+                reason = '滚动控件行为不明'
+            items.append(dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason))
+    keys = Counter(signature([e['kind'], e['selector']]) for e in items)
+    for e in items:
+        e['key'] = signature([e['kind'], e['selector']])
+        if keys[e['key']] != 1 and not e['reason']:
+            e['reason'] = '控件定位不唯一'
+    return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)

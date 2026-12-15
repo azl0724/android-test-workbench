@@ -1,0 +1,13 @@
+{
+  "version": "B-01",
+  "max_depth": 4,
+  "max_device_actions": 100,
+  "max_exploration_seconds": 1200,
+  "minimum_unique_features": 2,
+  "minimum_deep_path": 2,
+  "strategy": "depth-first, reopen shorter paths, back then cold navigation without reset",
+  "safety": "positive navigation only, no writes, no user grants, block on doubt",
+  "presets": [],
+  "autoGrantPermissions": false,
+  "noReset": true
+}

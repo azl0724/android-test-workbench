@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Android 测试工作台 · Clone App</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#152b3a;background:#f1f5f7;--muted:#577080;--b:#d9e3e8;--teal:#006f63}
+*{box-sizing:border-box}body{margin:0}header{background:#102c3b;color:#fff}nav,main{max-width:1080px;margin:auto;padding:22px}
+nav{display:flex;align-items:center;gap:12px}nav strong{font-size:19px}nav span{margin-left:auto;color:#b6d9d6}svg{width:30px}
+main{padding-top:36px}h1,h2,p{margin:0 0 10px}h1{font-size:30px;letter-spacing:-.7px}h2{font-size:19px}
+small,.muted,label{color:var(--muted)}small{font-size:13px}section{background:white;border:1px solid var(--b);border-radius:14px;padding:23px;margin:20px 0}
+.row{display:flex;flex-wrap:wrap;align-items:end;gap:16px}label{flex:1;min-width:156px;font-size:13px}
+button,select,.button{border:1px solid var(--b);border-radius:8px;padding:11px 16px;background:white;color:#152b3a;font:inherit;cursor:pointer}
+select{display:block;width:100%;margin-top:6px;font-size:15px}button.primary,.button{background:var(--teal);color:white;border-color:var(--teal);font-weight:600}
+button:disabled{opacity:.45;cursor:default}.button{text-decoration:none}button.stop{color:#a83d19;border-color:#e3b49f}
+.grid{display:grid;grid-template-columns:2fr 1fr;gap:20px}.grid section{margin:0;min-width:0}
+#list{display:grid;gap:8px;max-height:480px;overflow:auto}#list button{text-align:left;font-size:13px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+#list button.selected{border-color:var(--teal);background:#e9f6f3}#list small{font-size:11px}#message{color:#993916;white-space:pre-wrap}
+#state{font-size:20px;font-weight:bold;color:var(--teal)}#meta{overflow-wrap:anywhere}#msg{margin:8px 0;color:#983917;overflow-wrap:anywhere}
+#steps{padding:0;list-style:none;margin:18px 0}li{padding:11px 0;border-top:1px solid var(--b);display:flex;justify-content:space-between;gap:15px}
+li b{font-size:14px}.passed{color:var(--teal)}.failed,.blocked,.error{color:#aa3a17}.tag{color:var(--teal);font-weight:bold;letter-spacing:.1em}
+@media(max-width:750px){main,nav{padding:16px}.grid{grid-template-columns:1fr}section{padding:17px}nav span{font-size:12px}.row>*{flex:1 1 100%}}
+</style></head><body>
+<header><nav><svg viewBox="0 0 30 30" fill="none" stroke="#88e0cc" stroke-width="2.2"><rect x="5" y="2" width="20" height="26" rx="5"/><path d="M10 14l4 4 7-8M13 24h4"/></svg><strong>Android 测试工作台</strong><span>本机运行 · 单设备</span></nav></header>
+<main><small class="tag" id="flow-tag">AT-01　/　CLONE APP</small><h1 id="flow-heading">验证待选应用列表与返回</h1>
+<p class="muted" id="flow-note">打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。</p>
+<section class="row"><label>测试设备<select id="device"></select></label>
+<label>测试应用<select id="app"><option>Clone App · 4.1.0</option></select></label>
+<label id="flow-field" hidden>测试流程<select id="flow"></select></label>
+<button class="primary" id="start">开始测试</button></section>
+<p id="message" role="alert"></p>
+<div class="grid"><section><small>当前任务</small><div id="state" role="status">等待开始</div>
+<small id="meta">测试由本机服务执行，关闭页面后仍会继续。</small><p id="msg"></p>
+<ol id="steps"></ol><div class="row">
+<button id="stop" class="stop" disabled>停止任务</button>
+<a id="report" class="button" target="_blank" rel="noopener" hidden>打开报告 ↗</a>
+<button id="retest" disabled>复测</button></div></section>
+<section><h2>运行记录</h2><div id="list" class="muted">暂无任务</div></section></div></main>
+<script>
+const cfg=__AT01_CONFIG__, $=id=>document.getElementById(id);
+const labels={launch:'打开 Clone App',home:'识别首页',open_picker:'进入待选列表',known_app_visible:'核对已知应用',popup:'处理弹窗',open_menu:'进入用户中心',verify_menu:'核验用户中心返回控件',open_prompt:'打开应用列表确认页',verify_prompt:'核对提示与两个按钮',back:'系统返回',home_unchanged:'核对分身清单'};
+const states={starting:'准备中',running:'执行中',stopping:'正在停止',stopped:'已停止',passed:'通过',failed:'失败',error:'执行错误',blocked:'受阻'};
+let current=cfg.history[0], busy=false, active=null, pending=false;
+const historyIds=[...cfg.history], done=t=>['stopped','failed','passed','blocked','error'].includes(t.status);
+$('device').add(new Option(cfg.alias,cfg.alias));
+const names={'AT-01':'待选应用列表','AT-02':'用户中心','AT-01-PRE':'确认页预检'};
+for(const code of cfg.flows)$('flow').add(new Option(code+' · '+names[code],code));
+$('flow-field').hidden=cfg.flows.length<2;
+$('flow').onchange=()=>{
+ const f=$('flow').value;
+ $('flow-tag').textContent=f+'　/　CLONE APP';
+ $('flow-heading').textContent='验证'+names[f]+'与系统返回';
+ $('flow-note').textContent=f==='AT-01'?'点击添加克隆，核对可选应用并返回，不选中应用、不创建分身。':'打开用户中心，检查标题与返回控件，按系统返回并核对分身清单。'
+};
+async function call(path,data){
+ let opt=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{};
+ let r=await fetch('/api/tasks'+path,opt), t=await r.json();
+ if(!r.ok)throw Error(t.error||'请求未完成');return t
+}
+function make(tag,str){let e=document.createElement(tag);e.textContent=str;return e}
+function item(t){
+ let row=$('row-'+t.id);if(!row){row=make('button','');row.id='row-'+t.id;row.onclick=()=>{current=t.id;poll()};$('list').append(row)}
+ row.replaceChildren(make('span',new Date(t.started_at).toLocaleString('zh-CN',{hour12:false})+'  ·  '+t.flow+'  ·  '+t.id.slice(0,5)),make('b',states[t.status]));
+ row.className=t.id===current?'selected':''
+}
+function show(t){
+ if(t.id!==current)return;
+ $('state').textContent=states[t.status]+(done(t)?'':' · '+t.current_step);
+ $('meta').textContent=t.flow+' '+names[t.flow]+' · '+t.id+' · '+t.device+(t.retest_of?' · 复测自 '+t.retest_of:'')+(t.cleanup?' · 清理 '+t.cleanup:'');
+ $('msg').textContent=[t.error,t.cleanup_error].filter(Boolean).join(' / ');$('steps').replaceChildren();
+ t.steps.forEach((s,i)=>{const row=make('li','');row.append(make('span',(i+1)+'　'+labels[s.action]),make('b',states[s.status]));row.className=s.status;$('steps').append(row)});
+ $('report').hidden=!done(t);$('report').href='/api/tasks/'+t.id+'/report.html';
+ $('stop').disabled=done(t)||pending||t.status==='stopping';$('retest').disabled=!done(t)||busy||pending||!cfg.flows.includes(t.flow)||t.build!==cfg.build;
+ for(const b of $('list').children)b.className=b.id==='row-'+current?'selected':''
+}
+async function poll(){
+ try{if(!current){
+  const page=await fetch('/',{method:'HEAD',cache:'no-store'});
+  if(page.headers.get('X-Latest-Task'))location.reload();
+  return
+ }
+ for(const id of new Set([active,current].filter(Boolean))){
+  const t=await call('/'+id);
+  if(t.latest_id&&!historyIds.includes(t.latest_id)){location.reload();return}
+  if(done(t)){if(active===id)active=null}else active=id;
+  busy=!!active;item(t);show(t)
+ }$('start').disabled=pending||busy}
+ catch(e){$('message').textContent='无法读取进度，正在重新连接。'+e.message}
+}
+async function run(path,body){
+ if(pending)return;pending=true;$('message').textContent='';$('start').disabled=$('stop').disabled=$('retest').disabled=true;
+ try{const t=await call(path,body);if(!path.endsWith('/stop')){
+  current=active=t.id;busy=true;
+  if(!historyIds.length)$('list').replaceChildren();historyIds.unshift(t.id);
+  let b=make('button','准备中');b.id='row-'+t.id;b.onclick=()=>{current=t.id;poll()};$('list').prepend(b)
+ }}catch(e){$('message').textContent=e.message}finally{pending=false;await poll()}
+}
+$('start').onclick=()=>run('',{device:cfg.alias,flow:$('flow').value,package:cfg.package});
+$('retest').onclick=()=>run('/'+current+'/retest',{});$('stop').onclick=()=>run('/'+current+'/stop',{});
+(async()=>{if(current)$('list').replaceChildren();for(let k of historyIds){try{const t=await call('/'+k);if(!done(t))active=k;item(t)}catch{}}await poll();setInterval(poll,900)})();
+</script></body></html>

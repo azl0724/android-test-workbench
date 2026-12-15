@@ -1,7 +1,10 @@
 """Render an Android test run as a machine-readable record and two local reports."""
 
 import json
+import os
 import re
+import sys
+import tempfile
 import unicodedata
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -38,6 +41,8 @@ def _step(value):
 
 
 def _path(steps):
+    if steps is None:
+        return "路径未验证"
     return " → ".join(["启动首页", *(_step(step) for step in steps)])
 
 
@@ -87,12 +92,60 @@ def _attempt_line(i, item):
     return " · ".join(parts)
 
 
-def _coverage(folder, data):
+def _trace_lines(trace):
+    from .observed_trace import verified_home
+    lines = ["", "## 同会话观察顺序", "",
+             "仅记录目标应用可见控件的结构投影；窗口像素归属未证，未截图。"
+             "动作确认与后续观察分列，因果未证。", ""]
+    for event in trace['events']:
+        seq = _literal(event['seq'])
+        if event['kind']=='snapshot':
+            home = {True:' · 首页匹配', False:' · 与首页不符'}.get(
+                verified_home(event),' · 首页待核' if 'home_verified' in event else '')
+            lines.append(f"- {seq} 观察 {_literal(event['links']['inventory'])}{home} · "
+                         f"结构 XML 摘要 {_literal(event['sha256'])}")
+        elif event['kind'] in ('execution_unknown','not_sent'):
+            from .observed_trace import delivery_label
+            inner = '内层回执已核' if event.get('inner_acknowledged') is True else '内层回执待证'
+            physical = _literal(event['dispatch_id']) if event.get('dispatch_id') else '无动作 HTTP 编号'
+            lines.append(f"- {seq} {_literal(event['operation'])} {physical} · "
+                         f"前序观察 {_literal(event['source_observation'])} · "
+                         f"{delivery_label(event)} · {inner}")
+        elif event['kind']=='acknowledged':
+            nxt = event['next_observation']
+            after = '后续页面待证' if nxt is None else '随后观察 '+_literal(nxt)
+            lines.append(f"- {seq} {_literal(event['operation'])} 获确认 "
+                         f"{_literal(event['dispatch_id'])} · 前序观察 "
+                         f"{_literal(event['source_observation'])} · {after}")
+    if trace.get('accounting_errors'):
+        from .observed_trace import action_error_lines
+        lines.extend(action_error_lines(trace))
+        lines.append('动作记账另有错误，详见 report.json 的 observed_trace.accounting_errors。')
+    return lines
+
+
+def _coverage(folder, data, *, html_ready=False):
     exploration = data["exploration"]
     rows = exploration.get("coverage", [])
     pages = exploration.get("pages", [])
-    rules = data["validation"].get("coverage", [])
+    from .business_html import attempt_id, attempt_rows, case_results, projected_rules
+    groups = {}
+    projected = projected_rules(data)
+    for r in projected:
+        groups.setdefault(r["assertion_kind"], []).append(r)
+    slots = attempt_rows(projected)[0]
+    business = [case for case in case_results(projected, slots) if case["record"]["assertion_kind"] == "business"]
+    rules = [case for case in business
+             if any(a.get("status") != "not_run"
+                    for row in case["records"] for a in row.get("attempts", []))]
     lines = _header("功能覆盖清单", data)
+    from .observed_trace import initial_result, initial_label
+    first=initial_result(data)
+    if first is not None:
+        lines+=['','## 首次只读观察','',initial_label(first)]
+        if first!='unverified':
+            lines.append(f"可见控件 {len(data['initial_observation']['controls'])} 项；仅保留摘要，未授权后续动作。")
+        return lines
     lines += ["", "## 结果概览", "",
               f"发现 {len(pages)} 个页面状态，记录 {len(rows)} 项入口结果，执行 {len(rules)} 条业务规则。"]
     labels = Counter(row["status"] for row in rules)
@@ -103,14 +156,52 @@ def _coverage(folder, data):
     if exploration.get("limits"):
         lines.append("运行预算：" + "，".join(f"{_literal(LIMITS.get(k, k))} {_literal(v)}"
                                               for k, v in exploration["limits"].items()) + "。")
+    if data.get('observed_trace'):
+        if html_ready:
+            lines += ['', '[查看同会话结构证据](observed-home.html)']
+        if data.get('page_evidence',{}).get('status')=='inconsistent_evidence':
+            lines.append('会话或结构证据不一致，未关联页面。')
+        else:
+            nav = data.get('page_evidence',{}).get('first_navigation',{})
+            if nav.get('action')=='acknowledged' and nav.get('outcome')=='unverified':
+                lines.append('点击获确认，导航关联待证；以下保留原始观察与探索记录。')
+            lines += _trace_lines(data['observed_trace'])
     lines += ["", "## 业务功能验证", ""]
     if not rules:
         lines.append("暂无业务规则结果。")
-    for row in rules:
-        lines += [f"### {_literal(row['name'])}", "",
+    def detail_rows():
+        # One verdict per case. Keep the raw variants in report.json and
+        # show their observations here without promoting them to verdicts.
+        for case in business:
+            attempts = [a for row in case["records"] for a in row.get("attempts", [])]
+            if attempts:
+                yield dict(case["record"], status=case["status"], attempts=attempts,
+                           verdict_reason=case["reason"])
+        for kind, heading in (("navigation_reachability", "自动导航回放"), ("unknown", "分类待定")):
+            group = groups.get(kind, [])
+            if group:
+                count = sum(a["assertion_kind"] == kind for a in slots)
+                lines.extend(["", f"## {heading}（不计业务判定）", "", f"尝试次数：{count}。"])
+                shown = set()
+                for row in group:
+                    rid = row.get("rule_id")
+                    if rid in shown:
+                        continue
+                    shown.add(rid)
+                    items = [a for a in slots if a["rule"] == rid and a["source_kind"] == kind]
+                    reasons = ["同一尝试身份的记录冲突" if a.get("conflict") else "编号待定"
+                               for a in items if a.get("conflict") or type(a["attempt"]) is not int]
+                    yield dict(row, attempts=[v for a in items for v in a["variants"]],
+                               status="unknown" if reasons else row["status"],
+                               verdict_reason="；".join(dict.fromkeys(reasons)))
+
+    for row in detail_rows():
+        lines += [f"### {_literal(row.get('name', row['rule_id']))}", "",
                   f"规则 {_literal(row['rule_id'])} · {_literal(STATUS.get(row['status'], row['status']))}", ""]
-        for i, attempt in enumerate(row.get("attempts", []), 1):
-            lines.append("- " + _attempt_line(i, attempt))
+        if row.get("verdict_reason"):
+            lines.append("裁决依据：" + _literal(row["verdict_reason"]))
+        for attempt in row.get("attempts", []):
+            lines.append("- 原始记录：" + _attempt_line(attempt_id(attempt), attempt))
             if attempt.get("steps"):
                 lines.append("  - 路径　" + " → ".join(_step(x) for x in attempt["steps"]))
             links = _links(folder, attempt.get("evidence", []))
@@ -119,7 +210,30 @@ def _coverage(folder, data):
             if attempt.get("evidence_note"):
                 lines.append("  - " + _literal(attempt["evidence_note"]))
         lines.append("")
+    if data.get("replay_steps"):
+        lines += ["## 故障复测逐步回执", ""]
+        for item in data["replay_steps"]:
+            lines.append(f"- 第 {_literal(item['attempt'])} 次，第 {_literal(item['position'])} 步："
+                         f"{_literal(item['dispatch_state'])}；随后观测 {_literal(item['observed_page'] or '未知')}。")
+    if data.get('observed_trace') and data.get('page_evidence',{}).get('status')=='inconsistent_evidence':
+        lines.append('页面关联待证。原始观察、动作回执和探索记录保留在 report.json。')
+        return lines
     lines += ["## 可达页面", ""]
+    if isinstance(data.get("page_evidence"), list):
+        lines += ["### 本轮实际页面证据", ""]
+        for op in data.get("navigation_dispatches", []):
+            lines.append(f"- #{_literal(op['number'])} {_literal(str(op['step']))}："
+                         f"最近观测 {_literal(op['last_observed_page'] or '未知')}；"
+                         f"请求{'已确认' if op['receipt']=='acknowledged' else '已派发，结果未知'}；"
+                         f"随后观测 {_literal(op['subsequently_observed_page'] or '未知')}；变化原因未证。")
+        for item in data["page_evidence"]:
+            links = _links(folder, [item.get("png"), item.get("xml")])
+            lines.append(f"- {_literal(item['phase'])} · 操作 {_literal(item['navigation_operation'])}"
+                         f" · {_literal(item['target'])} · " +
+                         " · ".join([*links, *([_literal(item['reason'])] if item.get('reason') else [])]))
+        if not any(x["phase"] in ("home_observed_again","return") for x in data["page_evidence"]):
+            lines.append("- 没有“点击获确认后再次观察到首页”的页面记录。")
+        lines.append("")
     for page in pages:
         lines.append(f"- {_literal(page['title'])} · {_literal(page['id'])} · {_path(page.get('path', []))}")
     if not pages:
@@ -132,8 +246,12 @@ def _coverage(folder, data):
         lines += [f"- {_literal(STATUS.get(row['status'], row['status']))}　{_literal(row['label'])}",
                   f"  - 起点　{_literal(title)}；路径　{_path(row.get('path', []))}",
                   "  - 结果　" + _literal(row.get("reason", "未记录原因"))]
+        if row["status"] == "blocked" and "last_observed_page" in row:
+            lines.append("  - 最近观测　" + _literal(row["last_observed_page"] or "未知"))
         for i, attempt in enumerate(row.get("attempts", []), 1):
             lines.append("  - " + _attempt_line(i, attempt))
+            if attempt.get("exit_observation"):
+                lines.append("    - 独立退出观察（不计复现）：" + _literal(attempt["exit_observation"]))
     if not rows:
         lines.append("本轮未记录可达入口。")
     return lines
@@ -177,14 +295,24 @@ def _issues(folder, data):
     return lines
 
 
-def write_report(folder, data):
+def write_report(folder, data, *, html_report=False, rule_definitions=(), live_frames=None):
     """Write to an existing, fresh run directory and preserve earlier report sets."""
     folder = Path(folder).resolve(strict=True)
     if not folder.is_dir() or any(item.name != "evidence" for item in folder.iterdir()):
         raise ValueError("Expected a new run directory containing only its optional evidence folder")
+    if data.get('observed_trace'):
+        from .observed_trace import page_evidence
+        index = page_evidence(data)
+        if index is not None:
+            data = dict(data,page_evidence=index)
     contents = {"report.json": json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 "coverage.md": "\n".join(_coverage(folder, data)).rstrip() + "\n",
                 "issues.md": "\n".join(_issues(folder, data)).rstrip() + "\n"}
+    from .observed_trace import initial_result
+    initial=initial_result(data) is not None
+    if html_report and not data.get("observed_trace") and not initial:
+        from .business_html import render
+        contents["report.html"] = render(data, run_root=folder, rule_definitions=rule_definitions, live_frames=live_frames)
     created = []
     try:
         for name, body in contents.items():
@@ -196,3 +324,52 @@ def write_report(folder, data):
         for path in created:
             path.unlink(missing_ok=True)
         raise
+    if not data.get('observed_trace') and not (initial and html_report):
+        return
+    # The core reports are complete. Only publish the optional link after
+    # the HTML has closed successfully. Never roll back original facts.
+    phase='observed_html'
+    try:
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            if not initial:
+                from .observed_html import render
+                page=Path(temp)/'observed-home.html'
+                page.write_text(render(data),encoding='utf-8',newline='\n')
+                os.link(page,folder/page.name)
+                phase='coverage_link'
+                md=Path(temp)/'coverage.md'
+                md.write_text('\n'.join(_coverage(folder,data,html_ready=True)).rstrip()+'\n',
+                              encoding='utf-8',newline='\n')
+                os.replace(md,folder/md.name)
+            if html_report:
+                phase = 'business_html'
+                from .business_html import render as business
+                full = Path(temp)/'report.html'
+                full.write_text(business(data, run_root=folder, rule_definitions=rule_definitions),
+                                encoding='utf-8', newline='\n')
+                os.link(full, folder/full.name)
+    except (Exception,KeyboardInterrupt) as exc:
+        error=dict(phase=phase,type=type(exc).__name__)
+        diagnostics=[(phase,error['type'])]
+        try:
+            with tempfile.TemporaryDirectory(dir=folder) as temp:
+                sidecar=Path(temp)/'report-errors.json'
+                sidecar.write_text(json.dumps([error]),encoding='utf-8')
+                os.link(sidecar,folder/sidecar.name)
+        except (Exception,KeyboardInterrupt) as secondary:
+            diagnostics.append(('diagnostic_write_failed',type(secondary).__name__))
+        # TextIOWrapper may retain a failed write and try again at interpreter
+        # shutdown, replacing the actual exit status with 120. Do not enqueue
+        # these optional lines in the process stderr buffer or flush other work.
+        try:
+            message=''.join(f'derived_report_error: {stage} {kind}\n' for stage,kind in diagnostics)
+            try:
+                fd=sys.stderr.fileno()
+            except (AttributeError,OSError):
+                sys.stderr.write(message)  # e.g. a caller's StringIO capture
+            else:
+                os.write(fd,message.encode('ascii','backslashreplace'))
+        except (Exception,KeyboardInterrupt):
+            pass
+        if isinstance(exc,KeyboardInterrupt):
+            raise

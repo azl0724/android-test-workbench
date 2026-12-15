@@ -1,0 +1,239 @@
+"""Bounded discovery and independent replay over the same guarded device protocol."""
+import time
+from .common import POLICY, canonical, put, require, sha
+from .device import now
+
+
+class Limit(Exception):
+    pass
+
+
+class Stopped(BaseException):
+    pass
+
+
+def blank():
+    return dict(frames=[], events=[], entries=[], states={}, end='', sessions=[],
+                actions=0, depth=0, phase='准备', elapsed=0)
+
+
+def feature_rows(run):
+    # Scroll is transport. A feature is an independently identifiable entry.
+    return [r for r in run['entries'] if r['entry']['kind'] == 'tap']
+
+
+def cases_from(rows):
+    return [dict(id='C'+r['id'][1:], feature=r['id'], module=r['module'],
+                 label=r['entry']['label'], origin=r['from'], path=r['path'],
+                 target=r.get('to'), precondition=r['path'][0]['source'],
+                 evidence=r['proof'], runnable=r['status']=='observed',
+                 reason=r['reason'], basis='首次探索观察，未提供业务规范') for r in rows]
+
+
+def seal(folder, run, target):
+    plan = {'target': target, 'cases': cases_from(feature_rows(run))}
+    data = canonical(plan)
+    path = folder / 'frozen.json'
+    with path.open('xb') as f:
+        f.write(data)
+    path.chmod(0o400)
+    run['plan_sha256'] = sha(data)
+    put(folder/'run.json', run)
+    return plan
+
+
+def load_sealed(folder, digest):
+    data = (folder / 'frozen.json').read_bytes()
+    require(sha(data) == digest, '复测前用例摘要不一致')
+    import json
+    return json.loads(data)
+
+
+class Engine:
+    def __init__(self, folder, run, phone, guard, limits=POLICY):
+        self.folder, self.run, self.phone, self.guard = folder, run, phone, guard
+        self.limits = limits
+        self.current = self.frame = None
+        self.start = time.monotonic()
+        self.times = {}
+        self.exploring = False
+
+    def save(self):
+        if self.exploring:
+            self.run['elapsed'] = round(time.monotonic()-self.start, 3)
+        put(self.folder/'run.json', self.run)
+
+    def budget(self):
+        self.guard()
+        if self.exploring:
+            if self.run['actions'] >= self.limits['max_device_actions']:
+                raise Limit('设备动作达到上限')
+            if time.monotonic() - self.start >= self.limits['max_exploration_seconds']:
+                raise Limit('探索时间达到上限')
+
+    def capture(self, launching=False):
+        name = 'frame-%04d' % (len(self.run['frames'])+1)
+        pending = self.folder / 'pending.xml'
+        try:
+            screen, xml, png, front = self.phone.observe(launching)
+        except BaseException:
+            if pending.is_file():
+                partial = self.folder / (name+'-partial.xml')
+                pending.replace(partial)
+                self.run['partial'] = dict(name=partial.name, xml=sha(partial.read_bytes()))
+                self.save()
+            raise
+        put(self.folder/(name+'.xml'), xml)
+        put(self.folder/(name+'.png'), png)
+        pending.unlink(missing_ok=True)
+        f = dict(name=name, at=now(), front=front, state=screen.state,
+                 page=screen.page, title=screen.title, barrier=screen.barrier,
+                 notice=screen.notice, xml=sha(xml), png=sha(png))
+        self.run['frames'].append(f)
+        self.current, self.frame = screen, name
+
+    def move(self, op, stage, refresh=False):
+        self.budget()
+        if refresh or self.current is None:
+            self.capture()
+        self.budget()
+        kind = op if isinstance(op, str) else op['kind']
+        event = dict(stage=stage, kind=kind, before=self.frame, source=self.current.state,
+                     at=now(), label=op if isinstance(op,str) else op['label'])
+        self.run['events'].append(event)
+        self.save()
+        if self.exploring:
+            self.run['actions'] += 1
+        try:
+            self.phone.operate(op, self.current)
+        except Exception as exc:
+            event['error'] = str(exc)[:240]
+        finally:
+            try:
+                self.capture(kind == 'launch')
+                event.update(after=self.frame, target=self.current.state,
+                             barrier=self.current.barrier, notice=self.current.notice)
+            finally:
+                self.save()
+        return event
+
+    def follow(self, path, stage):
+        event = self.move('launch', stage, refresh=True)
+        for step in path:
+            if event.get('error') or self.current.barrier:
+                break
+            if self.current.state != step['source']:
+                return '来源状态与首次观察不符'
+            matches = [e for e in self.current.choices if e == step['entry'] and not e['reason']]
+            if len(matches) != 1:
+                return '定位失败或安全条件已改变'
+            event = self.move(matches[0], stage)
+            if event.get('error') or self.current.barrier:
+                break
+            if self.current.state != step['target']:
+                return '实际状态与冻结预期不符'
+        return event.get('error') or self.current.barrier
+
+    def restore(self, state, path):
+        if self.current.state == state and not self.current.barrier:
+            return ''
+        if not self.current.barrier:
+            event = self.move('back', '返回')
+            if not event.get('error') and self.current.state == state and not self.current.barrier:
+                return ''
+        why = self.follow(path, '重访')
+        return why or ('' if self.current.state == state else '无法重访来源状态')
+
+    def walk(self, path):
+        src, evidence = self.current, self.frame
+        depth = len(path)
+        if src.barrier:
+            return
+        self.run['depth'] = max(self.run['depth'], depth)
+        if self.times.get(src.state, 10**6) <= depth:
+            return
+        self.times[src.state] = depth
+        self.run['states'][src.state] = dict(page=src.page, title=src.title,
+                                              depth=depth, frame=evidence)
+        todo = []
+        for item in src.choices:
+            prior = next((r for r in self.run['entries'] if r['from'] == src.state and
+                          r['entry']['key'] == item['key']), None)
+            if prior and prior['reason'] != '深度达到上限':
+                continue
+            row = prior or dict(id='F%04d'%(len(self.run['entries'])+1))
+            if not prior:
+                self.run['entries'].append(row)
+            reason = item['reason'] or ('深度达到上限' if depth >= self.limits['max_depth'] else '')
+            state = 'blocked' if reason.startswith('受阻') else 'skipped' if reason else 'new'
+            action = dict(entry=item, source=src.state, target=None)
+            row.update(module=src.title, entry=item, path=path+[action], status=state,
+                       reason=reason, proof=[evidence], depth=depth+1)
+            row['from'] = src.state
+            if not reason:
+                todo.append(row)
+        self.save()
+        for row in sorted(todo, key=lambda r:r['entry']['kind']=='scroll'):
+            self.budget()
+            why = self.restore(src.state, path)
+            if why:
+                row.update(status='blocked', reason='无法安全恢复 · '+why)
+                self.save()
+                continue
+            e = row['entry']
+            if e not in self.current.choices:
+                row.update(status='blocked', reason='控件已变化')
+                continue
+            event = self.move(e, '探索')
+            dest = self.current
+            row.update(proof=[event['before'], event['after']], to=dest.state, observed=dest.title)
+            row['path'][-1]['target'] = dest.state
+            if event.get('error') or dest.barrier:
+                row.update(status='blocked', reason=dest.barrier or event['error'])
+            elif src.state == dest.state:
+                row.update(status='unchanged', reason='未观察到可验证的状态变化')
+            elif dest.state in {s['source'] for s in path}:
+                row.update(status='cycle', reason='回到上层，导航动作不计功能')
+            else:
+                row['status'] = 'observed'
+                self.walk(row['path'])
+            self.save()
+
+    def discover(self):
+        self.exploring = True
+        self.start = time.monotonic()
+        self.run['phase'] = '探索'
+        try:
+            e = self.move('launch', '探索', refresh=True)
+            if e.get('error') or self.current.barrier:
+                self.run['end'] = '首屏受阻 · '+(e.get('error') or self.current.barrier)
+            else:
+                self.walk([])
+                self.run['end'] = '候选耗尽'
+        except Limit as exc:
+            self.run['end'] = str(exc)
+        finally:
+            for row in self.run['entries']:
+                if row['status'] == 'new':
+                    row.update(status='skipped', reason=self.run['end'] or '任务中断')
+            self.save()
+            self.exploring = False
+
+    def replay(self, plan):
+        self.run['phase'] = '独立复测'
+        by_id = {r['id']: r for r in feature_rows(self.run)}
+        for test in plan['cases']:
+            if not test['runnable']:
+                continue
+            self.guard()
+            row = by_id[test['feature']]
+            start = len(self.run['events'])
+            why = self.follow(test['path'], test['id'])
+            matches = bool(not why and self.current.state == test['target'] and
+                           len(self.run['events']) == start+1+len(test['path']))
+            row['replay'] = dict(status='passed' if matches else 'blocked' if self.current.barrier else 'failed',
+                                 expected=test['target'], actual=self.current.state,
+                                 observed=self.current.title, reason=why or '',
+                                 proof=[k for e in self.run['events'][start:] for k in
+                                        (e['before'], e['after'])])
+            self.save()
