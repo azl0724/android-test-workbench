@@ -127,7 +127,6 @@ class Phone:
                 "appium:shouldTerminateApp": False,
                 "appium:disableSuppressAccessibilityService": True,
                 "appium:newCommandTimeout": 60}
-        caps["appium:skipServerInstallation"] = True
         self.guard()
         marker = self.folder / "session.private.json"
         dump(marker, {"creating": now()})

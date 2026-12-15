@@ -37,6 +37,7 @@ class Fake(BaseHTTPRequestHandler):
             value={'ready':True}
         elif p=='/session':
             state.page=0
+            state.caps=req['capabilities']['alwaysMatch']
             state.sessions+=1
             value={'sessionId':uuid.uuid4().hex}
         elif p.endswith('/source'):
@@ -123,6 +124,9 @@ esac
         self.assertEqual(t['status'],'completed',(t.get('error'),(path/'worker.log').read_text(),t.get('summary')))
         self.assertTrue(verify(path)['minimum_met'])
         self.assertEqual((self.phone.sessions,self.phone.closed),(2,2))
+        self.assertNotIn('appium:skipServerInstallation',self.phone.caps)
+        self.assertIs(self.phone.caps['appium:autoGrantPermissions'],False)
+        self.assertIs(self.phone.caps['appium:noReset'],True)
         self.assertEqual(read(path/'inputs.json')['denied'],[])
         self.assertEqual(t['summary']['passed'],2)
         self.assertEqual(t['summary']['uncovered'],1)
