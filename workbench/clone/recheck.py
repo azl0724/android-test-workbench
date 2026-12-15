@@ -1,5 +1,6 @@
 """Re-evaluate paired UI captures without touching the device or modifying prior verdicts."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import struct
@@ -7,11 +8,11 @@ import sys
 import xml.etree.ElementTree as ET
 
 from .audit import _png
-from .port import HOST, PROBE, probe, Blocked, nodes, one, picker, picker_rows, check
+from .port import (HOST, PROBE, LABEL, NAME, _complete_rows, probe, Blocked, nodes, one,
+                   picker, picker_rows, check)
 
 
-def inspect(path, kind):
-    check(kind in ('picker', 'search'), '不支持的单帧核对')
+def _host_nodes(path):
     image = path.with_suffix('.png')
     check(path.suffix == '.xml' and not path.is_symlink() and not image.is_symlink(), '原件类型异常')
     _png(image.read_bytes())
@@ -21,7 +22,12 @@ def inspect(path, kind):
     check(tree.tag == 'hierarchy' and not any(
           n.get('displayed') != 'false' and n.get('package') not in
           (None, '', HOST, 'com.android.systemui') for n in tree.iter()), '存在外部窗口')
-    ns = nodes(raw.decode())
+    return nodes(raw.decode())
+
+
+def inspect(path, kind):
+    check(kind in ('picker', 'search'), '不支持的单帧核对')
+    ns = _host_nodes(path)
     if kind == 'picker':
         picker(ns)
         count = picker_rows(ns)
@@ -35,6 +41,30 @@ def inspect(path, kind):
     if field.get('text') and field.get('text') == field.get('hint'):
         status = 'hint_ambiguous'
     return dict(view='search', initial_value=status, focus=field.get('focused') == 'true')
+
+
+def _visible_names(path):
+    ns = _host_nodes(path)
+    picker(ns)
+    rows = _complete_rows(ns)
+    live = set(ns)
+    names = [one(n for n in row.iter() if n in live and n.get('resource-id') == NAME)
+             for row in rows]
+    check(names and all(n.get('class') == 'android.widget.TextView' and
+          n.get('text', '').strip() for n in names), '应用行缺少名称')
+    check(all(n in names for n in ns if n.get('resource-id') == NAME or
+              n.get('text', '').strip() == LABEL), '存在不完整或列表外的同名项')
+    return Counter(n.get('text').strip() for n in names)
+
+
+def picker_delta(paths):
+    """Only diagnose two visible lists. Never provide an action or a selector."""
+    check(len(paths) == 2, '需要安装前和安装后两份选择页')
+    before, after = map(_visible_names, paths)
+    return dict(rows_before=before.total(), rows_after=after.total(),
+                candidates_before=before[LABEL], candidates_after=after[LABEL],
+                prior_rows_preserved=not bool(before - after),
+                single_addition=not before[LABEL] and after == before + Counter({LABEL: 1}))
 
 
 def _snapshot(path, *, original, saved):
@@ -71,6 +101,9 @@ def _snapshot(path, *, original, saved):
 def markers(paths):
     """Only compare five local pairs. A new process cannot prove a stop action."""
     check(len(paths) == 5 and len({p.resolve() for p in paths}) == 5, '需要五对独立原件')
+    # A hard link under a different basename still points to the same capture.
+    originals = [p.with_suffix(ext).stat() for p in paths for ext in ('.xml', '.png')]
+    check(len({(s.st_dev, s.st_ino) for s in originals}) == 10, '原件被复用')
     before, opened, saved, after, reopened = [
         _snapshot(p, original=i in (0, 3), saved=i == 2) for i, p in enumerate(paths)]
     check(before[1] == after[1] == opened[1] == 'EMPTY' and
@@ -95,13 +128,17 @@ def main(argv=None):
     if argv and argv[0] == 'markers':
         return _marker_command(argv[1:])
     parser = argparse.ArgumentParser(description="离线复核真机页面结构，不计入入口覆盖或全链路通过")
-    parser.add_argument('kind', choices=['picker', 'search', 'markers'],
-                        help='markers 仅辅助核对本体基线、分身初启、保存后、本体复查、分身重开五对本地原件，不能证明停止操作')
+    parser.add_argument('kind', choices=['picker', 'search', 'delta', 'markers'],
+                        help='delta 对比安装前后可见行。markers 核对五对本地原件，不能证明停止操作')
     parser.add_argument('captures', type=Path, nargs='+')
     args = parser.parse_args(argv)
     if args.kind == 'markers':
         return _marker_command(args.captures)
     try:
+        if args.kind == 'delta':
+            result = picker_delta(args.captures)
+            print(json.dumps(result))
+            return 0 if result['single_addition'] else 2
         results = [inspect(p, args.kind) for p in args.captures]
         print(json.dumps(dict(kind=args.kind, observations=results)))
         return 0

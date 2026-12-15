@@ -43,6 +43,27 @@ class TestRecheck(unittest.TestCase):
         if code == 0:
             return json.loads(result.getvalue())['observations'][0]
 
+    def test_equal_row_counts_can_hide_two_candidates_or_a_lost_row(self):
+        from copy import deepcopy
+        apps = self.picker()
+        before = self.file.with_name("before.xml")
+        before.write_bytes(ET.tostring(self.root))
+        before.with_suffix('.png').write_bytes(PNG)
+        apps.append(deepcopy(apps[0]))
+        apps[-1][1].set('text', LABEL)
+        for replacement, count, code in [('private-content', 1, 0), (LABEL, 2, 2),
+                                          ('other', 1, 2)]:
+            apps[0][1].set('text', replacement)
+            self.file.write_bytes(ET.tostring(self.root))
+            buf = StringIO()
+            with redirect_stdout(buf), redirect_stderr(buf):
+                self.assertEqual(recheck.main(['delta', str(before), str(self.file)]), code)
+            self.assertNotIn('private', buf.getvalue())
+            self.assertNotIn(LABEL, buf.getvalue())
+            self.assertEqual(json.loads(buf.getvalue()), dict(
+                rows_before=5, rows_after=6, candidates_before=0, candidates_after=count,
+                prior_rows_preserved=code == 0, single_addition=code == 0))
+
     def test_structure_does_not_authorize_app_selection(self):
         apps = self.picker()
         self.assertEqual(self.run_check(), dict(view='picker', complete_rows=5))
@@ -161,6 +182,20 @@ class MarkerRecheck(unittest.TestCase):
                 n.set('text', value)
                 self.verify(2)
                 n.set('text', old)
+
+    def test_original_baseline_cannot_double_as_recheck_by_hardlink(self):
+        self.verify(0)
+        for ext in ('.xml', '.png'):
+            with self.subTest(ext=ext):
+                copy = self.paths[3].with_suffix(ext)
+                original = copy.read_bytes()
+                copy.unlink()
+                copy.hardlink_to(self.paths[0].with_suffix(ext))
+                try:
+                    self.verify(2)
+                finally:
+                    copy.unlink()
+                    copy.write_bytes(original)
 
     def test_hidden_duplicate_or_foreign(self):
         root = self.trees[2]

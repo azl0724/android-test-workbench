@@ -28,9 +28,12 @@
 ```sh
 python3 -B -m workbench.clone.recheck picker "$FIRST/02-add.xml" "$REPLAY/02-add.xml"
 python3 -B -m workbench.clone.recheck search "$FIRST/04-search.xml" "$REPLAY/04-search.xml"
+python3 -B -m workbench.clone.recheck delta "$BEFORE_PICKER" "$AFTER_PICKER"
 ```
 
 退出 0 表示识别了页面。搜索结果为 `hint_ambiguous` 时无法确认输入框为空，不得覆盖。退出 2 表示原件或页面判据不足。单独一张应用行截图无法证明目标包身份。
+
+`delta` 只读核对安装前后两张选择页的可见行。原有每种名称的数量必须保持一致，测试名称只能从 0 项变成 1 项。两次列表都从 5 行变成 6 行，也可能有一次出现两个同名候选。此时返回 2。输出只含计数和布尔值。单独的差集不能证明安装身份，命令没有设备操作能力。
 
 ### 复核隔离与重开后的数据
 
