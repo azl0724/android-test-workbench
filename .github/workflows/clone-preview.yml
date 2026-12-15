@@ -1,0 +1,41 @@
+name: Clone App offline preview
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/clone-preview.yml'
+      - 'workbench/experience/**'
+      - 'workbench/clone/**'
+      - 'scripts/check_clone_preview.py'
+      - 'tests/test_experience*.py'
+      - 'docs/clone-preview.md'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check imports and deterministic exports
+        run: python3 -B -m unittest discover -s tests -p 'test_experience*.py' -v
+      - name: Build from the sanitized index without any device input
+        run: |
+          python3 -B -m workbench.experience --out review
+          (cd review && sha256sum -c SHA256SUMS.txt)
+          python3 -B scripts/check_clone_preview.py review/report.html
+      - name: Publish only the portable files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clone-app-preview-${{ github.event.pull_request.head.sha }}
+          path: |
+            review/report.html
+            review/history.json
+            review/features.xlsx
+            review/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
