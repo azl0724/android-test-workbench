@@ -437,6 +437,13 @@
       "result": "success"
     },
     "local_evidence": "首次开发集成离线子集 84 项通过。队列版本离线子集 123 项通过，1 项因本机缺少 Android 构建环境跳过。离线输入均为模拟数据。",
-    "external": "已在开发环境执行 Codex 探索器、Astra 反例、并行实现与调研职能。未建立外部 DeepSeek、Muse 或 Dots 客户端连接，原件分析待接入。"
+    "external": "已在开发环境执行 Codex 探索器、Astra 反例、并行实现与调研职能。未建立外部 DeepSeek、Muse 或 Dots 客户端连接，原件分析待接入。",
+    "picker_review": {
+      "input": "94e0bcd8c507a58298fe995b864fc6764eda3cdb",
+      "severity": "P1",
+      "case": "L03 同一行隐藏正确包名并显示其他应用包名，仍选择并继续创建。合成反例可复现。",
+      "correction": "仅以同一行唯一可见包名佐证目标，排除隐藏祖先、冲突身份、重复节点，选项页与验收阶段复核。",
+      "verification": "六项模拟队列反例原版均失败，修订后均通过。未替代真机核验。"
+    }
   }
 }

@@ -137,6 +137,64 @@ class TestQueue(unittest.TestCase):
         (self.q/(stop['name']+'.png')).unlink()
         self.assertEqual(verify.main(self.q),2)
 
+    def _picker_conflict(self, fault):
+        from workbench.clone.port import PROBE
+        original = FakePhone.source
+
+        def source(phone):
+            raw = original(phone)
+            if phone.screen == 'options' and fault == 'options':
+                root = ET.fromstring(raw)
+                widget(root[0], 'package', 'org.example.other')
+                return ET.tostring(root, encoding='unicode')
+            if phone.screen != 'picker' or fault == 'options':
+                return raw
+            root = ET.fromstring(raw)
+            row = next(n for n in root.iter() if n.get('resource-id') == HOST+':id/fixture')
+            target = next(n for n in row if n.get('text') == PROBE)
+            if fault == 'hidden':
+                target.set('displayed', 'false')
+            if fault == 'parent':
+                row.remove(target)
+                parent = widget(row, 'inner', cls='LinearLayout')
+                parent.set('displayed', 'false')
+                parent.append(target)
+            if fault == 'description':
+                target.set('content-desc', 'org.example.other')
+            else:
+                widget(row, 'other_package', PROBE if fault == 'duplicate' else 'org.example.other')
+            return ET.tostring(root, encoding='unicode')
+        with patch.object(FakePhone,'source',source):
+            t = queue.work(self.root)
+        self.assertEqual(t['exit_code'], 2)
+        self.assertEqual(len(self.phones),1)
+        phone = self.phones[0]
+        self.assertEqual(phone.query, '')
+        self.assertEqual(phone.inventory, ['既有项'])
+        if fault != 'options':
+            self.assertNotIn(('fixture','click'), phone.log)
+        self.assertNotIn(('option_name','value'), phone.log)
+        self.assertNotIn(('create','click'), phone.log)
+        self.assertEqual(report.verify_exports(self.q)['cases'][2]['status'],'blocked')
+
+    def test_hidden_expected_package_cannot_authorize_another_app(self):
+        self._picker_conflict('hidden')
+
+    def test_hidden_ancestor_cannot_authorize_another_app(self):
+        self._picker_conflict('parent')
+
+    def test_conflicting_package_in_same_row(self):
+        self._picker_conflict('other')
+
+    def test_duplicate_package_witnesses_are_ambiguous(self):
+        self._picker_conflict('duplicate')
+
+    def test_conflicting_content_description(self):
+        self._picker_conflict('description')
+
+    def test_options_with_changed_package_block_before_naming(self):
+        self._picker_conflict('options')
+
     def test_b01_lease_prevents_touch(self):
         with queue.exclusive(self.root/'device.lock'):
             with self.assertRaises(BlockingIOError):

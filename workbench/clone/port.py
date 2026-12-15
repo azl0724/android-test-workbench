@@ -99,6 +99,50 @@ def picker(ns):
     return True
 
 
+_PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
+
+
+def _fixture_identity(visible, *, required):
+    # Inspect only nodes returned by nodes(), which also removes hidden ancestors.
+    # Text and accessibility description on the same node are one witness if equal.
+    witnesses = set()
+    for node in visible:
+        for attr in ('text', 'content-desc'):
+            value = node.get(attr, '').strip()
+            if _PACKAGE.search(value):
+                check(node.get('package') == HOST and value == PROBE and
+                      node.get('enabled') != 'false', '出现其他包名或应用身份不明确')
+                witnesses.add(node)
+    check(len(witnesses) == 1 if required else len(witnesses) <= 1,
+          '无法确认唯一可见的测试应用包名')
+
+
+def fixture_row(ns):
+    picker(ns)
+    label = one(n for n in ns if n.get('text') == LABEL and n.get('class') != 'android.widget.EditText')
+    row = one(n for n in ns if label in list(n))
+    check(label.get('package') == row.get('package') == HOST and
+          row.get('scrollable') != 'true' and label.get('enabled') != 'false',
+          '不能从当前应用列表唯一选择测试对象')
+    live = set(ns)
+    candidates = [n for n in row.iter() if n in live]
+    _fixture_identity(candidates, required=True)
+    target = row if row.get('clickable') == 'true' else label
+    check(target.get('clickable') == 'true' and
+          not any(n is not target and n.get('clickable') == 'true' for n in candidates),
+          '选择目标含其他可操作控件')
+    return target
+
+
+def option_field(ns):
+    _fixture_identity(ns, required=False)
+    one((n for n in ns if n.get('package') == HOST and n.get('text') == LABEL and
+         n.get('class') != 'android.widget.EditText'), '未核实测试应用专属选项')
+    button(ns, '创建分身','创建克隆')
+    return one(n for n in ns if n.get('class') == 'android.widget.EditText'
+               and n.get('content-desc') in ('分身名称','克隆名称'))
+
+
 def _match_choice(view, node):
     matches = [e for e in view.choices if e['kind'] == 'tap' and
                all(node.get(k) == v for k,v in e['selector']['attrs'].items())
@@ -231,7 +275,7 @@ class Port:
                     self._act(search, 'search', LABEL)
                     check(by_id(self.ns, rid).get('text') == LABEL, '搜索输入回读失败')
                     picker(self.ns)
-                    self._fixture_row()
+                    fixture_row(self.ns)
                 finally:
                     self._sample()
                     picker(self.ns)
@@ -239,13 +283,13 @@ class Port:
                         self._input(rid, 'clear_search', None)
                     check(not by_id(self.ns, rid).get('text'), '未确认临时搜索输入恢复')
                     self.input_dirty = False
-            self._act(self._fixture_row())
-            self._options()
+            self._act(fixture_row(self.ns))
+            option_field(self.ns)
             return dict(fixture=PROBE, selected=True)
         if op == 'create':
-            field = self._options()
+            field = option_field(self.ns)
             self._act(field, 'option', token)
-            check(self._options().get('text') == token, '分身名称未确认')
+            check(option_field(self.ns).get('text') == token, '分身名称未确认')
             create = button(self.ns, '创建分身','创建克隆')
             self.dirty = True
             try:
@@ -302,20 +346,6 @@ class Port:
             self.dirty = final != self.inventory or marker != 'EMPTY' or self.input_dirty
             return dict(clone=token, inventory=final, original=digest, restored=not self.dirty)
         raise Blocked('动作不在全链路中')
-
-    def _fixture_row(self):
-        picker(self.ns)
-        label = one(n for n in self.ns if n.get('text') == LABEL and n.get('class') != 'android.widget.EditText')
-        row = one(n for n in self.ns if label in list(n))
-        check(any(n.get('text') == PROBE or n.get('content-desc') == PROBE for n in row.iter()),
-              '应用选择行未证实离线夹具包名')
-        return row if row.get('clickable') == 'true' else label
-
-    def _options(self):
-        check(any(n.get('text') == LABEL for n in self.ns) and
-              any(n.get('text') in ('创建分身','创建克隆') for n in self.ns), '未核实测试应用专属选项')
-        return one(n for n in self.ns if n.get('class') == 'android.widget.EditText'
-                   and n.get('content-desc') in ('分身名称','克隆名称'))
 
     def perform(self, op, token):
         self.op, self.token = op, token

@@ -1,7 +1,7 @@
 """Second pass over the local camera roll and observed business facts, without device I/O."""
 import json
 from . import lifecycle
-from .port import HOST, PROBE, home, nodes, owned_row
+from .port import HOST, PROBE, home, nodes, owned_row, fixture_row, option_field
 from ..blind.common import require, sha
 
 
@@ -64,6 +64,17 @@ def verify_queue(folder, payload):
             name = rows[key][phase]['after']['name']
             require(lookup[name]['front']==package, '夹具与分身前台混淆')
             return xml(name)
+        # L03 ends at options. Recheck the picker frame immediately preceding
+        # selection, including when the transient search was cleared first.
+        selected = rows['L03'][phase]
+        position = int(selected['after']['name'].split('-')[1]) - 2
+        prior = frames[position]
+        require(prior['session'] == session['alias'] and prior['front'] == HOST and
+                selected['before']['name'] <= prior['name'] < selected['after']['name'],
+                '选择应用缺少同会话操作前帧')
+        fixture_row(xml(prior['name']))
+        option_field(after('L03'))
+        option_field(xml(rows['L04'][phase]['before']['name']))
         before = home(after('L01'))
         inventories.append(before)
         require(token not in before and home(after('L11'))==before, '清理没有恢复基线')
