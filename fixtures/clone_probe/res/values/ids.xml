@@ -1,0 +1,7 @@
+<resources>
+    <item type="id" name="process_id" />
+    <item type="id" name="marker" />
+    <item type="id" name="input" />
+    <item type="id" name="save" />
+    <item type="id" name="status" />
+</resources>
