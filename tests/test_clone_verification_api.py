@@ -79,3 +79,56 @@ class VerificationAPI(unittest.TestCase):
         self.assertEqual(verify.verify(fixture.folder), 0)
         fixture.evidence['program_sha256'] = '0' * 64
         fixture.check(2)
+
+    def test_public_entry_points_require_finished_task(self):
+        folder = self.make_queue()
+        path = folder / 'task.json'
+        task = read(path)
+        self.check_both(folder, 0)
+        self.assertEqual(verify._before_finish(folder), 2)
+        for key, value in [('status', 'blocked'), ('restored', False), ('cleanup', 'unknown'),
+                           ('exit_code', 2), ('exit_code', False), ('phase', 'first'),
+                           ('ended', None), ('ended', 'invalid'), ('error', 'TimeoutExpired')]:
+            with self.subTest(key=key, value=value):
+                put(path, {**task, key: value})
+                self.check_both(folder, 2)
+        for name in task['artifacts']:
+            with self.subTest(artifact=name):
+                put(path, dict(task, artifacts={**task['artifacts'], name: '0' * 64}))
+                self.check_both(folder, 2)
+        running = dict(task, status='running', exit_code=2)
+        del running['ended'], running['artifacts']
+        put(path, running)
+        self.check_both(folder, 2)
+        self.assertEqual(verify._before_finish(folder), 0)
+        put(path, dict(running, cleanup='unknown'))
+        self.assertEqual(verify._before_finish(folder), 2)
+
+    def test_invalid_task_or_inventory(self):
+        folder = self.make_queue()
+        for name in ('task.json', 'uncovered.json'):
+            with self.subTest(name=name):
+                path = folder / name
+                original = path.read_bytes()
+                put(path, b'not JSON')
+                self.check_both(folder, 2)
+                put(path, original)
+        for items in ({}, [None], [{'id': 'L10'}], [{'id': 'F0007'}] * 2):
+            with self.subTest(items=items):
+                put(folder / 'uncovered.json', items)
+                self.check_both(folder, 2)
+
+    def test_real_ids_require_full_inventory_and_per_id_classification(self):
+        from workbench.clone import report
+        registry = read(queue.HERE.parent / 'experience' / 'index.json')
+        known = set(registry)
+        gaps = [dict(id=fid, depth=row[2], category=row[4], counterexamples=['test'],
+                     shape={'text': True, 'content-desc': False, 'resource-id': True,
+                            'child_label': False, 'source_count': 1})
+                for fid, row in registry.items() if row[4] != 'verified']
+        with self.assertRaises(RuntimeError):
+            verify._uncovered([], known, report.BASE)
+        verify._uncovered(gaps, known, report.BASE)
+        gaps[0]['category'], gaps[1]['category'] = gaps[1]['category'], gaps[0]['category']
+        with self.assertRaises(RuntimeError):
+            verify._uncovered(gaps, known, report.BASE)

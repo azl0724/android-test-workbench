@@ -40,7 +40,8 @@
       ],
       "blocked": 0
     },
-    "source": "仅在原工作台本机读取旧任务，验摘要再解析 44 对。缺原件不得补造 F 编号。"
+    "source": "仅在原工作台本机读取旧任务，验摘要再解析 44 对。缺原件不得补造 F 编号。",
+    "index_sha256": "860a0fa6d8bf619d078a109ebd858f89384688a9073ce9a8d5bc3a81da633891"
   },
   "owners": [
     "集成人负责唯一出口、任务队列及最终核验。直接读写项目或私有任务目录，不转派。",
@@ -424,7 +425,8 @@
       "replay/observations.json"
     ],
     "codes": "enqueue 的 0 仅表示入队。work 和 verify 的 0 表示两轮验收通过，1 表示明确断言失败，2 表示受阻、缺证或未达覆盖门槛。",
-    "preview": "python3 -B -m workbench.experience --out review"
+    "preview": "python3 -B -m workbench.experience --out review",
+    "preview_scope": "便携版为脱敏索引，--root 版先核对原件。preflight 记录 18:16 建会前受阻范围，不能作为已执行结果。"
   },
   "history": {
     "first_commit": "669e90339f0d243edd61c454a9c41d2413f4cf75",
@@ -450,6 +452,12 @@
       "fix": "8053d460dc87e31c94bd748f24f59288688995d6",
       "ci": 49515556294,
       "result": "两个 Python 版本各 994 项，跳过 50。API 与 CLI 均拒收篡改停止帧的合成包。"
+    },
+    "preview": {
+      "commit": "8a014c3024c58d80c7731470061b744d0dffeff1",
+      "mac": "原机 44 对文件相符，Chrome 实测 32 项、26 个缺口与两处添加入口。",
+      "ci_artifact": 49517179847,
+      "review": "Astra 复现清理状态矛盾、二次设备识别超时和跨会话帧复用。三项均已补反例。"
     }
   }
 }

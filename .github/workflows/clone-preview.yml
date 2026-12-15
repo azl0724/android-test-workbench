@@ -37,5 +37,8 @@ jobs:
             review/history.json
             review/features.xlsx
             review/SHA256SUMS.txt
+            review/preflight/report.html
+            review/preflight/cases.json
+            review/preflight/features.xlsx
           if-no-files-found: error
           retention-days: 30

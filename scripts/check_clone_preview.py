@@ -30,6 +30,18 @@ CHECK = r"""<script>
   expect(find('#entries .detail').textContent.includes('frame-0038'));
   query('');
   expect(shown().length === 32);
+  expect(document.querySelectorAll('#tiles button').length === 44);
+  find('#tiles button:first-child').click();
+  expect(find('#frameInfo').textContent.includes('过程帧'));
+  find('#tiles button:last-child').click();
+  expect(find('#frameInfo').textContent.includes('F0033'));
+  find('#frameInfo button').click();
+  expect(shown().join() === 'F0033' && find('#entries details').open);
+  find('#blocked').click();
+  expect(document.querySelectorAll('#results details').length === 43);
+  expect(find('#case-L10').textContent.includes('未执行'));
+  find('#reset').click();
+  expect(!find('#results details'));
   expect(document.documentElement.scrollWidth <= innerWidth + 1);
   document.body.dataset.smoke = 'ok';
 })();
@@ -64,7 +76,7 @@ def smoke(path):
             parser.feed(result.stdout.decode())
             if not parser.passed:
                 raise SystemExit(f"Chrome interaction check failed at {width}px")
-            print(f"Chrome {width}px OK: 32 entries, 26 gaps, two add paths, F0007, F0028")
+            print(f"Chrome {width}px OK: 32 entries, 26 gaps, two add paths, F0007, F0028, 44 frames, 43 blocked cases")
 
 
 if __name__ == "__main__":

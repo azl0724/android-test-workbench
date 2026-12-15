@@ -78,7 +78,8 @@ const run = {before:proof,after:{...proof,name:'frame-0002'},actual:'ok',passed:
 const doc = {version:'clone-v1',target:'com.pengyou.cloneapp',
  cases:[...history,...chain,{id:'N0123456789abcdef'}].map(({id}) => ({
    id,label:'test',module:'module',expected:'ok',precondition:'ready',steps:['step'],
-   reason:'',status:'verified',runnable:true,first:{...run,session:'a'},replay:{...run,session:'b'}
+   reason:'',status:'verified',runnable:true,first:{...run,session:'a'},replay:{...run,session:'b',
+     before:{...proof,name:'frame-0003'},after:{...proof,name:'frame-0004'}}
  })),
  coverage:{known:33,executed:33,verified:33,failed:0,blocked:0,
    baseline_known:32,baseline_executed:32,baseline_verified:32}};
@@ -88,7 +89,8 @@ for (const mutate of [
  d=>d.cases[0].id='F8888', d=>d.cases[0].id='F0001', d=>d.cases[43].id='Nxyz',
  d=>d.cases[0].first.session='b', d=>d.cases[0].replay=null,
  d=>d.cases[0].first.passed='true', d=>d.cases[0].first.passed=false,
- d=>d.cases[0].first.before.name='frame-0002', d=>d.cases[0].first.before.png='bad', d=>d.cases[0].status='ok',
+ d=>d.cases[0].first.before.name='frame-0002', d=>d.cases[0].replay.before=d.cases[0].first.before,
+ d=>d.cases[0].first.after.xml='2'.repeat(64), d=>d.cases[0].first.before.png='bad', d=>d.cases[0].status='ok',
  d=>d.cases[0].steps=[42], d=>d.cases[0].runnable=1, d=>d.cases[0].extra=true,
  ...Object.keys(doc.coverage).map(key=>d=>d.coverage[key]++)
 ]) {

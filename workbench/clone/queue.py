@@ -9,7 +9,9 @@ import secrets
 import subprocess
 import sys
 import time
+import traceback
 
+from ..blind import device
 from ..blind.common import canonical, put, read, require, sha
 from ..blind.device import Phone, identify, release, now
 from . import baseline, lifecycle, navigation, report, verify
@@ -112,10 +114,34 @@ def _identify_operation(cmd):
         case [_, '-s', _, 'shell', 'dumpsys', 'package', package] if package == HOST:
             return 'read_package'
         case [_, '-s', _, 'shell', 'cmd', 'package', 'resolve-activity', '--brief',
-              '-a', _, '-c', _, '-p', package] if package == HOST:
+              '-a', device.MAIN, '-c', device.LAUNCHER, '-p', package] if package == HOST:
             return 'resolve_activity'
         case _:
             return 'unknown'
+
+
+def _timeout_details(exc, stage, preflight, started):
+    limit = exc.timeout
+    if type(limit) not in (int, float) or not 0 < limit <= sys.float_info.max:
+        limit = None
+    return dict(stage=stage, preflight=preflight, operation=_identify_operation(exc.cmd),
+                timeout_seconds=limit, elapsed_seconds=round(time.monotonic() - started, 3),
+                session_created=False)
+
+
+def _before_session(exc, phase, phone):
+    # Phone.connect assigns serial/details immediately after identify, before any RPC.
+    # Require evidence of that exact call and an empty, newly created phase directory.
+    if (not isinstance(phone, device.Phone) or phone.serial or phone.details or phone.route is not None
+            or _identify_operation(exc.cmd) == 'unknown'):
+        return False
+    if not any(frame.f_code is getattr(device.identify, '__code__', None)
+               for frame, _ in traceback.walk_tb(exc.__traceback__)):
+        return False
+    try:
+        return not any(phase.iterdir())
+    except OSError:
+        return False
 
 
 def execute(folder, ref, rows, task):
@@ -135,13 +161,7 @@ def execute(folder, ref, rows, task):
         try:
             serial, current = identify(HOST)
         except subprocess.TimeoutExpired as exc:
-            limit = exc.timeout
-            if type(limit) not in (int, float) or not 0 < limit <= sys.float_info.max:
-                limit = None
-            # work() persists this together with the original error and exit code.
-            task['identify_timeout'] = dict(
-                stage=stage, operation=_identify_operation(exc.cmd), timeout_seconds=limit,
-                elapsed_seconds=round(time.monotonic() - started, 3), session_created=False)
+            task['identify_timeout'] = _timeout_details(exc, stage, 'queue', started)
             raise
         if sha(serial.encode()) != target['device_key'] or current != target['target']:
             task['restored'] = True
@@ -154,10 +174,18 @@ def execute(folder, ref, rows, task):
         phone = Phone(phase, guard)
         capture.phone = phone
         session = dict(token='ATW'+secrets.token_hex(8), cleanup='unknown', stage=stage)
+        previously_restored = task.get('restored') is True
+        connect_timeout = None
         task.update(phase=stage, cleanup='unknown',restored=False)
         put(folder/'task.json',task)
         try:
-            info = phone.connect(current)
+            started = time.monotonic()
+            try:
+                info = phone.connect(current)
+            except subprocess.TimeoutExpired as exc:
+                if _before_session(exc, phase, phone):
+                    connect_timeout = _timeout_details(exc, stage, 'connect', started)
+                raise
             session['alias'] = info['session_alias']
             require(phone.serial == serial and not any(s['alias']==session['alias'] or
                     s['token']==session['token'] for s in sessions), '设备或独立会话核对失败')
@@ -222,6 +250,9 @@ def execute(folder, ref, rows, task):
         finally:
             try:
                 session['cleanup'] = release(phase)
+                if connect_timeout and session['cleanup'] == 'not_created':
+                    task['identify_timeout'] = connect_timeout
+                    task['restored'] = previously_restored
             finally:
                 task['cleanup'] = session['cleanup']
                 put(folder/'task.json',task)
@@ -231,7 +262,7 @@ def execute(folder, ref, rows, task):
             return 1 if any(r['status']=='failed' for r in cases) else 2
     require(build() == task['build'], '执行中源码变化')
     require(baseline.load(ref)==rows, '历史基线在两轮之间发生变化')
-    return verify.main(folder)
+    return verify._before_finish(folder)
 
 
 def blocked_entries(rows, port):

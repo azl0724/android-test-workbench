@@ -11,9 +11,10 @@ import sys
 from ..blind.common import read, require, sha
 from ..clone import baseline, queue, report
 from .preview import render
+from . import preflight
 
 HERE = Path(__file__).parent
-VERSION = "0.1.0-preview.1"
+VERSION = "0.1.0-preview.2"
 BASE = report.BASE
 REASONS = {
     "verified": "历史导航已独立复现，未断言目标页内的业务行为。",
@@ -97,7 +98,9 @@ def build(out, root=None):
         require(not out.resolve().is_relative_to(root), "输出必须在原工作台目录外")
         folder = queue.source(root)
         original = {r["id"]: r for r in baseline.load(folder)}
-    rows = entries(read(HERE / "index.json"), original)
+    raw = (HERE / "index.json").read_bytes()
+    require(sha(raw) == BASE["index_sha256"], "脱敏映射与冻结索引不一致")
+    rows = entries(json.loads(raw), original)
     note = ("历史记录已在本机核对，展开入口可查原始截图和 XML。请将此目录保留在本机。"
             if folder else "此页只含脱敏记录。原始截图和 XML 留在测试 Mac，可按帧号核对。")
     history = dict(version="clone-history-v1", target=report.CONTRACT["target"]["package"],
@@ -105,6 +108,7 @@ def build(out, root=None):
     data = dict(history, version=VERSION, target="Android · 4.1.0 · " + VERSION,
                 note=note, trials=read(HERE / "trials.json"), current=None, local_only=bool(folder))
     out.mkdir(mode=0o700)
+    data["preflight"] = preflight.export(out / "preflight", rows)
     exports = {
         "history.json": (json.dumps(history, ensure_ascii=False, indent=2)+"\n").encode(),
         "features.xlsx": sheet(rows),

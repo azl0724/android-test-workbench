@@ -22,7 +22,7 @@ class TestDeviceFailure(unittest.TestCase):
         diagnostic = task['identify_timeout']
         self.assertGreaterEqual(diagnostic['elapsed_seconds'], 0)
         self.assertEqual(diagnostic, dict(
-            stage=stage, operation=operation, timeout_seconds=limit,
+            stage=stage, preflight='queue', operation=operation, timeout_seconds=limit,
             elapsed_seconds=diagnostic['elapsed_seconds'], session_created=False))
         self.assertNotIn('private-', json.dumps(task))
         self.assertNotIn(task['key'], diagnostic.values())
@@ -80,3 +80,58 @@ class TestDeviceFailure(unittest.TestCase):
             task = queue.work(self.root)
         self.assertEqual(task['error'], 'TimeoutExpired')
         self.assertNotIn('identify_timeout', task)
+
+    def connect_failure(self, args, marker=None, cleanup=None):
+        def fail(*unused, **kwargs):
+            if marker:
+                (self.q / 'first' / marker).write_text('{}')
+            raise subprocess.TimeoutExpired(['private-adb', *args], 45, stderr='private-error')
+
+        with (patch.object(queue, 'Phone', device.Phone),
+              patch.object(queue, 'release', device.release if cleanup is None else lambda _: cleanup),
+              patch.object(device.subprocess, 'run', side_effect=fail) as adb,
+              patch.object(device, 'rpc', side_effect=AssertionError('unexpected RPC')) as rpc):
+            task = queue.work(self.root)
+            adb.assert_called_once()
+            rpc.assert_not_called()
+        self.assertEqual(task, read(self.q / 'task.json'))
+        self.assertEqual((task['error'], task['exit_code']), ('TimeoutExpired', 2))
+        self.assertNotIn('private-', json.dumps(task))
+        return task
+
+    def test_connect_preflight_preserves_restoration_and_next_task_can_start(self):
+        task = self.connect_failure(['devices', '-l'])
+        self.assertTrue(task['restored'])
+        self.assertEqual(task['cleanup'], 'not_created')
+        diagnostic = task['identify_timeout']
+        self.assertEqual(diagnostic, dict(stage='first', preflight='connect', operation='select_device',
+                                         timeout_seconds=45, elapsed_seconds=diagnostic['elapsed_seconds'],
+                                         session_created=False))
+        queue.enqueue(self.root, 'two')
+        queue.identify.side_effect = RuntimeError('stop before connecting')
+        self.assertEqual(queue.work(self.root)['key'], 'two')
+
+    def assert_still_blocked(self, task):
+        self.assertFalse(task['restored'])
+        self.assertNotIn('identify_timeout', task)
+        queue.enqueue(self.root, 'two')
+        with self.assertRaisesRegex(RuntimeError, '清理未确认'):
+            queue.work(self.root)
+
+    def test_unknown_connect_timeout_stays_blocked(self):
+        self.assert_still_blocked(self.connect_failure(['private-command']))
+
+    def test_creation_marker_stays_blocked(self):
+        self.assert_still_blocked(self.connect_failure(['devices', '-l'], 'session.private.json'))
+
+    def test_action_marker_stays_blocked(self):
+        self.assert_still_blocked(self.connect_failure(['devices', '-l'], 'actions.json'))
+
+    def test_unconfirmed_cleanup_stays_blocked(self):
+        self.assert_still_blocked(self.connect_failure(['devices', '-l'], cleanup='unknown'))
+
+    def test_timeout_outside_identify_with_matching_command_stays_blocked(self):
+        error = subprocess.TimeoutExpired(['private-adb', 'devices', '-l'], 45)
+        with (patch.object(queue, 'Phone', device.Phone), patch.object(queue, 'release', device.release),
+              patch.object(device.Phone, 'connect', side_effect=error)):
+            self.assert_still_blocked(queue.work(self.root))

@@ -85,6 +85,12 @@ summary:hover,details[open]>summary {color:#007464}
 #results details {scroll-margin:12px}
 #results details:focus {outline:2px solid #06947c}
 footer {padding-bottom:32px}
+#timeline {padding:20px}
+#tiles {display:grid;grid-template-columns:repeat(auto-fit,minmax(42px,1fr));gap:5px;margin:12px 0}
+#tiles button {padding:4px;font:600 13px ui-monospace,monospace}
+#tiles button:nth-child(-n+17):not([aria-pressed=true]) {background:#edf7f6}
+#frameInfo .row {margin-top:10px}
+#frameInfo button {font-size:13px}
 @media(max-width:730px) {
  main,.bar {padding-inline:14px}
  .grid {grid-template-columns:1fr}
@@ -109,7 +115,7 @@ footer {padding-bottom:32px}
 <svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
 <rect x="2" y="6" width="18" height="20" rx="4"/><rect x="8" y="2" width="18" height="20" rx="4" fill="#12243a"/><path d="m12 12 3 3 7-7"/></svg>
 Android Test Workbench
-<nav><a href="#trials">小范围试验</a><a href="#current">本轮全链路</a><a href="#history">历史入口</a></nav>
+<nav><a href="#trials">真机记录</a><a href="#current">本轮全链路</a><a href="#history">历史入口</a></nav>
 </div></header>
 <main>
 <section>
@@ -118,13 +124,14 @@ Android Test Workbench
 <p id="note"></p>
 </section>
 <section id="trials">
-<div class="row"><h2>小范围试验</h2><small>独立记录，不计入历史或本轮统计</small></div>
+<div class="row"><h2>真机记录</h2><small>历史核对与本轮试验分别记录</small></div>
 <div class="grid" id="runs"></div>
 </section>
 <section id="current"><div class="row"><h2>本轮全链路</h2><code>clone-v1</code></div>
 <div class="row" id="imports">
 <label for="load">导入本轮用例</label>
 <input type="file" id="load" accept=".json,application/json">
+<button id="blocked">查看 18:16 受阻用例</button>
 <button id="reset" disabled>恢复初始状态</button>
 </div>
 <p class="muted">选择本机 cases.json（最多 8 MB）。仅在本页比对 JSON，不上传文件，也不代表原始证据已通过验收。</p>
@@ -142,6 +149,11 @@ Android Test Workbench
 </div>
 <div class="row"><small id="count" aria-live="polite"></small><small class="push">展开查看操作路径和历史关联帧</small></div>
 <div id="entries"></div>
+</section>
+<section class="panel" id="timeline">
+<div class="row"><h2>历史帧索引</h2><small>01–17 探索 · 18–44 独立复测</small></div>
+<p class="muted">选择帧号查看关联的入口。部分返回、启动或滚动帧只记录过程。</p>
+<div id="tiles" aria-label="历史帧号"></div><div id="frameInfo" aria-live="polite"></div>
 </section>
 <footer>离线查阅不会操作设备。全链路验收以原始证据与独立核验结果为准。</footer>
 </main>
@@ -187,7 +199,7 @@ for (const trial of data.trials) {
   }
   add(card, 'div', '清理 · ' + trial.cleanup, 'cleanup');
 }
-if (!data.trials.length) add($('#runs'), 'p', '暂无小范围试验记录。');
+if (!data.trials.length) add($('#runs'), 'p', '暂无真机记录记录。');
 
 function disclosure(parent, row, source, status) {
   const details = add(parent, 'details');
@@ -229,7 +241,7 @@ function fields(obj, keys, where) {
 }
 const nonempty = s => typeof s === 'string' && s.trim().length > 0;
 
-function validateRun(run, id, sessions) {
+function validateRun(run, id, sessions, frames) {
   if (run === null) return;
   fields(run, ['session','before','after','actual','passed'], id);
   check(nonempty(run.session) && nonempty(run.actual) && typeof run.passed === 'boolean',
@@ -239,6 +251,10 @@ function validateRun(run, id, sessions) {
     fields(proof, ['name','xml','png'], id);
     check(nonempty(proof.name) && /^[A-Za-z0-9_-]+$/.test(proof.name) && [proof.xml,proof.png].every(s =>
       typeof s === 'string' && /^[a-f0-9]{64}$/.test(s)), id + ' 证据帧或摘要无效');
+    const seen = frames.get(proof.name);
+    check(!seen || (seen.session === run.session && seen.xml === proof.xml && seen.png === proof.png),
+      id + ' 证据帧跨会话复用或摘要冲突');
+    frames.set(proof.name, {session:run.session, xml:proof.xml, png:proof.png});
   }
   check(run.before.name !== run.after.name, id + ' 前后证据帧重复');
 }
@@ -250,7 +266,7 @@ function validateImport(doc, history) {
   check(Array.isArray(doc.cases), 'cases 应为列表');
   const missing = new Set(history.map(r => r.id));
   check(missing.size === 32 && history.length === 32, '历史入口集不完整');
-  const ids = new Set(), first = new Set(), replay = new Set();
+  const ids = new Set(), first = new Set(), replay = new Set(), frames = new Map();
   const counts = {known:0,executed:0,verified:0,failed:0,blocked:0,
     baseline_known:0,baseline_executed:0,baseline_verified:0};
   for (const row of doc.cases) {
@@ -265,8 +281,8 @@ function validateImport(doc, history) {
       typeof row.runnable === 'boolean' && typeof row.reason === 'string' &&
       Array.isArray(row.steps) && row.steps.length && row.steps.every(nonempty),
       id + ' 描述、可执行标记或步骤无效');
-    validateRun(row.first,id,first);
-    validateRun(row.replay,id,replay);
+    validateRun(row.first,id,first,frames);
+    validateRun(row.replay,id,replay,frames);
     check(!row.replay || row.first, id + ' 缺少首轮记录');
     check(['verified','failed','blocked'].includes(row.status), id + ' 状态无效');
     const passed = row.first?.passed === true && row.replay?.passed === true;
@@ -350,10 +366,18 @@ function showCurrent(doc) {
 }
 showCurrent(data.current);
 const picker = $('#load'), reset = $('#reset'), message = $('#message');
+$('#blocked').onclick = () => {
+  validateImport(data.preflight, data.entries);
+  showCurrent(data.preflight);
+  message.className = '';
+  message.textContent = '18:16 预检快照 · 11 个步骤和 32 个入口均未执行，未计入历史结果。';
+  reset.disabled = false;
+};
 picker.onchange = async () => {
   const file = picker.files[0];
   if (!file) return;
   picker.disabled = true;
+  $('#blocked').disabled = true;
   const previous = reset.disabled;
   reset.disabled = true;
   try {
@@ -371,6 +395,7 @@ picker.onchange = async () => {
       (error instanceof SyntaxError ? 'JSON 格式错误' : error.message);
   } finally {
     picker.disabled = false;
+    $('#blocked').disabled = false;
     picker.value = '';
   }
 };
@@ -445,6 +470,49 @@ $('#save').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 };
 scope(entries);
+const frameTiles = $('#tiles'), selectedFrame = $('#frameInfo');
+const frameButtons = [];
+function showFrame(n) {
+  const name = 'frame-' + String(n).padStart(4, '0');
+  const matches = entries.filter(r => r.frames.includes(name));
+  for (const [i, button] of frameButtons.entries()) {
+    button.setAttribute('aria-pressed', n === i + 1);
+  }
+  selectedFrame.replaceChildren();
+  const title = add(selectedFrame,'div','','row');
+  add(title,'code',name);
+  add(title,'b', n <= 17 ? '首次探索' : '独立复测');
+  if (data.local_only === true) {
+    for (const ext of ['png','xml']) {
+      const a = add(title, 'a', '打开 ' + ext.toUpperCase());
+      a.href = 'frames/' + name + '.' + ext;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+  }
+  const links = add(selectedFrame,'div','','row');
+  if (!matches.length) {
+    const actions = {1:'启动前',7:'返回后、滚动前',12:'返回后、滚动前',
+      13:'滚动后、返回前',14:'返回后',15:'启动前'};
+    add(links,'span','过程帧 · ' + (actions[n] || '未直接关联点击入口'),'muted');
+  }
+  for (const row of matches) {
+    const jump = add(links,'button',row.id + ' · ' + row.label);
+    jump.onclick = () => {
+      search.value = row.id;
+      scope(entries);
+      const item = document.querySelector('#entries details');
+      item.open = true;
+      item.scrollIntoView({block:'center'});
+    };
+  }
+}
+for (let n=1; n<=data.baseline.pairs; n++) {
+  const tile = add(frameTiles,'button',String(n).padStart(2,'0'));
+  frameButtons.push(tile);
+  tile.onclick = () => showFrame(n);
+}
+if (frameButtons.length) showFrame(2);
 </script>
 </body>
 </html>
