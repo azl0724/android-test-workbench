@@ -186,11 +186,40 @@ class Phone:
         self.guard()
         return rpc(method, self.route + suffix, body)
 
+    def action(self, action, suffix, body):
+        self.guard()
+        trace = self.folder / "actions.json"
+        events = load(trace) if trace.exists() else []
+        event = dict(action=action, requested_at=now())
+        events.append(event)
+        dump(trace, events)
+        try:
+            self.guard()
+        except BaseException:
+            event["cancelled_before_send"] = True
+            dump(trace, events)
+            raise
+        event["sent_at"] = now()
+        try:
+            result = self.cmd("POST", suffix, body)
+            event["acknowledged"] = True
+            return result
+        finally:
+            event["ended_at"] = now()
+            dump(trace, events)
+
+    def final_snapshot(self, name):
+        # A stop permits evidence reads only. Never start or resume a business action.
+        reader = Phone(self.folder)
+        reader.route = self.route
+        require(reader.route, "没有可采样的会话")
+        return reader.snapshot(name)
+
     def front(self):
         return self.cmd("GET", "/appium/device/current_package")
 
     def start(self):
-        self.cmd("POST", "/execute/sync", {"script": "mobile: startActivity", "args": [
+        self.action("launch", "/execute/sync", {"script": "mobile: startActivity", "args": [
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
 
@@ -220,11 +249,11 @@ class Phone:
         require(len(items) == 1, "Appium 未找到唯一目标控件")
         el = quote(items[0][W3C], safe="")
         require(self.front() == PACKAGE, "点击前页面已切换")
-        self.cmd("POST", "/element/" + el + "/click", {})
+        self.action("click", "/element/" + el + "/click", {})
 
     def back(self):
         require(self.front() == PACKAGE, "返回前目标应用已切换")
-        self.cmd("POST", "/back", {})
+        self.action("back", "/back", {})
 
     def wait_for(self, predicate, seconds=12):
         deadline = time.monotonic() + seconds

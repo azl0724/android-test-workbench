@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """AT-01 真实任务验收客户端。只调用本机工作台，不连接手机，不做模拟。"""
 import argparse
+import base64
+import html
 import hashlib
 import http.client
 import json
@@ -76,11 +78,29 @@ def collect(key, name):
     for field in ("build", "app_version", "flow_version", "session_alias"):
         require(bool(task.get(field)), "缺少 " + field)
     require(task.get("cleanup") == "confirmed", "本次会话清理未确认")
-    # 只核实已经定义的关键业务结果，最终结论仍需结合实机录像与截图。
+    require(task.get("report_sha256") == hashlib.sha256(page).hexdigest(), "报告摘要不符")
+    require(task.get("experiment") == "normal" and task.get("flow_id") == "flow-01"
+            and task.get("version_code") == "763" and task["app_version"] == "4.1.0"
+            and task.get("process_exit") == 0, "执行构建、应用版本或终态不符")
+    # Check actual offline contents, not the presence of a file path in the response.
+    raw_images = re.findall(rb'src="data:image/png;base64,([^"]+)"', page)
+    xml = [html.unescape(piece.decode()).encode() for piece in re.findall(rb"<pre>(.*?)</pre>", page, re.S)]
+    require(len(raw_images) == len(xml) == 2*len(task["steps"]), "报告内嵌图或 XML 数量不符")
+    for i, entry in enumerate(task["steps"]):
+        require(entry["status"] == "passed", "步骤状态未通过")
+        for offset, name in enumerate(("before", "after")):
+            png = base64.b64decode(raw_images[2*i+offset], validate=True)
+            require(png.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in png[-16:]
+                    and hashlib.sha256(png).hexdigest() == entry[name+"_sha256"], "前后图内容不符")
+            require(entry[name+"_xml"] and hashlib.sha256(xml[2*i+offset]).hexdigest()
+                    == entry[name+"_xml_sha256"], "XML 内容不符")
     expect = ["launch", "home", "open_picker", "known_app_visible", "back", "home_unchanged"]
     steps = task["steps"]
     require([step["action"] for step in steps if step["action"] != "popup"] == expect,
             "实际步骤与冻结的 AT-01 不符")
+    expected_actions = ["launch"] + ["click"]*sum(s["action"]=="popup" for s in steps) + ["click","back"]
+    require([e["action"] for e in task["actions"]] == expected_actions
+            and all(e.get("acknowledged") and e.get("sent_at") for e in task["actions"]), "动作回执不符")
     for step in steps:
         require(step.get("before") and step.get("after"), "缺少前后图引用")
         require(step.get("assertions"), "断言为空")
@@ -101,11 +121,15 @@ def main():
     b, _ = collect(second, "B")
     require(b.get("retest_of") == first, "复测未关联 A")
     require(a["session_alias"] != b["session_alias"], "两次使用了同一会话")
-    for field in ("build", "app_version", "flow_version", "device"):
+    for field in ("build", "app_version", "version_code", "model", "sdk", "flow_version", "device"):
         require(a[field] == b[field], "两轮不可比，字段不同 " + field)
     current = request("GET", f"/api/tasks/{first}/report.html", html=True)
     require(hashlib.sha256(current).digest() == original, "首次报告已变化")
-    print("已收两次任务记录。仍需对照真机录像、逐步原图、XML 和停止/失败重发记录，方可签收。")
+    receipt = {"first":first, "second":second, "build":a["build"], "flow_version":a["flow_version"],
+               "reports":[a["report_sha256"],b["report_sha256"]], "first_unchanged":True,
+               "steps":[len(a["steps"]),len(b["steps"])], "cleanup":[a["cleanup"],b["cleanup"]]}
+    (options.out/"pair.json").write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("两轮接口记录、报告内的前后图和 XML 摘要一致。停止与失败重发另验。")
 
 
 if __name__ == "__main__":

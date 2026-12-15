@@ -33,11 +33,11 @@ class Run:
     def cancel(self, signum, frame):
         self.cancelled = True
 
-    def snap(self, key):
+    def snap(self, key, final=False):
         name = f'{len(self.task["steps"]):02d}-{key}'
         s = self.task["steps"][-1]
         try:
-            xml = self.phone.snapshot(name)
+            xml = self.phone.final_snapshot(name) if final else self.phone.snapshot(name)
         finally:
             for ext, prop in (("xml",key+"_xml"), ("png",key)):
                 file = self.folder / (name + "." + ext)
@@ -74,6 +74,11 @@ class Run:
             return after
         except Cancel:
             step.update(status="stopped",error="收到停止请求")
+            if not step.get("after") and os.getppid() == self.parent:
+                try:
+                    self.snap("after", final=True)
+                except Exception as exc:
+                    self.task["evidence_error"] = str(exc)[:330]
             raise
         except Exception as error:
             step.update(status="blocked" if isinstance(error,Blocked) else "failed",error=str(error)[:440])

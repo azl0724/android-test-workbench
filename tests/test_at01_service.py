@@ -1,6 +1,5 @@
 """Offline HTTP/subprocess contract checks. No hardware, never an acceptance record."""
 import base64
-import http.client
 import json
 import os
 import subprocess
@@ -40,6 +39,8 @@ class DeviceProtocol(BaseHTTPRequestHandler):
             state.home = True
             value = {"sessionId":uuid.uuid4().hex}
         elif path.endswith("/source"):
+            if getattr(state,"delay",False):
+                threading.Event().wait(.15)
             labels = ["HOME","ENTRY","EMPTY"] if state.home else ["LIST","TEST"]
             nodes = "".join(f'<node text="{label}" package="{PACKAGE}" enabled="true" clickable="true"/>' for label in labels)
             value = "<hierarchy>" + nodes + "</hierarchy>"
@@ -119,6 +120,18 @@ esac
             self.assertEqual(report.count(b"<pre>"),12)
         self.assertEqual(sum(m == "DELETE" for m,p in self.device.paths),2)
         self.assertEqual(sum(p.endswith("/back") for m,p in self.device.paths),2)
+
+    def test_experiment_client_interrupts_live_worker_and_reissues_after_stop_offline(self):
+        self.device.delay = True
+        result = subprocess.run([sys.executable, str(ROOT/"scripts/at01_experiments.py"),
+                                 "--device","fixture","--port",str(self.web.server_port),
+                                 "--out",str(self.root/"experiment"),"--timeout","20"],
+                                cwd=ROOT, timeout=45, text=True, capture_output=True)
+        self.assertEqual(result.returncode,0,result.stdout + result.stderr)
+        self.assertEqual(len(self.mgr.index),2)
+        stopped = self.mgr.read(self.mgr.index[-1])
+        self.assertEqual([e["action"] for e in stopped["actions"]],["launch"])
+        self.assertEqual(sum(m == "DELETE" for m,p in self.device.paths),2)
 
     def test_overlap_rejected_worker_killed_and_service_can_restart(self):
         job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}

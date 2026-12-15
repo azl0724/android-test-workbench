@@ -2,7 +2,7 @@
 import base64
 import html
 from datetime import datetime
-from .phone import dump, now, digest
+from .phone import load, dump, now, digest
 
 LABEL = {"launch":"打开 Clone App", "home":"识别首页", "popup":"处理已核弹窗",
          "open_picker":"进入待选应用列表", "known_app_visible":"核对可选应用",
@@ -59,6 +59,9 @@ def render(folder, t):
           <strong>{text(s.get("error",""))}</strong>
           <div class="pair">{image(s.get("before"),"操作前")}{image(s.get("after"),"操作后")}</div>
           {xml(s.get("before_xml"))}{xml(s.get("after_xml"))}</section>''')
+    actions = "".join(f'<li>{text(e["action"])} · {text(e.get("sent_at","未发送"))} · '
+                      f'{"已确认" if e.get("acknowledged") else "无成功回执"}</li>'
+                      for e in t["actions"])
     cov = t["coverage"]
     error = " · ".join(str(t[k]) for k in ("error","cleanup_error","evidence_error") if t.get(k))
     return f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
@@ -75,6 +78,7 @@ def render(folder, t):
     </style><main><header><small>ANDROID TEST WORKBENCH / AT-01</small>
     <h1>Clone App　{text(STATES[t["status"]])}</h1><strong>{text(error)}</strong>
     <div class="grid">{"".join(info(*pair) for pair in fields)}</div></header>
+    <section><h2>手机动作回执 · UTC</h2><ul>{actions or "<li>无业务动作</li>"}</ul></section>
     <section><h2>验证范围</h2><p>已验证　{text(" · ".join(cov["covered"]) or "无")}</p>
     <p>未覆盖　{text(" · ".join(cov["uncovered"]))}</p>
     <small>仅统计本次流程。图片与 XML 内嵌于本地报告。复测请回到工作台。</small></section>
@@ -83,6 +87,7 @@ def render(folder, t):
 
 def finish(folder, t):
     t["finished_at"] = now()
+    t["actions"] = load(folder/"actions.json") if (folder/"actions.json").exists() else []
     t["duration_ms"] = round((datetime.fromisoformat(t["finished_at"]) -
                               datetime.fromisoformat(t["started_at"])).total_seconds()*1000)
     t["coverage"] = coverage(t["steps"])

@@ -48,6 +48,9 @@ def main():
     client.require(all(s["action"] in {"launch","popup","home","open_picker"} for s in stopped["steps"])
                    and not any(s["action"] == "open_picker" and s["status"] == "passed"
                                for s in stopped["steps"]), "停止时机过晚，需核对动作记录")
+    client.require(stopped.get("actions") and stopped["actions"][0].get("acknowledged")
+                   and all(not e.get("sent_at") or e["sent_at"] <= stopped["stop_requested_at"]
+                           for e in stopped["actions"]), "停止后又发送了动作或缺启动回执")
     print("已停止，立即提交错误断言任务", flush=True)
     key = client.request("POST", "/api/tasks", {"device":opts.device, "flow":client.FLOW,
                          "package":client.PACKAGE, "experiment":"wrong_assertion"})["id"]
@@ -57,6 +60,7 @@ def main():
                    last["action"] == "known_app_visible" and last.get("before") and last.get("after")
                    and last.get("after_xml") and last["assertions"][-1]["passed"] is False and
                    last["assertions"][-1]["label"] == "故意错误的测试预期", "未由指定断言失败")
+    client.require(not any(e["action"] == "back" for e in bad["actions"]), "错误断言后继续发送业务动作")
     print("停止和错误断言回执齐全，接着用 at01_pair.py 核验重发及复测。")
 
 
