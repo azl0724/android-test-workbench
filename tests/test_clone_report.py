@@ -115,6 +115,45 @@ class CloneReport(unittest.TestCase):
         stats = self.export()["coverage"]
         self.assertEqual((stats["verified"], stats["blocked"], stats["executed"]), (0, 2, 3))
 
+    def test_export_cannot_mix_independent_tasks_or_contradict_two_passes(self):
+        original = self.export()
+        for reason in ("mixed_first", "mixed_replay", "same_session", "cross_session_frame",
+                       "digest_conflict", "blocked_double_pass"):
+            rows = deepcopy(self.rows)
+            if reason == "mixed_first":
+                rows[2]["first"]["session"] = "other"
+            elif reason == "mixed_replay":
+                rows[3]["replay"]["session"] = "other"
+            elif reason == "same_session":
+                for row in rows:
+                    if row["replay"]:
+                        row["replay"]["session"] = " one "
+            elif reason == "cross_session_frame":
+                rows[3]["replay"]["before"] = rows[0]["first"]["after"]
+            elif reason == "digest_conflict":
+                rows[3]["first"]["before"]["name"] = rows[0]["first"]["after"]["name"]
+            else:
+                rows[0].update(status="blocked", reason="等待复测")
+            with self.subTest(reason=reason):
+                with self.assertRaises(ValueError):
+                    report.coverage(rows)
+                with self.assertRaises(ValueError):
+                    report.export(self.folder, "本地离线夹具", rows)
+                self.assertEqual(report.verify_exports(self.folder), original)
+
+    def test_adjacent_steps_can_share_a_frame_in_the_same_session(self):
+        for phase in ("first", "replay"):
+            self.rows[3][phase]["before"] = self.rows[0][phase]["after"]
+        self.assertEqual(self.export(), report.verify_exports(self.folder))
+
+    def test_alias_whitespace_is_rejected_like_the_offline_viewer(self):
+        for alias in (" two ", "\ufefftwo", "\u0085two", "two\u001c"):
+            for row in self.rows:
+                if row["replay"]:
+                    row["replay"]["session"] = alias
+            with self.subTest(alias=alias), self.assertRaises(ValueError):
+                self.export()
+
     def test_contract_and_status_mismatches(self):
         original = self.export()
         for bad in ({"unknown": True}, {"id": "F0007"}, {"id": "L99"}, {"steps": []},

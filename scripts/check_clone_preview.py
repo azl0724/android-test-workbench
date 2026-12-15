@@ -39,6 +39,10 @@ CHECK = r"""<script>
   expect(shown().join() === 'F0033' && find('#entries details').open);
   find('#blocked').click();
   expect(document.querySelectorAll('#results details').length === 43);
+  expect(find('#results h3').textContent.includes('已验证 0 / 11'));
+  expect(find('#results').textContent.includes('原 32 个入口本轮执行 0 个'));
+  find('#show-gap').click();
+  expect(find('#case-L01').open);
   expect(find('#case-L10').textContent.includes('未执行'));
   find('#reset').click();
   expect(!find('#results details'));

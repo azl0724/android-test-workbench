@@ -199,7 +199,7 @@ for (const trial of data.trials) {
   }
   add(card, 'div', '清理 · ' + trial.cleanup, 'cleanup');
 }
-if (!data.trials.length) add($('#runs'), 'p', '暂无真机记录记录。');
+if (!data.trials.length) add($('#runs'), 'p', '暂无真机记录。');
 
 function disclosure(parent, row, source, status) {
   const details = add(parent, 'details');
@@ -246,7 +246,8 @@ function validateRun(run, id, sessions, frames) {
   fields(run, ['session','before','after','actual','passed'], id);
   check(nonempty(run.session) && nonempty(run.actual) && typeof run.passed === 'boolean',
     id + ' 会话或断言无效');
-  sessions.add(run.session.trim());
+  check(!/[\s\u0085\u001c-\u001f]/.test(run.session), id + ' 会话别名含空白符');
+  sessions.add(run.session);
   for (const proof of [run.before, run.after]) {
     fields(proof, ['name','xml','png'], id);
     check(nonempty(proof.name) && /^[A-Za-z0-9_-]+$/.test(proof.name) && [proof.xml,proof.png].every(s =>
@@ -351,10 +352,27 @@ function showCurrent(doc) {
     panel.className = 'panel';
     const {cases, coverage:c, target} = doc;
     add(panel, 'small', target + ' · 仅展示已收录记录');
+    const chain = cases.filter(r => r.id.startsWith('L')).sort((a,b) => a.id.localeCompare(b.id));
+    const verified = chain.filter(r => r.status === 'verified').length;
+    const attempted = chain.filter(r => r.first).length;
+    const summary = add(panel, 'div', '', 'row');
+    add(summary, 'h3', '链路已验证 ' + verified + ' / 11');
+    add(summary, 'small', '有首轮证据 ' + attempted + ' 步');
+    const next = chain.find(r => r.status !== 'verified');
+    if (next) {
+      const jump = add(summary, 'button', '首个未通过步骤 · ' + next.id, 'push');
+      jump.id = 'show-gap';
+      jump.onclick = () => {
+        const item = document.getElementById('case-' + next.id);
+        item.open = true;
+        item.focus();
+        item.scrollIntoView({block:'start'});
+      };
+    }
+    add(panel, 'p', '原 32 个入口本轮执行 ' + c.baseline_executed + ' 个，验证 ' +
+      c.baseline_verified + ' 个。另发现 ' + (c.known - c.baseline_known) + ' 个新入口。');
     compareHistory(panel, cases, data.entries);
-    const chain = cases.filter(r => r.id.startsWith('L'));
-    add(panel, 'h3', '链路记录 ' + chain.length + ' / 11');
-    for (const item of chain.sort((a,b) => a.id.localeCompare(b.id))) currentCase(panel,item);
+    for (const item of chain) currentCase(panel,item);
     add(panel, 'h3', '本轮入口 ' + c.known + ' · 已执行 ' + c.executed + ' · 已验证 ' +
       c.verified + ' · 失败 ' + c.failed + ' · 受阻 ' + c.blocked);
     for (const item of cases) if (!item.id.startsWith('L')) currentCase(panel,item);

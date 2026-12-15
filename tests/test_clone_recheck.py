@@ -111,3 +111,64 @@ class TestRecheck(unittest.TestCase):
         row.remove(row[0])
         with self.assertRaises(Blocked):
             fixture_row(nodes(ET.tostring(self.root)))
+
+
+class MarkerRecheck(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.paths = [Path(folder.name) / f'private-{i}.xml' for i in range(5)]
+        self.trees = []
+        token = 'ATW' + 'a' * 16
+        for i, pid in enumerate('abbac'):
+            root = ET.Element('hierarchy')
+            body = widget(root, 'body', cls='LinearLayout', pkg=PROBE)
+            value = token if i in (2, 4) else 'EMPTY'
+            widget(body, 'process_id', pid * 32, pkg=PROBE)
+            widget(body, 'marker', value, pkg=PROBE)
+            widget(body, 'status', 'SAVED' if i == 2 else 'READY', pkg=PROBE)
+            widget(body, 'input', token if i == 2 else '', 'EditText', pkg=PROBE)
+            widget(body, 'save', 'Save', 'Button', pkg=PROBE, enabled=value == 'EMPTY')
+            self.trees.append(root)
+            self.paths[i].with_suffix('.png').write_bytes(PNG)
+
+    def verify(self, code, paths=None):
+        for path, tree in zip(self.paths, self.trees):
+            path.write_bytes(ET.tostring(tree))
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            self.assertEqual(recheck.main(['markers', *map(str, paths or self.paths)]), code)
+        self.assertEqual(json.loads(out.getvalue()), dict(local_pairs_consistent=code == 0,
+                                                          stop_action_proven=False))
+
+    def test_five_pairs_only(self):
+        self.verify(0)
+        self.verify(2, self.paths[:-1])
+        self.verify(2, [*self.paths[:3], self.paths[0], self.paths[4]])
+        image = self.paths[4].with_suffix('.png')
+        image.write_bytes(PNG[:11])
+        self.verify(2)
+        image.unlink()
+        self.verify(2)
+
+    def test_conflicts(self):
+        for i, key, value in [(2, 0, 'd'*32), (4, 0, 'b'*32), (3, 0, 'b'*32),
+                              (3, 1, 'ATW'+'a'*16), (2, 2, 'READY'), (2, 3, 'other'),
+                              (4, 1, 'ATW'+'b'*16), (4, 1, 'invalid')]:
+            with self.subTest(stage=i, field=key):
+                n = self.trees[i][0][key]
+                old = n.get('text')
+                n.set('text', value)
+                self.verify(2)
+                n.set('text', old)
+
+    def test_hidden_duplicate_or_foreign(self):
+        root = self.trees[2]
+        root[0].set('displayed', 'false')
+        self.verify(2)
+        root[0].set('displayed', 'true')
+        duplicate = widget(root, 'marker', 'EMPTY', pkg=PROBE)
+        self.verify(2)
+        root.remove(duplicate)
+        widget(root, 'private', pkg='other')
+        self.verify(2)

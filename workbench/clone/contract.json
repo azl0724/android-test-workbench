@@ -6,7 +6,7 @@
     "version_code": "763"
   },
   "goal": "Clone App 全链路和全部发现入口逐项验证。B-01 保持冻结，App B 暂缓。",
-  "status": "2026-12-15 · PR #22。原机历史审计通过。重连后两轮导航及两轮补测，18 对新帧。补测 F0005、F0010 导航验证通过，F0011 未输入。尚未满足全链路验收。",
+  "status": "2026-12-15 · PR #22。原机已核 44 对历史帧。导航新增 18 对，首次安装试验 8 对，分段走完 11 步并清理。此快照未计为独立双轮通过。",
   "baseline": {
     "commit": "b125fa402e61cf961db21a59a2d1f539195196d2",
     "build": "c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98",
@@ -87,7 +87,7 @@
       "未覆盖或失败原因"
     ],
     "report.html": "入口统计、链路逐步预期和两轮实际、受阻与风险、复测差异、按 ID 关联本地 XML/PNG。",
-    "cases.json": "遵循 cases_schema。steps 是可复走有序步骤。每个 proof.name 为任务内无扩展名的帧名，xml 和 png 为文件 SHA256。"
+    "cases.json": "遵循 cases_schema。每份最多一个首轮和一个独立复测会话，别名无空白。steps 是可复走有序步骤。proof.name 为无扩展名的帧名，须绑定同一会话和一组 XML、PNG 文件 SHA256。"
   },
   "cases_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -182,7 +182,8 @@
                   "properties": {
                     "session": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "pattern": "^[^\\s\\uFEFF\\u0085\\u001c-\\u001f]+$"
                     },
                     "before": {
                       "type": "object",
@@ -259,7 +260,8 @@
                   "properties": {
                     "session": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "pattern": "^[^\\s\\uFEFF\\u0085\\u001c-\\u001f]+$"
                     },
                     "before": {
                       "type": "object",
@@ -396,7 +398,9 @@
     "scope": "开发样本，绝不探查 App B。历史结果仅供对账。",
     "historical": "F0002 首页到搜索、F0003 首页到用户中心、F0008 搜索到用户中心、F0017 任务管理、F0028 常见问题、F0033 关于我们仅复现导航。F0007 未见变化。其余 25 项未点击，控件和路径见 workbench/experience/index.json。",
     "synthetic": "tests/test_clone_baseline.py 创建本地模拟 44 对，仅供反例测试。tests/test_clone_port.py 使用模拟 UI 及 Appium 传输。",
-    "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。仅在已确认有 dev.workbench.fixture.cloneprobe 1.0 时使用。别名 ATW Probe。队列不安装、卸载或替换任何包，原应用仅观察。"
+    "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。仅在已确认有 dev.workbench.fixture.cloneprobe 1.0 时使用。别名 ATW Probe。队列不安装、卸载或替换任何包，原应用仅观察。",
+    "real_device": "原机私有工作台任务在原锁下运行。安装前后绑定新增行，进入配置后点“克隆”。单项停止在任务管理的本轮行，删除从本轮分身长按菜单进入。确认框未重复显示目标名。分段试验和公共代码的完整队列验收分开计数。",
+    "segmented_pairs": 39
   },
   "operations": {
     "scope": "原 Mac 已安装应用、Appium 及同一设备的同一工作台根目录。ROOT 指原工作台共用 device.lock 和 exploration 所在目录，KEY 是本轮唯一任务键。请从独立检出的 PR #22 根目录使用 Python 3.11+。",
@@ -426,7 +430,8 @@
     ],
     "codes": "enqueue 的 0 仅表示入队。work 和 verify 的 0 表示两轮验收通过，1 表示明确断言失败，2 表示受阻、缺证或未达覆盖门槛。",
     "preview": "python3 -B -m workbench.experience --out review",
-    "preview_scope": "便携版为脱敏索引，--root 版先核对原件。preflight 记录 18:16 建会前受阻范围，不能作为已执行结果。"
+    "preview_scope": "便携版为脱敏索引，--root 版先核对原件。preflight 记录 18:16 建会前受阻范围，不能作为已执行结果。",
+    "markers": "python3 -B -m workbench.clone.recheck markers \"$BASE\" \"$OPENED\" \"$SAVED\" \"$ORIGINAL\" \"$REOPENED\""
   },
   "history": {
     "first_commit": "669e90339f0d243edd61c454a9c41d2413f4cf75",

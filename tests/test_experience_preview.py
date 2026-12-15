@@ -84,6 +84,11 @@ const doc = {version:'clone-v1',target:'com.pengyou.cloneapp',
  coverage:{known:33,executed:33,verified:33,failed:0,blocked:0,
    baseline_known:32,baseline_executed:32,baseline_verified:32}};
 validateImport(doc,history);
+for (const alias of [' b ', '\uFEFFb', '\u0085b', 'b\u001c']) {
+ const copy = JSON.parse(JSON.stringify(doc));
+ copy.cases.forEach(row => row.replay.session=alias);
+ assert.throws(()=>validateImport(copy,history));
+}
 for (const mutate of [
  d=>d.target='other', d=>d.version='other', d=>d.cases.splice(33,1),
  d=>d.cases[0].id='F8888', d=>d.cases[0].id='F0001', d=>d.cases[43].id='Nxyz',

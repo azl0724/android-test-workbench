@@ -14,7 +14,7 @@ from .preview import render
 from . import preflight
 
 HERE = Path(__file__).parent
-VERSION = "0.1.0-preview.3"
+VERSION = "0.1.0-preview.4"
 BASE = report.BASE
 REASONS = {
     "verified": "历史导航已独立复现，未断言目标页内的业务行为。",

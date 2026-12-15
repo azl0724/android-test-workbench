@@ -63,25 +63,38 @@ def _observations(case):
 def coverage(cases: list[dict]) -> dict:
     _validate(cases, SCHEMA["properties"]["cases"], "cases")
     seen = set()
+    sessions, frames = {}, {}
     for c in cases:
         key, first, replay = c["id"], c["first"], c["replay"]
         _require(key not in seen, f"{key} ID 重复")
         seen.add(key)
         _require(not key.startswith("L") or key in CHAIN, f"{key} 未定义链路")
         if replay:
-            _require(first and first["session"] != replay["session"], f"{key} 缺少独立会话")
+            _require(first and first["session"].strip() != replay["session"].strip(),
+                     f"{key} 缺少独立会话")
         observations = _observations(c)
+        passed = len(observations) == 2 and all(o["passed"] for o in observations)
         if c["status"] == "verified":
-            _require(c["runnable"] and len(observations) == 2 and all(o["passed"] for o in observations),
-                     f"{key} 通过证据不足")
+            _require(c["runnable"] and passed, f"{key} 通过证据不足")
         else:
+            _require(not passed, f"{key} 两轮通过与用例结论矛盾")
             _require(c["reason"].strip(), f"{key} 缺少原因")
             if c["status"] == "failed":
                 _require(any(not o["passed"] for o in observations), f"{key} 缺少失败断言")
-        for obs in observations:
+        for phase, label in PHASES:
+            obs = c[phase]
+            if not obs:
+                continue
+            alias = obs["session"]
+            _require(not re.search(r"[\s\ufeff]", alias), f"{key} 会话别名含空白符")
+            _require(sessions.setdefault(phase, alias) == alias, f"{key} {label}混入多个会话")
             _require(obs["before"]["name"] != obs["after"]["name"], f"{key} 重用前后帧")
             for proof in (obs["before"], obs["after"]):
                 _require(re.fullmatch(r"[A-Za-z0-9_-]+", proof["name"]), f"{key} 帧名无效")
+                # Adjacent actions may share a frame only inside its original session.
+                binding = (alias, proof["xml"], proof["png"])
+                _require(frames.setdefault(proof["name"], binding) == binding,
+                         f"{key} 证据帧跨会话复用或摘要冲突")
                 for ext in ("png", "xml"):
                     _require(re.fullmatch("[0-9a-f]{64}", proof[ext]), f"{key} 摘要无效")
 
