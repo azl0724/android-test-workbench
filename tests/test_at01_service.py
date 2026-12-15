@@ -1,5 +1,6 @@
 """Offline HTTP/subprocess contract checks. No hardware, never an acceptance record."""
 import base64
+import http.client
 import json
 import os
 import subprocess
@@ -156,6 +157,30 @@ esac
             self.assertEqual(t["flow"],"AT-01-PRE")
             self.assertEqual(t["steps"][3]["action"],"verify_prompt")
             self.assertTrue(any("未授权" in item for item in t["coverage"]["uncovered"]))
+
+    def test_page_and_history_follow_an_external_client(self):
+        def fetch(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1",self.web.server_port,timeout=3)
+            try:
+                c.request(method,path,json.dumps(body) if body is not None else None,{"Content-Type":"application/json"})
+                r = c.getresponse()
+                return r.status,r.getheader("X-Latest-Task"),r.read()
+            finally:
+                c.close()
+        self.assertEqual(fetch("HEAD","/")[:2],(200,""))
+        self.device.delay = True
+        job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}
+        status, _, data = fetch("POST","/api/tasks",job)
+        self.assertEqual(status,202)
+        key = json.loads(data)["id"]
+        self.assertEqual(fetch("POST","/api/tasks",job)[0],409)
+        self.assertEqual(fetch("HEAD","/")[:2],(200,key))
+        self.assertIn(key.encode(),fetch("GET","/")[2])
+        self.assertEqual(fetch("GET","/api/tasks/"+key+"/report.html")[0],409)
+        self.assertEqual(fetch("POST","/api/tasks/"+key+"/stop",{})[0],202)
+        self.wait_finish()
+        self.assertEqual(fetch("GET","/api/tasks/"+key+"/report.html")[0],200)
+        self.assertEqual(json.loads(fetch("GET","/api/tasks/"+key)[2])["status"],"stopped")
 
     def test_overlap_rejected_worker_killed_and_service_can_restart(self):
         job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}
