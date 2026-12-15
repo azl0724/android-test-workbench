@@ -1,12 +1,36 @@
 """Second pass over the local camera roll and observed business facts, without device I/O."""
 import json
+import struct
+import zlib
 from . import lifecycle
 from .port import HOST, PROBE, home, nodes, owned_row, fixture_row, option_field
 from ..blind.common import require, sha
 
 
+def _get(folder, name):
+    path = folder / name
+    require(not path.is_symlink() and path.is_file(), '缺件')
+    return path.read_bytes()
+
+
+def _png(raw):
+    require(raw.startswith(b'\x89PNG\r\n\x1a\n'), 'PNG 格式')
+    i, tags = 8, []
+    while i < len(raw):
+        size, tag = struct.unpack('>I4s', raw[i:i+8])
+        end = i + 8 + size
+        require(end + 4 <= len(raw) and
+                zlib.crc32(raw[i+4:end]) == int.from_bytes(raw[end:end+4], 'big'), 'PNG 校验')
+        if tag == b'IHDR':
+            require(not tags and size == 13 and min(struct.unpack('>II', raw[i+8:i+16])) > 0, 'PNG 尺寸')
+        tags.append(tag)
+        i = end + 4
+        if tag == b'IEND':
+            require(size == 0 and i == len(raw), 'PNG 结尾')
+    require(tags and tags[0] == b'IHDR' and tags[-1] == b'IEND' and b'IDAT' in tags, 'PNG 缺块')
+
+
 def verify_queue(folder, payload):
-    from .verify import _get, _png
     def read(name):
         return json.loads(_get(folder, name))
     index, frames, sessions = read('evidence.json'), read('frames.json'), read('sessions.json')

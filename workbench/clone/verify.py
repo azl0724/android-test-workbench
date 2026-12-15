@@ -2,42 +2,18 @@
 import json
 from pathlib import Path
 import re
-import struct
 import sys
 import xml.etree.ElementTree as ET
-import zlib
 from ..blind.common import sha, require
 from . import report
+from .audit import _get, _png, verify_queue
 
 
 def plan(cases):
     return [{k: row[k] for k in ('id', 'steps', 'expected')} for row in cases]
 
 
-def _get(folder, name):
-    path = folder / name
-    require(not path.is_symlink() and path.is_file(), '缺件')
-    return path.read_bytes()
-
-
-def _png(raw):
-    require(raw.startswith(b'\x89PNG\r\n\x1a\n'), 'PNG 格式')
-    i, tags = 8, []
-    while i < len(raw):
-        size, tag = struct.unpack('>I4s', raw[i:i+8])
-        end = i + 8 + size
-        require(end + 4 <= len(raw) and
-                zlib.crc32(raw[i+4:end]) == int.from_bytes(raw[end:end+4], 'big'), 'PNG 校验')
-        if tag == b'IHDR':
-            require(not tags and size == 13 and min(struct.unpack('>II', raw[i+8:i+16])) > 0, 'PNG 尺寸')
-        tags.append(tag)
-        i = end + 4
-        if tag == b'IEND':
-            require(size == 0 and i == len(raw), 'PNG 结尾')
-    require(tags and tags[0] == b'IHDR' and tags[-1] == b'IEND' and b'IDAT' in tags, 'PNG 缺块')
-
-
-def _check(folder):
+def _check(folder, *, queue_required):
     def read(name):
         return json.loads(_get(folder, name))
     payload = read('cases.json')
@@ -45,6 +21,15 @@ def _check(folder):
     rows = payload['cases']
     sessions = read('sessions.json')
     index = read('evidence.json')
+    # A partial queue must never downgrade to an endpoint-only report.
+    queue = (queue_required or 'program_sha256' in index or any('stage' in s for s in sessions)
+             or any(p.name in {'frames.json', 'program.json', 'task.json', 'uncovered.json',
+                               'first', 'replay'} for p in folder.iterdir()))
+    if queue:
+        require(report.verify_exports(folder) == payload, '导出内容不符')
+        for name in report.CONTRACT['operations']['trace']:
+            path = folder / name
+            require(not path.parent.is_symlink() and not path.is_symlink() and path.is_file(), '缺少队列证据')
     raw = _get(folder, 'frozen.json')
     require(sha(raw) == index['plan_sha256'] and json.loads(raw) == plan(rows), '用例与封存预期不符')
     aliases = [s['alias'] for s in sessions]
@@ -119,26 +104,27 @@ def _check(folder):
         opened, saved, restarted = [field(k, 'process_id') for k in ('L06','L07','L10')]
         require(opened == saved != restarted and
                 all(re.fullmatch('[0-9a-f]{32}', p) for p in (saved, restarted)), '重开证据矛盾')
-    return 0 if payload['coverage']['baseline_executed'] > baseline['executed'] else 2
+    if payload['coverage']['baseline_executed'] <= baseline['executed']:
+        return 2
+    if queue:
+        verify_queue(folder, payload)
+    return 0
+
+
+def _verify(folder, *, queue_required):
+    try:
+        return _check(Path(folder), queue_required=queue_required)
+    except Exception:
+        return 2
 
 
 def verify(folder: Path) -> int:
-    try:
-        return _check(Path(folder))
-    except (OSError, ValueError, RuntimeError, TypeError, LookupError, AttributeError, ET.ParseError, struct.error):
-        return 2
+    """Check standalone reports or, for queue evidence, the entire capture."""
+    return _verify(folder, queue_required=False)
 
 
 def main(folder):
-    try:
-        from .audit import verify_queue
-        payload = report.verify_exports(folder)
-        code = verify(folder)
-        if code == 0:
-            verify_queue(folder, payload)
-        return code
-    except Exception:
-        return 2
+    return _verify(folder, queue_required=True)
 
 
 if __name__ == '__main__':
