@@ -160,6 +160,24 @@ esac
             self.assertEqual(t["steps"][3]["action"],"verify_prompt")
             self.assertTrue(any("未授权" in item for item in t["coverage"]["uncovered"]))
 
+    def test_single_device_serves_both_flows_with_their_own_retest_snapshots(self):
+        self.mgr.lease.close()
+        menu = {**FLOW,"id":"flow-02","menu":{"text":"LIST"},"item":{"text":"TEST"}}
+        new = service.Manager(self.root,FLOW,"fixture",self.identity,extra_flows=[menu])
+        self.addCleanup(new.lease.close)
+        self.mgr = self.web.manager = new
+        for code in ("AT-02","AT-01"):
+            key = new.new({"device":"fixture","package":PACKAGE,"flow":code})
+            with self.assertRaises(service.Busy):
+                new.new({"device":"fixture","package":PACKAGE,"flow":"AT-01"})
+            self.wait_finish()
+            copy = new.new({},parent=key)
+            self.wait_finish()
+            self.assertEqual(new.read(copy)["status"],"passed")
+            self.assertEqual(new.read(copy)["flow"],code)
+            self.assertEqual(new.read(copy)["flow_version"],new.read(key)["flow_version"])
+            self.assertEqual(new.read(copy)["retest_of"],key)
+
     def test_menu_mode_never_counts_as_a_picker(self):
         self.mgr.flow = {**FLOW,"id":"flow-02","menu":{"text":"LIST"},"item":{"text":"TEST"}}
         self.mgr.code = "AT-02"

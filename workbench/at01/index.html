@@ -20,10 +20,11 @@ li b{font-size:14px}.passed{color:var(--teal)}.failed,.blocked,.error{color:#aa3
 @media(max-width:750px){main,nav{padding:16px}.grid{grid-template-columns:1fr}section{padding:17px}nav span{font-size:12px}.row>*{flex:1 1 100%}}
 </style></head><body>
 <header><nav><svg viewBox="0 0 30 30" fill="none" stroke="#88e0cc" stroke-width="2.2"><rect x="5" y="2" width="20" height="26" rx="5"/><path d="M10 14l4 4 7-8M13 24h4"/></svg><strong>Android 测试工作台</strong><span>本机运行 · 单设备</span></nav></header>
-<main><small class="tag">AT-01　/　CLONE APP</small><h1>验证待选应用列表与返回</h1>
-<p class="muted">打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。</p>
+<main><small class="tag" id="flow-tag">AT-01　/　CLONE APP</small><h1 id="flow-heading">验证待选应用列表与返回</h1>
+<p class="muted" id="flow-note">打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。</p>
 <section class="row"><label>测试设备<select id="device"></select></label>
 <label>测试应用<select id="app"><option>Clone App · 4.1.0</option></select></label>
+<label id="flow-field" hidden>测试流程<select id="flow"></select></label>
 <button class="primary" id="start">开始测试</button></section>
 <p id="message" role="alert"></p>
 <div class="grid"><section><small>当前任务</small><div id="state" role="status">等待开始</div>
@@ -40,6 +41,15 @@ const states={starting:'准备中',running:'执行中',stopping:'正在停止',s
 let current=cfg.history[0], busy=false, active=null, pending=false;
 const historyIds=[...cfg.history], done=t=>['stopped','failed','passed','blocked','error'].includes(t.status);
 $('device').add(new Option(cfg.alias,cfg.alias));
+const names={'AT-01':'待选应用列表','AT-02':'用户中心','AT-01-PRE':'确认页预检'};
+for(const code of cfg.flows)$('flow').add(new Option(code+' · '+names[code],code));
+$('flow-field').hidden=cfg.flows.length<2;
+$('flow').onchange=()=>{
+ const f=$('flow').value;
+ $('flow-tag').textContent=f+'　/　CLONE APP';
+ $('flow-heading').textContent='验证'+names[f]+'与系统返回';
+ $('flow-note').textContent=f==='AT-01'?'点击添加克隆，核对可选应用并返回，不选中应用、不创建分身。':'打开用户中心，检查标题与返回控件，按系统返回并核对分身清单。'
+};
 async function call(path,data){
  let opt=data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{};
  let r=await fetch('/api/tasks'+path,opt), t=await r.json();
@@ -54,11 +64,11 @@ function item(t){
 function show(t){
  if(t.id!==current)return;
  $('state').textContent=states[t.status]+(done(t)?'':' · '+t.current_step);
- $('meta').textContent=t.flow+' · '+t.id+' · '+t.device+(t.retest_of?' · 复测自 '+t.retest_of:'')+(t.cleanup?' · 清理 '+t.cleanup:'');
+ $('meta').textContent=t.flow+' '+names[t.flow]+' · '+t.id+' · '+t.device+(t.retest_of?' · 复测自 '+t.retest_of:'')+(t.cleanup?' · 清理 '+t.cleanup:'');
  $('msg').textContent=[t.error,t.cleanup_error].filter(Boolean).join(' / ');$('steps').replaceChildren();
  t.steps.forEach((s,i)=>{const row=make('li','');row.append(make('span',(i+1)+'　'+labels[s.action]),make('b',states[s.status]));row.className=s.status;$('steps').append(row)});
  $('report').hidden=!done(t);$('report').href='/api/tasks/'+t.id+'/report.html';
- $('stop').disabled=done(t)||pending||t.status==='stopping';$('retest').disabled=!done(t)||busy||pending||t.flow!==cfg.flow;
+ $('stop').disabled=done(t)||pending||t.status==='stopping';$('retest').disabled=!done(t)||busy||pending||!cfg.flows.includes(t.flow)||t.build!==cfg.build;
  for(const b of $('list').children)b.className=b.id==='row-'+current?'selected':''
 }
 async function poll(){
@@ -83,7 +93,7 @@ async function run(path,body){
   let b=make('button','准备中');b.id='row-'+t.id;b.onclick=()=>{current=t.id;poll()};$('list').prepend(b)
  }}catch(e){$('message').textContent=e.message}finally{pending=false;await poll()}
 }
-$('start').onclick=()=>run('',{device:cfg.alias,flow:cfg.flow,package:cfg.package});
+$('start').onclick=()=>run('',{device:cfg.alias,flow:$('flow').value,package:cfg.package});
 $('retest').onclick=()=>run('/'+current+'/retest',{});$('stop').onclick=()=>run('/'+current+'/stop',{});
 (async()=>{if(current)$('list').replaceChildren();for(let k of historyIds){try{const t=await call('/'+k);if(!done(t))active=k;item(t)}catch{}}await poll();setInterval(poll,900)})();
 </script></body></html>

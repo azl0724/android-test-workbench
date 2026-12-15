@@ -11,8 +11,10 @@
 ```sh
 export AT01_MODEL=SO-01M
 export AT01_HOME="$HOME/CloneApp-AT01"
-python3.12 -m workbench.at01.service --port 8710 --device qa-phone --root "$AT01_HOME/tasks" --flow "$AT01_HOME/flow-01.json"
+python3.12 -m workbench.at01.service --port 8710 --device qa-phone --root "$AT01_HOME/tasks" --flow "$AT01_HOME/flow-01.json" --flow workbench/at01/flow-02.json
 ```
+
+第一个 --flow 指定默认用例。同时加载时可以在页面切换待选应用列表与用户中心，所有流程共用同一台设备和同一个执行槽。复测读取原任务快照，页面选择不会改变复测流程。旧构建的报告仍供查看。
 
 在这台 Mac 打开 [工作台](http://127.0.0.1:8710/)。选设备和应用，开始测试，检查实时步骤，按需停止。完成后打开 HTML 或点复测。任务复测会复用原流程副本并核对设备、应用版本和构建。每次都建立新会话。每次仅 1 个任务，设备占用期间直接返回 HTTP 409。设备在建会时失联且未取得会话号，需先核实专用服务的会话状态，不对未知会话发送删除命令。
 
@@ -30,6 +32,12 @@ python3.12 scripts/at01_pair.py --port 8710 --device qa-phone --out "$run/pair"
 2. 紧接着重发，在列表确实出现目标行后，刻意要求行数为 0。必须得到指定断言失败、前后图和失败报告，不能用其他原因失败代替。
 3. A 正常打开首页、点击入口、确认列表和已校准的可操作行、系统返回、核对原分身清单。B 从 A 复测。检查两次独立会话、相同流程版本、报告内前后图和 XML 摘要、A 报告未改变。
 4. 检查本地证据。测试不选择应用、不创建副本、不覆盖已有分身，未验证登录、隔离性、持久化或整款 App。首次协议只在本机定义明确启用且两个控件同时唯一命中时，由框架处理。其他未校准弹窗应停下留证。
+
+## 应用列表的独立校准
+
+普通测试遇到“获取已安装的应用程序”提示时，保存现场并报告受阻。得到测试机所有者对这一项收集目的的明确授权后，可在工作台空闲并已正常停机时，使用独立的 capture 校准命令，指定同一个任务目录、--inspect-picker workbench/at01/flow-01-prompt.json 和 --allow-app-list-once。该命令仅在应用、标题、两枚按钮匹配后发一次点击，事先持久化标记。结果不明时核对原始记录，不删除标记或重发。启动、停止和复测接口不接受此授权参数。
+
+列表 XML、已安装应用信息和实际测试目标仅存本机。以已验证的单条可操作应用行和单独核验的包名映射确定 known_app，使用唯一列表标识 picker。将这两个定位与已校准的 home、entry、inventory、package 和 app_version 一起写入本机 flow-01.json，id 为 flow-01。不得以运行时随机选行作为既定预期。
 
 ## 仅确认页返回的验收预检
 

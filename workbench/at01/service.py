@@ -27,7 +27,7 @@ class Busy(Exception):
 
 
 class Manager:
-    def __init__(self, root, flow, alias, identity, deadline=240, grace=10):
+    def __init__(self, root, flow, alias, identity, deadline=240, grace=10, extra_flows=()):
         self.root, self.alias, self.identity = root, alias, identity
         self.deadline, self.grace = deadline, grace
         self.mutex = threading.RLock()
@@ -40,6 +40,13 @@ class Manager:
         require(flow["id"] in FLOWS and flow["package"] == PACKAGE, "未知流程")
         self.flow = flow
         self.code = FLOWS[flow["id"]]
+        self.extras = {}
+        for other in extra_flows:
+            code = FLOWS.get(other["id"])
+            require(code in ("AT-01","AT-02") and code != self.code and code not in self.extras
+                    and other["package"] == PACKAGE and other["app_version"] == flow["app_version"],
+                    "流程重复或应用版本不符")
+            self.extras[code] = other
         self.index = []
         self.uncertain = []
         for f in sorted(root.glob("*/task.json"), key=lambda p:p.stat().st_mtime):
@@ -80,19 +87,24 @@ class Manager:
                 except (OSError, RuntimeError) as exc:
                     raise Busy("上次会话尚未确认清理") from exc
                 self.uncertain.remove(prev)
+            choices = {self.code:self.flow, **self.extras}
             if parent:
                 prev = self.read(parent)
                 require(prev["status"] in TERMINAL and prev["device"] == self.alias, "原任务尚未结束或设备不匹配")
                 require(prev["device_key"] == self.identity and prev["build"] == BUILD,
                         "设备或工作台构建不同，请发起新任务")
                 flow = load(self.root/parent/"flow.json")
-                require(flow["id"] == self.flow["id"], "当前流程与原任务不同")
+                require(prev["flow"] in choices and flow["id"] == choices[prev["flow"]]["id"],
+                        "原任务的流程当前未加载")
                 require(flow["app_version"] == prev["expected_version"], "版本不一致")
                 kind = prev["experiment"]
             else:
+                code = body.get("flow")
+                require(isinstance(code, str), "任务流程无效")
+                code = FLOWS.get(code,code)
                 require(body.get("package") == PACKAGE and body.get("device") == self.alias
-                        and body.get("flow") in (self.code, self.flow["id"]), "任务参数不匹配")
-                flow = self.flow
+                        and code in choices, "任务参数不匹配")
+                flow = choices[code]
                 kind = body.get("experiment", "normal")
                 require(kind in ("normal", "wrong_assertion"), "未知实验")
             key = uuid.uuid4().hex[:16]
@@ -102,7 +114,7 @@ class Manager:
             fv = digest((folder/"flow.json").read_bytes())[:16]
             if parent:
                 require(fv == prev["flow_version"], "原流程记录已变更")
-            t = dict(id=key, retest_of=parent, flow=self.code, flow_id=flow["id"], flow_version=fv,
+            t = dict(id=key, retest_of=parent, flow=FLOWS[flow["id"]], flow_id=flow["id"], flow_version=fv,
                      experiment=kind, device=self.alias, device_key=self.identity,
                      build=BUILD, expected_version=flow["app_version"], package=PACKAGE,
                      status="starting", current_step="正在连接设备", started_at=now(), steps=[])
@@ -228,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command == "GET" and route == "/":
                 page = (HERE/"index.html").read_text(encoding="utf-8")
-                config = json.dumps(dict(alias=s.alias, package=PACKAGE, flow=s.code, history=s.index[:25]), ensure_ascii=True)
+                config = json.dumps(dict(alias=s.alias, package=PACKAGE, flow=s.code, flows=[s.code,*s.extras], build=BUILD, history=s.index[:25]), ensure_ascii=True)
                 if s.code == "AT-02":
                     page = page.replace("AT-01　/", "AT-02　/").replace("验证待选应用列表与返回", "验证用户中心与系统返回")
                     page = page.replace("打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。",
@@ -287,13 +299,14 @@ def serve():
     parser.add_argument("--root",type=Path,default=Path.home()/".at01")
     parser.add_argument("--port",type=int,default=8710)
     parser.add_argument("--device",default="qa-phone")
-    parser.add_argument("--flow",type=Path,required=True)
+    parser.add_argument("--flow",type=Path,action="append",required=True)
     args = parser.parse_args()
     require(re.fullmatch("[a-zA-Z0-9_-]{1,48}", args.device), "请输入设备别名")
     serial, details = identify()
     os.environ["ANDROID_SERIAL"] = serial
     os.environ["AT01_ADB"] = os.getenv("AT01_ADB","adb")
-    s = Manager(args.root.resolve(), load(args.flow), args.device, digest(serial.encode()))
+    s = Manager(args.root.resolve(), load(args.flow[0]), args.device, digest(serial.encode()),
+                extra_flows=[load(path) for path in args.flow[1:]])
     httpd = ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
     httpd.manager = s
     def shutdown(sig, frame):
