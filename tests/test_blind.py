@@ -152,6 +152,22 @@ class TestBlind(unittest.TestCase):
         self.assertIn('ANR',view(xml).barrier)
         self.assertIn('待核实',view(xml).barrier)
 
+    def test_capture_retry_retains_xml_and_never_resends_action(self):
+        from workbench.blind.device import Phone as RealPhone
+        from unittest.mock import patch
+        phone=RealPhone(self.root)
+        phone.package=PKG
+        xml='<hierarchy>'+node('菜单')+'</hierarchy>'
+        with patch.object(phone,'source',return_value=xml), \
+             patch.object(phone,'front',return_value=PKG), \
+             patch.object(phone,'cmd',side_effect=TimeoutError('screenshot')) as command, \
+             patch('workbench.blind.device.time.sleep'):
+            engine=Engine(self.root,self.run_data,phone,lambda:None)
+            self.assertRaises(TimeoutError,engine.discover)
+        self.assertEqual([c.args for c in command.call_args_list],[('GET','/screenshot')]*2)
+        self.assertEqual((self.root/self.run_data['partial']['name']).read_text(),xml)
+        self.assertEqual(self.run_data['actions'],0)
+
     def test_recovery(self):
         k='0'*16
         folder=self.root/'exploration'/k

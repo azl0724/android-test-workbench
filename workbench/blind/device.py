@@ -25,7 +25,7 @@ def now():
 
 def adb(*args):
     p = subprocess.run([os.environ.get("AT01_ADB", "adb"), *args],
-                       capture_output=True, timeout=22, text=True)
+                       capture_output=True, timeout=45, text=True)
     require(p.returncode == 0, f"ADB 诊断失败，退出码 {p.returncode}")
     return p.stdout.strip()
 
@@ -92,7 +92,7 @@ def release(folder):
     if not info.get("id"):
         return "unknown"
     try:
-        rpc("DELETE", "/session/" + quote(info["id"], safe=""), timeout=12)
+        rpc("DELETE", "/session/" + quote(info["id"], safe=""), timeout=40)
     except RemoteError as ex:
         if "invalid session id" not in str(ex).lower():
             raise
@@ -144,7 +144,11 @@ class Phone:
 
     def cmd(self, method, suffix, body=None):
         self.guard()
-        return rpc(method, self.route + suffix, body)
+        timeout = 90 if suffix == '/screenshot' else 45
+        try:
+            return rpc(method, self.route + suffix, body, timeout=timeout)
+        except TimeoutError as exc:
+            raise TimeoutError(f'{method} {suffix} 等待超过 {timeout} 秒') from exc
 
     def action(self, action, suffix, body):
         self.guard()
@@ -182,11 +186,28 @@ class Phone:
         return xml
 
     def observe(self, launching=False):
+        # A transport timeout never causes a second tap. Only retry observations.
+        pending = self.folder / 'pending.xml'
+        for attempt in range(2):
+            try:
+                return self._observe(launching and not attempt, pending)
+            except (TimeoutError, ConnectionError, RemoteError) as error:
+                if attempt:
+                    raise
+                log = self.folder / 'observation-retries.json'
+                retries = load(log) if log.exists() else []
+                retries.append(dict(at=now(), error=type(error).__name__, message=str(error)[:180]))
+                dump(log, retries)
+                self.guard()
+        raise RuntimeError('页面采样失败')
+
+    def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
         time.sleep(1.35 if launching else .24)
         last = None
         for i in range(6):
             xml = self.source()
+            dump(pending, xml.encode())
             front = self.front()
             view = interpret(xml, self.package, front)
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):

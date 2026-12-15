@@ -141,6 +141,13 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')
     html.append('<h2>原始证据</h2>')
     missing = []
+    if 'partial' in run:
+        fragment = run['partial']
+        raw = (folder / fragment['name']).read_bytes()
+        if sha(raw)==fragment['xml']:
+            data = base64.b64encode(raw).decode()
+            html.append(f'<p>截图未完成，已保存现场。<a download="partial.xml" href="data:application/xml;base64,{data}">下载现场 XML</a></p>')
+        missing.append('截图缺失')
     for f in run['frames']:
         k = f['name']
         html.append(f'<article id="{k}"><b>{k} · {h(f["title"])}</b>　<a href="#timeline">返回动作</a><br>')

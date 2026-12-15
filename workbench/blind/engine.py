@@ -72,10 +72,20 @@ class Engine:
                 raise Limit('探索时间达到上限')
 
     def capture(self, launching=False):
-        screen, xml, png, front = self.phone.observe(launching)
         name = 'frame-%04d' % (len(self.run['frames'])+1)
+        pending = self.folder / 'pending.xml'
+        try:
+            screen, xml, png, front = self.phone.observe(launching)
+        except BaseException:
+            if pending.is_file():
+                partial = self.folder / (name+'-partial.xml')
+                pending.replace(partial)
+                self.run['partial'] = dict(name=partial.name, xml=sha(partial.read_bytes()))
+                self.save()
+            raise
         put(self.folder/(name+'.xml'), xml)
         put(self.folder/(name+'.png'), png)
+        pending.unlink(missing_ok=True)
         f = dict(name=name, at=now(), front=front, state=screen.state,
                  page=screen.page, title=screen.title, barrier=screen.barrier,
                  notice=screen.notice, xml=sha(xml), png=sha(png))
