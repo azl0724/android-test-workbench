@@ -1,4 +1,4 @@
-"""Offline fixture build. Python 3.11+, JDK 17+, Android SDK platform/build-tools 35+."""
+"""Offline fixture build. Python 3.11+, JDK 17+, Android SDK platform/build-tools 34+."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -14,6 +14,20 @@ ROOT = Path(__file__).resolve().parent
 APK = ROOT / "clone-probe.apk"
 
 
+def toolchain(sdk):
+    """Use an installed SDK. The manifest target stays 35 even with API 34 tools."""
+    platforms = [p for p in (sdk / "platforms").glob("android-*/android.jar")
+                 if re.fullmatch(r"android-\d+", p.parent.name)
+                 and int(p.parent.name[8:]) >= 34]
+    versions = [p for p in (sdk / "build-tools").glob("*")
+                if re.fullmatch(r"\d+\.\d+\.\d+", p.name) and int(p.name.split(".")[0]) >= 34]
+    if not platforms or not versions:
+        raise SystemExit("Requires local platform 34+ and stable build-tools 34+.")
+    android = max(platforms, key=lambda p: int(p.parent.name[8:]))
+    tools = max(versions, key=lambda p: tuple(map(int, p.name.split("."))))
+    return android, tools
+
+
 def build():
     if APK.exists():
         raise SystemExit("Output already exists. Reuse the same APK for both sessions.")
@@ -21,15 +35,7 @@ def build():
     if not sdk:
         raise SystemExit("Set ANDROID_SDK_ROOT to a local Android SDK.")
     sdk = Path(sdk).resolve()
-    platforms = [p for p in (sdk / "platforms").glob("android-*/android.jar")
-                 if re.fullmatch(r"android-\d+", p.parent.name)
-                 and int(p.parent.name[8:]) >= 35]
-    versions = [p for p in (sdk / "build-tools").glob("*")
-                if re.fullmatch(r"\d+\.\d+\.\d+", p.name) and int(p.name.split(".")[0]) >= 35]
-    if not platforms or not versions:
-        raise SystemExit("Requires local platform 35+ and stable build-tools 35+.")
-    android = max(platforms, key=lambda p: int(p.parent.name[8:]))
-    tools = max(versions, key=lambda p: tuple(map(int, p.name.split("."))))
+    android, tools = toolchain(sdk)
     env = dict(os.environ, PROBE_PASS=secrets.token_hex(16))
 
     with tempfile.TemporaryDirectory(dir=ROOT) as directory:

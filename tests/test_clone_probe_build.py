@@ -34,3 +34,27 @@ class ProbeBuild(unittest.TestCase):
             with ZipFile(target/'clone-probe.apk') as apk:
                 self.assertTrue({'classes.dex','AndroidManifest.xml','resources.arsc'} <= set(apk.namelist()))
                 self.assertIsNone(apk.testzip())
+
+
+    def test_existing_api_34_without_changing_manifest_target(self):
+        import runpy
+        toolchain = runpy.run_path(str(SOURCE / 'build.py'))['toolchain']
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            for version in (33, 34):
+                platform = sdk / 'platforms' / f'android-{version}' / 'android.jar'
+                platform.parent.mkdir(parents=True)
+                platform.touch()
+                tools = sdk / 'build-tools' / f'{version}.0.0'
+                tools.mkdir(parents=True)
+                if version == 33:
+                    with self.assertRaises(SystemExit):
+                        toolchain(sdk)
+            (sdk / 'build-tools' / '35.0.0-rc1').mkdir()
+            self.assertEqual(toolchain(sdk), (platform, tools))
+            higher = sdk / 'platforms' / 'android-35' / 'android.jar'
+            higher.parent.mkdir()
+            higher.touch()
+            self.assertEqual(toolchain(sdk), (higher, tools))
+        sdk_config = ET.parse(SOURCE / 'AndroidManifest.xml').find('uses-sdk')
+        self.assertEqual(sdk_config.get(ANDROID + 'targetSdkVersion'), '35')

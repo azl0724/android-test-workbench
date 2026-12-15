@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/clone-preview.yml'
       - 'workbench/experience/**'
+      - 'fixtures/clone_probe/**'
+      - 'tests/test_clone_probe_build.py'
       - 'workbench/clone/**'
       - 'scripts/check_clone_preview.py'
       - 'tests/test_experience*.py'
@@ -42,3 +44,22 @@ jobs:
             review/preflight/features.xlsx
           if-no-files-found: error
           retention-days: 30
+
+  probe-api-34:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and verify the disposable fixture using only API 34
+        run: |
+          sdk="$RUNNER_TEMP/fixture-sdk"
+          mkdir -p "$sdk/platforms" "$sdk/build-tools"
+          platform="$ANDROID_HOME/platforms/android-34"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -f "$platform/android.jar"
+          test -x "$tools/apksigner"
+          ln -s "$platform" "$sdk/platforms/android-34"
+          ln -s "$tools" "$sdk/build-tools/34.0.0"
+          ANDROID_SDK_ROOT="$sdk" python3 -B -m unittest discover -s tests -p test_clone_probe_build.py -v
