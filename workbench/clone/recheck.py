@@ -8,6 +8,7 @@ import struct
 import sys
 import xml.etree.ElementTree as ET
 
+from ..blind.common import sha
 from .audit import _png
 from .port import (HOST, PROBE, LABEL, NAME, _complete_rows, probe, Blocked, nodes, one,
                    picker, picker_rows, check)
@@ -74,7 +75,8 @@ def _snapshot(path, *, original, saved):
     image = path.with_suffix('.png')
     check(path.suffix == '.xml' and all(p.is_file() and not p.is_symlink()
                                        for p in (path, image)), '缺少原件')
-    _png(image.read_bytes())
+    image_bytes = image.read_bytes()
+    _png(image_bytes)
     raw = path.read_text(encoding='utf-8')
     check('<!DOCTYPE' not in raw, '无效结构')
     tree = ET.fromstring(raw)
@@ -98,7 +100,7 @@ def _snapshot(path, *, original, saved):
           fields['input'].get('text') == (marker if saved else '') and
           fields['save'].get('text') == 'Save' and
           fields['save'].get('enabled') == ('true' if marker == 'EMPTY' else 'false'), '状态冲突')
-    return process, marker
+    return process, marker, sha(image_bytes)
 
 
 def markers(paths):
@@ -112,6 +114,32 @@ def markers(paths):
     check(before[1] == after[1] == opened[1] == 'EMPTY' and
           opened[0] == saved[0] != reopened[0] and saved[1] == reopened[1] != 'EMPTY' and
           {before[0], after[0]}.isdisjoint({opened[0], reopened[0]}), '隔离或重开状态不符')
+
+
+def recreation(paths):
+    """Compare four local Probe views. Neither removal nor reinstall is observable here."""
+    check(len(paths) == 4, '需要四对原件')
+    views = [_snapshot(p, original=i == 2, saved=i == 0) for i, p in enumerate(paths)]
+    # The process identifier is visible in every view. Identical images cannot
+    # support different process identities, even if copied under new filenames.
+    check(len({view[0] for view in views}) == len({view[2] for view in views}) == 4,
+          '进程或截图被复用')
+    saved, reopened, original, opened = [view[1] for view in views]
+    check(saved != 'EMPTY' and saved == reopened and original == 'EMPTY' and
+          opened in ('EMPTY', saved), '无法归因')
+    return opened == saved
+
+
+def _recreation_command(args):
+    try:
+        repeated = recreation([Path(arg) for arg in args])
+        code = 1 if repeated else 0
+    except (OSError, Blocked, ValueError, RuntimeError, ET.ParseError, struct.error,
+            LookupError, RecursionError):
+        code = 2
+    print(json.dumps(dict(comparison_complete=code != 2, old_marker_reappeared=code == 1,
+                          new_clone_empty=code == 0, deletion_proven=False, reinstall_proven=False)))
+    return code
 
 
 def _marker_command(args):
@@ -128,16 +156,22 @@ def _marker_command(args):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # Handle even invalid paths without argparse echoing private input.
+    if argv and argv[0] == 'recreation':
+        return _recreation_command(argv[1:])
     if argv and argv[0] == 'markers':
         return _marker_command(argv[1:])
     parser = argparse.ArgumentParser(description="离线复核真机页面结构，不计入入口覆盖或全链路通过")
-    parser.add_argument('kind', choices=['picker', 'search', 'delta', 'markers'],
-                        help='delta 对比安装前后可见行。markers 核对五对本地原件，不能证明停止操作')
+    parser.add_argument('kind', choices=['picker', 'search', 'delta', 'markers', 'recreation'],
+                        help='delta 对比安装前后可见行。markers 核对五对本地原件，不能证明停止操作。'
+                             'recreation 依次核对旧保存、旧重开、新本体、新分身初启四对本地原件，'
+                             '不能证明删除或重装动作。空值返回 0，旧值重现返回 1，证据不足返回 2')
     parser.add_argument('captures', type=Path, nargs='+')
     parser.add_argument('--label-suffix', help='仅 delta 使用，匹配本次构建的八位标签')
     args = parser.parse_args(argv)
     if args.label_suffix is not None and args.kind != 'delta':
         return 2
+    if args.kind == 'recreation':
+        return _recreation_command(args.captures)
     if args.kind == 'markers':
         return _marker_command(args.captures)
     try:

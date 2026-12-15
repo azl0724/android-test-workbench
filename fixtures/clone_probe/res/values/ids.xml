@@ -4,4 +4,5 @@
     <item type="id" name="input" />
     <item type="id" name="save" />
     <item type="id" name="status" />
+    <item type="id" name="clear_marker" />
 </resources>

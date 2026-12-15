@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
     private AtomicFile file;
     private TextView marker, status;
     private EditText input;
-    private Button save;
+    private Button save, clear;
 
     private TextView text(LinearLayout layout, int id, String value) {
         TextView field = new TextView(this);
@@ -60,6 +60,17 @@ public final class MainActivity extends Activity {
             }
         });
         body.addView(save);
+        clear = new Button(this);
+        clear.setId(R.id.clear_marker);
+        clear.setAllCaps(false);
+        clear.setText("Clear matching test marker");
+        clear.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                clearMatching(input.getText().toString());
+            }
+        });
+        body.addView(clear);
+        refresh(readMarker());
         setContentView(scroll);
     }
 
@@ -71,7 +82,29 @@ public final class MainActivity extends Activity {
     private void refresh(String value) {
         marker.setText(value);
         save.setEnabled("EMPTY".equals(value));
+        clear.setEnabled("READY".contentEquals(status.getText()) && value.matches(TOKEN));
         if ("ERROR".equals(value)) status.setText("ERROR");
+    }
+
+    // Only a fresh launch can clear a marker. The operator must supply the
+    // exact value from the original write receipt, never a wildcard or a path.
+    private void clearMatching(String expected) {
+        if (!MarkerGuard.matches(status.getText().toString(), expected,
+                marker.getText().toString(), readMarker())) {
+            status.setText("MISMATCH");
+            clear.setEnabled(false);
+            return;
+        }
+        try {
+            file.delete();
+            input.setText("");
+            String actual = readMarker();
+            status.setText("EMPTY".equals(actual) ? "CLEARED" : "ERROR");
+            refresh(actual);
+        } catch (SecurityException failure) {
+            status.setText("ERROR");
+            clear.setEnabled(false);
+        }
     }
 
     private String readMarker() {
@@ -111,7 +144,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String actual = readMarker();
-        refresh(actual);
         status.setText(value.equals(actual) ? "SAVED" : "ERROR");
+        refresh(actual);
     }
 }

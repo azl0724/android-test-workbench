@@ -22,7 +22,7 @@ class ProbeBuild(unittest.TestCase):
         self.assertEqual(manifest.get('package'),'dev.workbench.fixture.cloneprobe')
         self.assertEqual(manifest.find('application').get(ANDROID+'allowBackup'),'false')
         ids = {n.get('name') for n in ET.parse(SOURCE/'res/values/ids.xml').getroot()}
-        self.assertEqual(ids,{'marker','process_id','input','save','status'})
+        self.assertEqual(ids,{'marker','process_id','input','save','status','clear_marker'})
         java = (SOURCE/'MainActivity.java').read_text()
         self.assertTrue(all('R.id.'+key in java for key in ids))
 
@@ -106,3 +106,29 @@ class ProbeBuild(unittest.TestCase):
             self.assertEqual(toolchain(sdk), (higher, tools))
         sdk_config = ET.parse(SOURCE / 'AndroidManifest.xml').find('uses-sdk')
         self.assertEqual(sdk_config.get(ANDROID + 'targetSdkVersion'), '35')
+
+    @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "Requires local JDK")
+    def test_marker_clear_guard(self):
+        source = """
+package dev.workbench.fixture.cloneprobe;
+public class Check {
+    public static void main(String[] args) {
+        String a = "ATW1234567890abcdef", b = "ATWabcdef1234567890";
+        if (!MarkerGuard.matches("READY", a, a, a)) throw new AssertionError();
+        for (String value : new String[]{null, "", "EMPTY", "ERROR", "ATW*", "ATW0123456789ABCDEF",
+                                         "ATW1234567890abcde", "ATW1234567890abcdef1"}) {
+            if (MarkerGuard.matches("READY", value, value, value)) throw new AssertionError();
+        }
+        if (MarkerGuard.matches("READY", a, b, a) || MarkerGuard.matches("READY", a, a, b)
+                || MarkerGuard.matches("READY", b, a, a) || MarkerGuard.matches("SAVED", a, a, a)
+                || MarkerGuard.matches("CLEARED", a, a, a)) throw new AssertionError();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            check = Path(tmp) / "Check.java"
+            check.write_text(source)
+            subprocess.run(["javac", "-d", tmp, SOURCE / "MarkerGuard.java", check],
+                           check=True, timeout=30)
+            subprocess.run(["java", "-cp", tmp, "dev.workbench.fixture.cloneprobe.Check"],
+                           check=True, timeout=30)

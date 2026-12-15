@@ -69,7 +69,7 @@ def build(label_suffix=None):
         run("aapt2", "link", "-I", android, "--manifest", tmp / "AndroidManifest.xml",
             "--java", "gen", "-o", "base.apk", "res.zip")
         run("javac", "-encoding", "UTF-8", "-source", "8", "-target", "8",
-            "-bootclasspath", android, "-d", "classes", ROOT / "MainActivity.java",
+            "-bootclasspath", android, "-d", "classes", ROOT / "MainActivity.java", ROOT / "MarkerGuard.java",
             *sorted((tmp / "gen").rglob("*.java")))
         run("d8", "--lib", android, "--min-api", 26, "--output", tmp,
             *sorted((tmp / "classes").rglob("*.class")))
