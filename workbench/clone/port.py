@@ -115,6 +115,7 @@ class Port:
         self.dirty = self.input_dirty = False
         self.trace = []
         self.inventory_entries = {}
+        self.required_baseline = None
 
     def _sample(self, package=HOST):
         self.view, self.proof = self.capture()
@@ -209,6 +210,8 @@ class Port:
             self.original, marker = self._original()
             check(marker == 'EMPTY', '原夹具已有数据，未修改')
             check(home(self._activate(HOST)) == self.inventory, '首页清单变化')
+            check(self.required_baseline is None or self.required_baseline==(self.inventory,self.original),
+                  '两轮数据基线不一致，未执行创建')
             return dict(home=True, inventory=self.inventory, original=self.original, fixture=PROBE, offline=True)
         if op == 'add':
             check(home(self.ns) == self.inventory, '首页已变')

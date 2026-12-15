@@ -131,8 +131,12 @@ def verify(folder: Path) -> int:
 
 def main(folder):
     try:
-        report.verify_exports(folder)
-        return verify(folder)
+        from .audit import verify_queue
+        payload = report.verify_exports(folder)
+        code = verify(folder)
+        if code == 0:
+            verify_queue(folder, payload)
+        return code
     except Exception:
         return 2
 

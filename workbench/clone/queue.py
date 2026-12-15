@@ -135,6 +135,7 @@ def execute(folder, ref, rows, task):
             phone.action('activate', '/execute/sync',
                          {'script':'mobile: activateApp','args':[{'appId':HOST}]})
             port = Port(phone, capture)
+            port.required_baseline = original
             result = lifecycle.run(port, session['token'])
             put(phase/'chain.json', result)
             created = port.dirty or port.input_dirty or result[3]['first'] is not None
@@ -144,11 +145,9 @@ def execute(folder, ref, rows, task):
             put(folder/'task.json',task)
             if stage == 'first':
                 original = (getattr(port,'inventory',None), getattr(port,'original',None))
-            else:
-                require(original == (getattr(port,'inventory',None), getattr(port,'original',None)),
-                        '两轮数据基线不一致')
+
             ready = False
-            if restored and phone.front() == HOST:
+            if restored and result[0]['first'] and result[0]['first']['passed'] and phone.front() == HOST:
                 try:
                     home(nodes(phone.source()))
                     ready = True
@@ -200,6 +199,7 @@ def execute(folder, ref, rows, task):
         if stage == 'first' and not all(r['first'] and r['first']['passed'] for r in chain):
             return 1 if any(r['status']=='failed' for r in cases) else 2
     require(build() == task['build'], '执行中源码变化')
+    require(baseline.load(ref)==rows, '历史基线在两轮之间发生变化')
     return verify.main(folder)
 
 

@@ -1,5 +1,5 @@
 """Offline end-to-end queue tests. No network, installed apps or raw samples."""
-import json
+import xml.etree.ElementTree as ET
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,7 +8,7 @@ from contextlib import ExitStack
 
 from workbench.blind.common import put, read, sha
 from workbench.clone import queue, report, verify
-from test_clone_port import FakePhone, identify, HOST
+from test_clone_port import FakePhone, identify, HOST, widget
 
 
 class TestQueue(unittest.TestCase):
@@ -79,12 +79,63 @@ class TestQueue(unittest.TestCase):
         self.assertTrue(all(r['status']=='verified' for r in chain))
         self.assertEqual(len({p.token for p in self.phones}),2)
         self.assertEqual(verify.main(self.q),2)
-        with patch.dict(report.BASE,executed=0):
-            self.assertEqual(verify.verify(self.q),0)
+        from workbench.clone.audit import verify_queue
+        verify_queue(self.q,payload)
+        frames = read(self.q / 'frames.json')
+        orphan = self.q/'frame-99000.xml'
+        orphan.write_bytes(b'<hierarchy/>')
+        with self.assertRaises(RuntimeError):
+            verify_queue(self.q,payload)
+        orphan.unlink()
+        frames[0]['session'] = frames[-1]['session']
+        put(self.q/'frames.json',frames)
+        with self.assertRaises(RuntimeError):
+            verify_queue(self.q,payload)
         self.assertEqual(queue.enqueue(self.root,'one'),t)
         with self.assertRaises(RuntimeError):
             queue.work(self.root)
         self.assertEqual(len(self.phones),2)
+
+    def test_full_synthetic_gate_uses_eight_actual_matching_controls(self):
+        # These seven extra navigation branches exist only in the mock. No
+        # lowering of thresholds or reuse of historical results is permitted.
+        original = FakePhone.source
+        def source(phone):
+            if phone.screen.startswith('help-'):
+                tree = ET.Element('hierarchy')
+                widget(tree,'title',phone.screen)
+                return ET.tostring(tree,encoding='unicode')
+            raw = original(phone)
+            if phone.screen != 'home':
+                return raw
+            tree = ET.fromstring(raw)
+            for i in range(7):
+                widget(tree[0],f'help-{i}','帮助','Button')
+            return ET.tostring(tree,encoding='unicode')
+        def operate(phone, op, current):
+            if op == 'back':
+                self.assertTrue(phone.screen.startswith('help-'))
+                phone.screen = 'home'
+            else:
+                self.assertEqual(phone.screen,'home')
+                phone.screen = op['selector']['attrs']['resource-id'].split('/')[-1]
+        with patch.object(FakePhone,'source',source), patch.object(FakePhone,'operate',operate,create=True):
+            view = FakePhone(self.root).observe()[0]
+            self.assertEqual(len(view.choices),8)
+            for row, choice in zip(self.rows, view.choices):
+                row.update(entry=choice, path=[dict(entry=choice)], **{'from': view.state})
+            t = queue.work(self.root)
+        self.assertEqual(t['exit_code'],0,t)
+        self.assertEqual(verify.main(self.q),0)
+        payload = report.verify_exports(self.q)
+        self.assertEqual(payload['coverage']['baseline_executed'],8)
+        self.assertEqual(payload['coverage']['baseline_verified'],8)
+        self.assertEqual(len(self.phones),2)
+        # Stop proof is a non-endpoint frame. Losing it invalidates acceptance.
+        index = read(self.q/'frames.json')
+        stop = next(f for f in index if '已停止' in (self.q/(f['name']+'.xml')).read_text())
+        (self.q/(stop['name']+'.png')).unlink()
+        self.assertEqual(verify.main(self.q),2)
 
     def test_b01_lease_prevents_touch(self):
         with queue.exclusive(self.root/'device.lock'):

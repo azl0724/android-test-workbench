@@ -6,7 +6,7 @@
     "version_code": "763"
   },
   "goal": "Clone App 全链路和全部发现入口逐项验证。B-01 保持冻结，App B 暂缓。",
-  "status": "独立开发分支。尚无本轮真机证据。",
+  "status": "2026-12-15 · PR #22 独立开发。已有队列、执行器、适配器、离线反例、验收脚本。未取得新真机会话或原 44 对，未验收。",
   "baseline": {
     "commit": "b125fa402e61cf961db21a59a2d1f539195196d2",
     "build": "c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98",
@@ -386,7 +386,57 @@
     "离线 python -m unittest discover -s tests -v 与 CI 不代替真机。退出码 0 通过，1 断言失败，2 受阻或证据不全。长期自动协作门控维持。"
   ],
   "gaps": [
-    "原始 44 对和精确控件映射待本机校验。",
-    "本次尚无队列回执、已确认可克隆夹具或写操作真机回证。"
-  ]
+    "原任务摘要可见。原机执行环境和原 44 对 XML/PNG 尚未接入，未执行本轮 26 项对账。",
+    "工作台仅用原机已核实的离线夹具。若未安装，安装属于另行授权的设备变更。",
+    "添加克隆入口与已有提示来自 AT-01。应用选择、选项、停止和删除控件条件尚需真实页面核对。权限、不可逆或归属不清时停在当前步骤。",
+    "长期自动协作门控保持。仅由集成人推进真机验收，未合并或发布。"
+  ],
+  "sample": {
+    "scope": "开发样本，绝不探查 App B。历史结果仅供对账。",
+    "historical": "F0002 首页到搜索、F0003 首页到用户中心、F0008 搜索到用户中心、F0017 任务管理、F0028 常见问题、F0033 关于我们仅复现导航。F0007 未见变化。其余 25 项需从原件确定。",
+    "synthetic": "tests/test_clone_baseline.py 创建本地模拟 44 对，仅供反例测试。tests/test_clone_port.py 使用模拟 UI 及 Appium 传输。",
+    "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。仅在已确认有 dev.workbench.fixture.cloneprobe 1.0 时使用。别名 ATW Probe。队列不安装、卸载或替换任何包，原应用仅观察。"
+  },
+  "operations": {
+    "scope": "原 Mac 已安装应用、Appium 及同一设备的同一工作台根目录。ROOT 指原工作台共用 device.lock 和 exploration 所在目录，KEY 是本轮唯一任务键。请从独立检出的 PR #22 根目录使用 Python 3.11+。",
+    "offline": "python3 -B -m unittest discover -s tests -v",
+    "probe_build": "python3 fixtures/clone_probe/build.py",
+    "audit": "python3 -B -m workbench.clone.queue audit --root \"$ROOT\"",
+    "enqueue": "python3 -B -m workbench.clone.queue enqueue --root \"$ROOT\" --key \"$KEY\"",
+    "work": "python3 -B -m workbench.clone.queue work --root \"$ROOT\"",
+    "status_query": "python3 -B -m workbench.clone.queue status --root \"$ROOT\" --key \"$KEY\"",
+    "verify": "python3 -B -m workbench.clone.verify \"$ROOT/clone-v1/$KEY\"",
+    "details": "audit 只读校验并输出脱敏的 26 条结构记录。enqueue 只写本地排队记录，重复键只读。work 每次消费最早一项，独占原锁，旧服务占锁则保留排队，禁止抢占。运行时可在该任务目录创建 stop 文件停止后续动作，须保留未确认结果。清理或写入结果未知时先核实原状，禁止再发任务。三项产物及证据仅在任务目录，勿公开。",
+    "artifacts": [
+      "features.xlsx",
+      "cases.json",
+      "report.html"
+    ],
+    "trace": [
+      "task.json",
+      "uncovered.json",
+      "frozen.json",
+      "program.json",
+      "evidence.json",
+      "frames.json",
+      "sessions.json",
+      "first/observations.json",
+      "replay/observations.json"
+    ],
+    "codes": "enqueue 的 0 仅表示入队。work 和 verify 的 0 表示两轮验收通过，1 表示明确断言失败，2 表示受阻、缺证或未达覆盖门槛。"
+  },
+  "history": {
+    "first_commit": "669e90339f0d243edd61c454a9c41d2413f4cf75",
+    "first_ci": {
+      "commit": "7a5d9bfd5fba634513d003bcaa5a80f2fc8195d6",
+      "run": 49489938190,
+      "python": [
+        "3.11",
+        "3.12"
+      ],
+      "result": "success"
+    },
+    "local_evidence": "首次开发集成离线子集 84 项通过。队列版本离线子集 123 项通过，1 项因本机缺少 Android 构建环境跳过。离线输入均为模拟数据。",
+    "external": "已在开发环境执行 Codex 探索器、Astra 反例、并行实现与调研职能。未建立外部 DeepSeek、Muse 或 Dots 客户端连接，原件分析待接入。"
+  }
 }
