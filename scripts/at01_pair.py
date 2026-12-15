@@ -86,15 +86,18 @@ def collect(key, name):
     # Check actual offline contents, not the presence of a file path in the response.
     raw_images = re.findall(rb'src="data:image/png;base64,([^"]+)"', page)
     xml = [html.unescape(piece.decode()).encode() for piece in re.findall(rb"<pre>(.*?)</pre>", page, re.S)]
-    require(len(raw_images) == len(xml) == 2*len(task["steps"]), "报告内嵌图或 XML 数量不符")
+    originals = re.findall(rb'href="data:application/xml;base64,([^"]+)"', page)
+    require(len(raw_images) == len(originals) == len(xml) == 2*len(task["steps"]), "报告内嵌图或 XML 数量不符")
     for i, entry in enumerate(task["steps"]):
         require(entry["status"] == "passed", "步骤状态未通过")
         for offset, name in enumerate(("before", "after")):
             png = base64.b64decode(raw_images[2*i+offset], validate=True)
             require(png.startswith(b"\x89PNG\r\n\x1a\n") and b"IEND" in png[-16:]
                     and hashlib.sha256(png).hexdigest() == entry[name+"_sha256"], "前后图内容不符")
-            require(entry[name+"_xml"] and hashlib.sha256(xml[2*i+offset]).hexdigest()
-                    == entry[name+"_xml_sha256"], "XML 内容不符")
+            source = base64.b64decode(originals[2*i+offset], validate=True)
+            require(entry[name+"_xml"] and hashlib.sha256(source).hexdigest()
+                    == entry[name+"_xml_sha256"], f"XML 原件摘要不符，步骤 {i+1} {name}")
+            require(source == xml[2*i+offset], f"XML 展示内容不符，步骤 {i+1} {name}")
     expect = ["launch", "home", "open_picker", "known_app_visible", "back", "home_unchanged"]
     if FLOW == "AT-01-PRE":
         expect[2:4] = ["open_prompt", "verify_prompt"]

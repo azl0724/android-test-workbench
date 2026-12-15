@@ -48,7 +48,7 @@ class DeviceProtocol(BaseHTTPRequestHandler):
                 nodes = "".join(f'<node package="{PACKAGE}" resource-id="{PACKAGE}:id/{rid}" enabled="true"'
                                 f' clickable="true" text="{name}"/>' for rid,name in
                                 [("heading","获取已安装的应用程序"),("tv_btn_ok","同意"),("tv_btn_no","不同意")])
-            value = "<hierarchy>" + nodes + "</hierarchy>"
+            value = "<hierarchy>\r\n" + nodes + "\r\n</hierarchy>"
         elif path.endswith("/screenshot"):
             value = base64.b64encode(b"\x89PNG\r\n\x1a\nfixtureIEND").decode()
         elif path.endswith("/current_package"):
@@ -123,6 +123,8 @@ esac
             self.assertEqual(task["report_sha256"], digest(report))
             self.assertEqual(report.count(b"data:image/png;base64,"),12)
             self.assertEqual(report.count(b"<pre>"),12)
+            self.assertEqual(report.count(b"data:application/xml;base64,"),12)
+            self.assertIn(b"&#13;\n", report)
         self.assertEqual(sum(m == "DELETE" for m,p in self.device.paths),2)
         self.assertEqual(sum(p.endswith("/back") for m,p in self.device.paths),2)
 

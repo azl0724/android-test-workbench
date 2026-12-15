@@ -44,7 +44,13 @@ def render(folder, t):
     def xml(name):
         if not name or not (folder / name).is_file():
             return '<span>XML 缺失</span>'
-        return f'<details><summary>{text(name)}</summary><pre>{text((folder/name).read_text(encoding="utf-8"))}</pre></details>'
+        # Preserve the wire bytes. Text mode silently rewrites CRLF in some Android sources.
+        raw = (folder / name).read_bytes()
+        encoded = base64.b64encode(raw).decode("ascii")
+        display = text(raw.decode("utf-8")).replace("\r", "&#13;")
+        return (f'<details><summary>{text(name)}</summary>'
+                f'<a download="{text(name)}" href="data:application/xml;base64,{encoded}">保存 XML 原件</a>'
+                f'<pre>{display}</pre></details>')
 
     def info(label, value):
         return f'<div><small>{text(label)}</small><br>{text(value)}</div>'
