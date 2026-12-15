@@ -43,6 +43,10 @@ class DeviceProtocol(BaseHTTPRequestHandler):
                 threading.Event().wait(.15)
             labels = ["HOME","ENTRY","EMPTY"] if state.home else ["LIST","TEST"]
             nodes = "".join(f'<node text="{label}" package="{PACKAGE}" enabled="true" clickable="true"/>' for label in labels)
+            if not state.home and getattr(state, "prompt", False):
+                nodes = "".join(f'<node package="{PACKAGE}" resource-id="{PACKAGE}:id/{rid}" enabled="true"'
+                                f' clickable="true" text="{name}"/>' for rid,name in
+                                [("heading","获取已安装的应用程序"),("tv_btn_ok","同意"),("tv_btn_no","不同意")])
             value = "<hierarchy>" + nodes + "</hierarchy>"
         elif path.endswith("/screenshot"):
             value = base64.b64encode(b"\x89PNG\r\n\x1a\nfixtureIEND").decode()
@@ -132,6 +136,26 @@ esac
         stopped = self.mgr.read(self.mgr.index[-1])
         self.assertEqual([e["action"] for e in stopped["actions"]],["launch"])
         self.assertEqual(sum(m == "DELETE" for m,p in self.device.paths),2)
+
+    def test_consent_precheck_never_accepts_the_prompt_or_claims_the_picker(self):
+        self.device.prompt = True
+        cfg = json.loads((service.HERE/"flow-01-prompt.json").read_text(encoding="utf-8"))
+        self.mgr.flow = {**FLOW, **cfg, "home":FLOW["home"],"entry":FLOW["entry"],"inventory":FLOW["inventory"]}
+        self.mgr.code = "AT-01-PRE"
+        job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}
+        with self.assertRaises(RuntimeError):
+            self.mgr.new(job)
+        result = subprocess.run([sys.executable, str(ROOT/"scripts/at01_pair.py"),"--precheck",
+                                 "--device","fixture","--port",str(self.web.server_port),
+                                 "--out",str(self.root/"precheck"),"--timeout","15"],
+                                cwd=ROOT, timeout=38, text=True, capture_output=True)
+        self.assertEqual(result.returncode,0,result.stdout + result.stderr)
+        self.assertEqual(sum(p.endswith("/click") for m,p in self.device.paths),2)
+        for key in self.mgr.index:
+            t = self.mgr.read(key)
+            self.assertEqual(t["flow"],"AT-01-PRE")
+            self.assertEqual(t["steps"][3]["action"],"verify_prompt")
+            self.assertTrue(any("未授权" in item for item in t["coverage"]["uncovered"]))
 
     def test_overlap_rejected_worker_killed_and_service_can_restart(self):
         job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}

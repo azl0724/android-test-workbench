@@ -79,7 +79,7 @@ def collect(key, name):
         require(bool(task.get(field)), "缺少 " + field)
     require(task.get("cleanup") == "confirmed", "本次会话清理未确认")
     require(task.get("report_sha256") == hashlib.sha256(page).hexdigest(), "报告摘要不符")
-    require(task.get("experiment") == "normal" and task.get("flow_id") == "flow-01"
+    require(task.get("experiment") == "normal" and task.get("flow_id") == ("flow-01-prompt" if FLOW=="AT-01-PRE" else "flow-01")
             and task.get("version_code") == "763" and task["app_version"] == "4.1.0"
             and task.get("process_exit") == 0, "执行构建、应用版本或终态不符")
     # Check actual offline contents, not the presence of a file path in the response.
@@ -95,6 +95,8 @@ def collect(key, name):
             require(entry[name+"_xml"] and hashlib.sha256(xml[2*i+offset]).hexdigest()
                     == entry[name+"_xml_sha256"], "XML 内容不符")
     expect = ["launch", "home", "open_picker", "known_app_visible", "back", "home_unchanged"]
+    if FLOW == "AT-01-PRE":
+        expect[2:4] = ["open_prompt", "verify_prompt"]
     steps = task["steps"]
     require([step["action"] for step in steps if step["action"] != "popup"] == expect,
             "实际步骤与冻结的 AT-01 不符")
@@ -125,7 +127,7 @@ def main():
         require(a[field] == b[field], "两轮不可比，字段不同 " + field)
     current = request("GET", f"/api/tasks/{first}/report.html", html=True)
     require(hashlib.sha256(current).digest() == original, "首次报告已变化")
-    receipt = {"first":first, "second":second, "build":a["build"], "flow_version":a["flow_version"],
+    receipt = {"flow":FLOW,"first":first, "second":second, "build":a["build"], "flow_version":a["flow_version"],
                "reports":[a["report_sha256"],b["report_sha256"]], "first_unchanged":True,
                "steps":[len(a["steps"]),len(b["steps"])], "cleanup":[a["cleanup"],b["cleanup"]]}
     (options.out/"pair.json").write_text(json.dumps(receipt,ensure_ascii=False,indent=2),encoding="utf-8")
@@ -138,7 +140,11 @@ if __name__ == "__main__":
     parser.add_argument("--device", required=True, help="工作台已选设备的本地别名")
     parser.add_argument("--out", type=Path, required=True, help="全新本地验收目录")
     parser.add_argument("--timeout", type=int, default=300, help="每轮客户端等待秒数，不控制手机")
+    parser.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
     options = parser.parse_args()
+    if options.precheck:
+        FLOW = "AT-01-PRE"
+        print("仅确认页返回预检，未验证待选应用。")
     try:
         main()
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError) as exc:

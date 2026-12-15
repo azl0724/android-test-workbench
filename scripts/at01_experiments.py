@@ -39,14 +39,15 @@ def check(key, target):
 def main():
     opts = client.options
     opts.out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    destination = "open_prompt" if opts.precheck else "open_picker"
     key = client.launch()
     active = check(key, "home")
     client.require(active["status"] == "running" and active.get("session_alias"), "未在真会话运行时停止")
     result = client.request("POST", "/api/tasks/" + key + "/stop", {})
     client.require(result["status"] == "stopping", "停止未受理")
     stopped = check(key, "stopped")
-    client.require(all(s["action"] in {"launch","popup","home","open_picker"} for s in stopped["steps"])
-                   and not any(s["action"] == "open_picker" and s["status"] == "passed"
+    client.require(all(s["action"] in {"launch","popup","home",destination} for s in stopped["steps"])
+                   and not any(s["action"] == destination and s["status"] == "passed"
                                for s in stopped["steps"]), "停止时机过晚，需核对动作记录")
     client.require(stopped.get("actions") and stopped["actions"][0].get("acknowledged")
                    and all(not e.get("sent_at") or e["sent_at"] <= stopped["stop_requested_at"]
@@ -57,7 +58,7 @@ def main():
     bad = check(key, "failed")
     last = bad["steps"][-1]
     client.require(bad["session_alias"] != stopped["session_alias"] and
-                   last["action"] == "known_app_visible" and last.get("before") and last.get("after")
+                   last["action"] == ("verify_prompt" if opts.precheck else "known_app_visible") and last.get("before") and last.get("after")
                    and last.get("after_xml") and last["assertions"][-1]["passed"] is False and
                    last["assertions"][-1]["label"] == "故意错误的测试预期", "未由指定断言失败")
     client.require(not any(e["action"] == "back" for e in bad["actions"]), "错误断言后继续发送业务动作")
@@ -70,7 +71,11 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="qa-phone")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
     client.options = parser.parse_args()
+    if client.options.precheck:
+        client.FLOW = "AT-01-PRE"
+        print("只验证确认页和系统返回，不计入 AT-01。")
     try:
         main()
     except (OSError, ValueError, KeyError, TypeError, IndexError, client.http.client.HTTPException) as exc:

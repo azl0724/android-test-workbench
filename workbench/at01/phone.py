@@ -101,6 +101,24 @@ def current_nodes(xml):
             if n.get("package") == PACKAGE and n.get("displayed") != "false"]
 
 
+def selectable(xml, query):
+    """The exact visible label must be inside an enabled, actionable app row."""
+    root = ET.fromstring(xml)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches = [n for n in root.iter() if n.get("package") == PACKAGE and n.get("displayed") != "false"
+               and exact([n.attrib], query)]
+    if len(matches) != 1:
+        return False
+    node = matches[0]
+    for _ in range(5):
+        if node is None or node.get("package") != PACKAGE or node.get("enabled") != "true" or node.get("displayed") == "false":
+            return False
+        if node.get("clickable") == "true" or node.get("checkable") == "true":
+            return True
+        node = parents.get(node)
+    return False
+
+
 def summary(xml):
     return [{k: a.get(k, "") for k in ("resource-id", "text", "content-desc", "class",
                                         "clickable", "enabled", "bounds")}
@@ -272,3 +290,9 @@ def consent(nodes):
     no = {"resource-id": PACKAGE + ":id/tv_btn_no", "text": "不同意"}
     return ok if len(exact(nodes, ok)) == len(exact(nodes, no)) == 1 else None
 
+
+def app_list_prompt(nodes):
+    expected = ({"text": "获取已安装的应用程序"},
+                {"resource-id": PACKAGE + ":id/tv_btn_ok", "text": "同意"},
+                {"resource-id": PACKAGE + ":id/tv_btn_no", "text": "不同意"})
+    return all(len(exact(nodes, item)) == 1 for item in expected)

@@ -36,8 +36,9 @@ class Manager:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lease = (root / "device.lock").open("a+")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(flow["id"] == "flow-01" and flow["package"] == PACKAGE, "未知流程")
+        require(flow["id"] in ("flow-01","flow-01-prompt") and flow["package"] == PACKAGE, "未知流程")
         self.flow = flow
+        self.code = "AT-01-PRE" if flow["id"] == "flow-01-prompt" else "AT-01"
         self.index = []
         self.uncertain = []
         for f in sorted(root.glob("*/task.json"), key=lambda p:p.stat().st_mtime):
@@ -84,11 +85,12 @@ class Manager:
                 require(prev["device_key"] == self.identity and prev["build"] == BUILD,
                         "设备或工作台构建不同，请发起新任务")
                 flow = load(self.root/parent/"flow.json")
+                require(flow["id"] == self.flow["id"], "当前流程与原任务不同")
                 require(flow["app_version"] == prev["expected_version"], "版本不一致")
                 kind = prev["experiment"]
             else:
                 require(body.get("package") == PACKAGE and body.get("device") == self.alias
-                        and body.get("flow") in ("AT-01", "flow-01"), "任务参数不匹配")
+                        and body.get("flow") in (self.code, self.flow["id"]), "任务参数不匹配")
                 flow = self.flow
                 kind = body.get("experiment", "normal")
                 require(kind in ("normal", "wrong_assertion"), "未知实验")
@@ -99,7 +101,7 @@ class Manager:
             fv = digest((folder/"flow.json").read_bytes())[:16]
             if parent:
                 require(fv == prev["flow_version"], "原流程记录已变更")
-            t = dict(id=key, retest_of=parent, flow="AT-01", flow_id=flow["id"], flow_version=fv,
+            t = dict(id=key, retest_of=parent, flow=self.code, flow_id=flow["id"], flow_version=fv,
                      experiment=kind, device=self.alias, device_key=self.identity,
                      build=BUILD, expected_version=flow["app_version"], package=PACKAGE,
                      status="starting", current_step="正在连接设备", started_at=now(), steps=[])
@@ -225,7 +227,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command == "GET" and route == "/":
                 page = (HERE/"index.html").read_text(encoding="utf-8")
-                config = json.dumps(dict(alias=s.alias, package=PACKAGE, history=s.index[:25]), ensure_ascii=True)
+                config = json.dumps(dict(alias=s.alias, package=PACKAGE, flow=s.code, history=s.index[:25]), ensure_ascii=True)
+                if s.code == "AT-01-PRE":
+                    page = page.replace("AT-01　/", "AT-01-PRE　/").replace("验证待选应用列表与返回", "验证确认页与系统返回")
+                    page = page.replace("打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。",
+                                        "仅检查应用列表收集提示，两个按钮均不点击。未进入待选列表，不计入 AT-01 通过。")
                 return self.reply(200, page.replace("__AT01_CONFIG__", config.replace("<", "\\u003c")).encode())
             if self.command == "POST":
                 n = int(self.headers.get("Content-Length", 0))

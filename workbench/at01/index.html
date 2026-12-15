@@ -35,7 +35,7 @@ li b{font-size:14px}.passed{color:var(--teal)}.failed,.blocked,.error{color:#aa3
 <section><h2>运行记录</h2><div id="list" class="muted">暂无任务</div></section></div></main>
 <script>
 const cfg=__AT01_CONFIG__, $=id=>document.getElementById(id);
-const labels={launch:'打开 Clone App',home:'识别首页',open_picker:'进入待选列表',known_app_visible:'核对已知应用',popup:'处理弹窗',back:'系统返回',home_unchanged:'核对分身清单'};
+const labels={launch:'打开 Clone App',home:'识别首页',open_picker:'进入待选列表',known_app_visible:'核对已知应用',popup:'处理弹窗',open_prompt:'打开应用列表确认页',verify_prompt:'核对提示与两个按钮',back:'系统返回',home_unchanged:'核对分身清单'};
 const states={starting:'准备中',running:'执行中',stopping:'正在停止',stopped:'已停止',passed:'通过',failed:'失败',error:'执行错误',blocked:'受阻'};
 let current=cfg.history[0], busy=false, active=null, pending=false;
 const historyIds=[...cfg.history], done=t=>['stopped','failed','passed','blocked','error'].includes(t.status);
@@ -54,7 +54,7 @@ function item(t){
 function show(t){
  if(t.id!==current)return;
  $('state').textContent=states[t.status]+(done(t)?'':' · '+t.current_step);
- $('meta').textContent=t.id+' · '+t.device+(t.retest_of?' · 复测自 '+t.retest_of:'')+(t.cleanup?' · 清理 '+t.cleanup:'');
+ $('meta').textContent=t.flow+' · '+t.id+' · '+t.device+(t.retest_of?' · 复测自 '+t.retest_of:'')+(t.cleanup?' · 清理 '+t.cleanup:'');
  $('msg').textContent=[t.error,t.cleanup_error].filter(Boolean).join(' / ');$('steps').replaceChildren();
  t.steps.forEach((s,i)=>{const row=make('li','');row.append(make('span',(i+1)+'　'+labels[s.action]),make('b',states[s.status]));row.className=s.status;$('steps').append(row)});
  $('report').hidden=!done(t);$('report').href='/api/tasks/'+t.id+'/report.html';
@@ -83,7 +83,7 @@ async function run(path,body){
   let b=make('button','准备中');b.id='row-'+t.id;b.onclick=()=>{current=t.id;poll()};$('list').prepend(b)
  }}catch(e){$('message').textContent=e.message}finally{pending=false;await poll()}
 }
-$('start').onclick=()=>run('',{device:cfg.alias,flow:'AT-01',package:cfg.package});
+$('start').onclick=()=>run('',{device:cfg.alias,flow:cfg.flow,package:cfg.package});
 $('retest').onclick=()=>run('/'+current+'/retest',{});$('stop').onclick=()=>run('/'+current+'/stop',{});
 (async()=>{if(current)$('list').replaceChildren();for(let k of historyIds){try{const t=await call('/'+k);if(!done(t))active=k;item(t)}catch{}}await poll();setInterval(poll,900)})();
 </script></body></html>

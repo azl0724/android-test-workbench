@@ -1,0 +1,31 @@
+{
+  "id": "flow-01-prompt",
+  "package": "com.pengyou.cloneapp",
+  "app_version": "4.1.0",
+  "home": {
+    "text": "Clone App",
+    "class": "android.widget.TextView",
+    "enabled": "true"
+  },
+  "entry": {
+    "resource-id": "com.pengyou.cloneapp:id/iv_btn_create",
+    "content-desc": "添加克隆",
+    "class": "android.widget.ImageView",
+    "enabled": "true",
+    "clickable": "true"
+  },
+  "inventory": {
+    "resource-id": "com.pengyou.cloneapp:id/tv_name"
+  },
+  "prompt": {
+    "text": "获取已安装的应用程序"
+  },
+  "allow_button": {
+    "resource-id": "com.pengyou.cloneapp:id/tv_btn_ok",
+    "text": "同意"
+  },
+  "decline_button": {
+    "resource-id": "com.pengyou.cloneapp:id/tv_btn_no",
+    "text": "不同意"
+  }
+}

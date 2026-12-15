@@ -4,7 +4,7 @@ import signal
 import sys
 import time
 from pathlib import Path
-from .phone import Phone, PACKAGE, current_nodes, exact, consent, now, dump, load, digest, require
+from .phone import Phone, PACKAGE, app_list_prompt, selectable, current_nodes, exact, consent, now, dump, load, digest, require
 from .records import LABEL
 
 class Cancel(Exception):
@@ -123,13 +123,16 @@ class Run:
             nodes = self.step("popup",query,handle,dismissed)
         if self.popup(nodes):
             raise Blocked("弹窗重复出现")
+        precheck = cfg["id"] == "flow-01-prompt"
+        destination = cfg["prompt"] if precheck else cfg["picker"]
         def home(n):
             self.check("目标包", PACKAGE, p.front())
             self.check("唯一首页标识", 1, len(exact(n,cfg["home"])))
             entries = exact(n,cfg["entry"])
             self.check("唯一添加入口",1,len(entries))
             self.check("入口可用","true",entries[0].get("enabled"))
-            self.check("当前仍在首页",0,len(exact(n,cfg["picker"])))
+            self.check("入口可点击","true",entries[0].get("clickable"))
+            self.check("当前仍在首页",0,len(exact(n,destination)))
         initial = self.step("home",cfg["home"],lambda _: p.wait_for(
             lambda ui: len(exact(ui,cfg["home"])) == 1), home)
         def inventory(n):
@@ -140,24 +143,43 @@ class Run:
         def open_list(n):
             home(n)
             p.click(cfg["entry"])
-            p.wait_for(lambda ui: bool(exact(ui,cfg["picker"])))
+            p.wait_for(lambda ui: bool(exact(ui,destination)) or app_list_prompt(ui))
         def picker(n):
-            self.check("列表所属包",PACKAGE,p.front())
-            self.check("待选列表标识",1,len(exact(n,cfg["picker"])))
-        self.step("open_picker",cfg["entry"],open_list,picker)
+            self.check("页面所属包",PACKAGE,p.front())
+            if precheck:
+                self.check("应用列表授权弹窗与双按钮",True,app_list_prompt(n))
+                return
+            if app_list_prompt(n):
+                raise Blocked("遇到已装应用收集提示，未同意，待选列表未验证")
+            self.check("待选列表标识",1,len(exact(n,destination)))
+        self.step("open_prompt" if precheck else "open_picker",cfg["entry"],open_list,picker)
         def known(n):
             picker(n)
+            if precheck:
+                for key in ("allow_button","decline_button"):
+                    buttons = exact(n,cfg[key])
+                    self.check("唯一按钮",1,len(buttons))
+                    self.check("按钮可用","true",buttons[0].get("enabled"))
+                    self.check("按钮可点击","true",buttons[0].get("clickable"))
+                if self.task["experiment"] == "wrong_assertion":
+                    self.check("故意错误的测试预期",0,len(exact(n,cfg["prompt"])))
+                return
             rows = exact(n,cfg["known_app"])
             self.check("已知测试应用唯一可见",1,len(rows))
             self.check("应用可用","true",rows[0].get("enabled"))
+            xml_file = self.folder / self.task["steps"][-1]["after_xml"]
+            self.check("应用行可操作", True, selectable(xml_file.read_text(encoding="utf-8"),cfg["known_app"]))
             if self.task["experiment"] == "wrong_assertion":
                 self.check("故意错误的测试预期", 0, len(rows))
-        self.step("known_app_visible",cfg["known_app"],lambda _:p.wait_for(
-            lambda ui: bool(exact(ui,cfg["known_app"]))),known)
+        if precheck:
+            self.step("verify_prompt",cfg["prompt"],lambda _:None,known)
+        else:
+            self.step("known_app_visible",cfg["known_app"],lambda _:p.wait_for(
+                lambda ui: bool(exact(ui,cfg["known_app"]))),known)
         def back(n):
             picker(n)
             p.back()
-            p.wait_for(lambda ui: bool(exact(ui,cfg["home"])) and not exact(ui,cfg["picker"]))
+            p.wait_for(lambda ui: bool(exact(ui,cfg["home"])) and not exact(ui,destination))
         self.step("back","Android Back",back,home)
         def restored(n):
             home(n)

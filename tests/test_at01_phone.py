@@ -18,6 +18,13 @@ class ConsentCheck(unittest.TestCase):
                         phone.current_nodes(xml.replace("不同意", "取消"))):
             self.assertIsNone(phone.consent(invalid))
 
+    def test_disabled_row_is_not_a_selectable_application(self):
+        xml = ('<hierarchy><node clickable="true" enabled="true" package="APP">'
+               '<node enabled="true" text="Fixture" package="APP"/></node></hierarchy>').replace("APP", phone.PACKAGE)
+        self.assertTrue(phone.selectable(xml, {"text":"Fixture"}))
+        self.assertFalse(phone.selectable(xml.replace('enabled="true"', 'enabled="false"', 1), {"text":"Fixture"}))
+        self.assertFalse(phone.selectable(xml.replace('clickable="true"', 'clickable="false"'), {"text":"Fixture"}))
+
     def test_unknown_session_preserves_evidence_no_delete(self):
         with tempfile.TemporaryDirectory() as root, patch.object(phone, 'rpc') as call:
             path = Path(root) / "session.private.json"
