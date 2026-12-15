@@ -52,6 +52,10 @@ ol.steps {padding:0;list-style:none;counter-reset:item;margin-bottom:14px}
 .bad {color:#aa2a37;background:#ffe3e6}
 .history {padding:18px 20px 0}
 #retest,#review {padding:16px 18px}
+#attempts {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:10px;margin:14px 0}
+#attempts article {border:1px solid #d8e4ed;padding:12px 14px;border-radius:9px}
+#attempts article strong {font-variant-numeric:tabular-nums;font-size:18px}
+#attempts article p {margin-top:5px}
 #incident {border-left:4px solid #ae3040;border-radius:6px;background:#fff0f1;color:#842535;padding:10px 12px;margin:12px 0;font-size:14px}
 #retestSteps {display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:6px}
 #retestSteps button {font:600 14px ui-monospace,monospace;padding:6px 0}
@@ -143,6 +147,8 @@ Android Test Workbench
 </section>
 <section id="retest" class="panel" hidden>
 <div class="row"><h2>分身复测</h2><small id="retestTitle"></small></div>
+<div id="attempts"></div>
+<p class="muted" id="adapterNote"></p>
 <div id="incident"><strong>独立失败记录 · 旧标记重现</strong><p></p><small></small></div>
 <div class="row" style="margin-bottom:10px">
 <small>选择步骤查看操作、预期与证据</small>
@@ -222,6 +228,15 @@ if (data.summary) {
     .sort((a,b) => a.id.localeCompare(b.id));
   $('#retest').hidden = false;
   $('#retestTitle').textContent = title;
+  for (const attempt of data.summary.attempts || []) {
+    const card = add($('#attempts'),'article');
+    const top = add(card,'div','','row');
+    add(top,'b',attempt.label);
+    add(top,'strong',attempt.frames.length + ' / 11','push');
+    add(card,'small',attempt.pairs + ' 对截图与 XML · 退出码 ' + attempt.exit);
+    add(card,'p',attempt.note,'muted');
+  }
+  $('#adapterNote').textContent = data.summary.adapter_note || '';
   $('#incident p').textContent = incident;
   $('#incident small').textContent = data.summary.incident_evidence || '';
   const steps = $('#retestSteps'), detail = $('#retestDetail'), toggle = $('#toggleRetest');
@@ -234,6 +249,7 @@ if (data.summary) {
     add(heading, 'code', item.id);
     add(heading, 'h3', item.label);
     badge(heading, item.status);
+    add(heading, 'small', item.scope);
     add(detail, 'b', '复测步骤');
     const path = add(detail, 'ol');
     for (const step of item.steps) add(path, 'li', step);

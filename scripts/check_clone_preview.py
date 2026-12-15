@@ -18,6 +18,16 @@ CHECK = r"""<script>
   const incident = find('#incident');
   const detail = find('#retestDetail');
   expect(snapshot && !find('#retest').hidden && detail.hidden);
+  const attempts = [...document.querySelectorAll('#attempts article')];
+  expect(attempts.length === snapshot.attempts.length && attempts.length >= 4);
+  expect(find('#adapterNote').textContent.includes('不同的队列任务'));
+  expect(snapshot.compared.join(',') === '完整首轮,末次补测');
+  expect(attempts[2].textContent.includes('2 / 11') && attempts[3].textContent.includes('11 / 11'));
+  expect(attempts[0].textContent.includes('11 / 11') && attempts[1].textContent.includes('2 / 11'));
+  snapshot.attempts.forEach((a,i) => {
+    expect(attempts[i].textContent.includes(a.note));
+    expect(attempts[i].textContent.includes('退出码 ' + a.exit));
+  });
   expect(incident.textContent.includes('失败') && incident.textContent.includes('旧标记'));
   expect(snapshot.incident && find('#incident p').textContent === snapshot.incident);
   expect(incident.getBoundingClientRect().height > 0);
@@ -33,6 +43,7 @@ CHECK = r"""<script>
     expect(button.getAttribute('aria-pressed') === 'true');
     expect(find('#retestDetail code').textContent === id);
     expect(find('#retestDetail h3').textContent === item.label);
+    expect(detail.textContent.includes(item.scope) && item.scope.includes('跨任务'));
     const status = {verified:'已验证',blocked:'受阻',failed:'失败'}[item.status];
     expect(find('#retestDetail .badge').textContent === status);
     const parts = selector => [...detail.querySelectorAll(selector)].map(n => n.textContent);
