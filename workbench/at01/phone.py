@@ -159,6 +159,7 @@ class Phone:
                 "appium:appActivity": self.details["activity"].split("/", 1)[1],
                 "appium:noReset": True, "appium:fullReset": False,
                 "appium:autoLaunch": False, "appium:autoGrantPermissions": False,
+                "appium:preservePlatformPolicy": True,
                 "appium:newCommandTimeout": 60}
         self.guard()
         marker = self.folder / "session.private.json"
