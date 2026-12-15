@@ -126,6 +126,26 @@ class TestBlind(unittest.TestCase):
         self.assertIn('上限',self.run_data['end'])
         self.assertTrue(all(r['status']!='new' for r in self.run_data['entries']))
 
+    def test_return_is_not_a_business_feature(self):
+        for label in ('返回','Back','Navigate up'):
+            item=view(node(label)).choices[0]
+            self.assertEqual(item['kind'],'back')
+            self.assertTrue(item['reason'])
+        self.assertFalse(view(node('','layout_icon_btn_help')).choices[0]['reason'])
+        self.assertTrue(view(node('','layout_delete_btn_help')).choices[0]['reason'])
+
+    def test_read_only_category_row_requires_semantics_and_structure(self):
+        def choice(text, icon=True):
+            pict=f'<node package="{PKG}" class="android.widget.ImageView"/>' if icon else ''
+            return view(f'<node package="{PKG}" enabled="true" clickable="true">{pict}'
+                        f'<node package="{PKG}" class="android.widget.TextView" text="{text}"/>'
+                        f'{pict}</node>').choices[0]
+        self.assertFalse(choice('书籍管理')['reason'])
+        self.assertTrue(choice('书籍管理',False)['reason'])
+        for label in ('迁移','购买记录','清空列表','修复中心','确认删除','普通文字'):
+            self.assertTrue(choice(label)['reason'])
+        self.assertTrue(view(node('','ic_btn_stop')).choices[0]['reason'])
+
     def test_depth(self):
         self.start(max_depth=1)
         self.assertNotIn('设置',self.phone.log)

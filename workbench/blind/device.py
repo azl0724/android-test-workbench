@@ -199,6 +199,7 @@ class Phone:
                 retries.append(dict(at=now(), error=type(error).__name__, message=str(error)[:180]))
                 dump(log, retries)
                 self.guard()
+                time.sleep(1.1)
         raise RuntimeError('页面采样失败')
 
     def _observe(self, launching, pending):
