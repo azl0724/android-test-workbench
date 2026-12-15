@@ -25,7 +25,7 @@ flowchart TD
     MGR --> RUN[单任务执行进程]
     STOP -->|禁止下一业务动作| RUN
     KILL --> FIN
-    RUN -->|读取任务流程快照| FLOW[flow-01 或独立的确认页预检]
+    RUN -->|读取任务流程快照| FLOW[AT-01、确认页预检或 AT-02]
     FLOW --> APP[Appium 与 UiAutomator2]
     APP --> PHONE[原 Android 手机]
     PHONE -->|XML 和截图| OBS[断言并保存证据]

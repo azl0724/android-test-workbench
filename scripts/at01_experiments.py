@@ -30,7 +30,9 @@ def check(key, target):
             client.require(task["status"] == target, "未观察到预期终态 " + target)
             client.require(task["cleanup"] == "confirmed" and task.get("session_alias"), "建会或清理无法核实")
             return task
-        if target == "home" and task.get("steps") and task["steps"][0]["status"] == "passed":
+        if (target == "home" and task.get("steps") and task["steps"][0]["status"] == "passed"
+                and task["steps"][-1]["action"] == "home" and task["steps"][-1].get("before")
+                and not task["steps"][-1].get("before_origin")):
             return task
         time.sleep(.12)
     raise ValueError("等待超时，请查工作台核对")
@@ -39,7 +41,7 @@ def check(key, target):
 def main():
     opts = client.options
     opts.out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    destination = "open_prompt" if opts.precheck else "open_picker"
+    destination = "open_prompt" if opts.precheck else "open_menu" if opts.menu else "open_picker"
     key = client.launch()
     active = check(key, "home")
     client.require(active["status"] == "running" and active.get("session_alias"), "未在真会话运行时停止")
@@ -49,6 +51,8 @@ def main():
     client.require(all(s["action"] in {"launch","popup","home",destination} for s in stopped["steps"])
                    and not any(s["action"] == destination and s["status"] == "passed"
                                for s in stopped["steps"]), "停止时机过晚，需核对动作记录")
+    client.require(all(all(s.get(key) for key in ("before","after","before_xml","after_xml"))
+                       for s in stopped["steps"]), "停止现场存在不完整的步骤取证")
     client.require(stopped.get("actions") and stopped["actions"][0].get("acknowledged")
                    and all(not e.get("sent_at") or e["sent_at"] <= stopped["stop_requested_at"]
                            for e in stopped["actions"]), "停止后又发送了动作或缺启动回执")
@@ -58,7 +62,7 @@ def main():
     bad = check(key, "failed")
     last = bad["steps"][-1]
     client.require(bad["session_alias"] != stopped["session_alias"] and
-                   last["action"] == ("verify_prompt" if opts.precheck else "known_app_visible") and last.get("before") and last.get("after")
+                   last["action"] == ("verify_prompt" if opts.precheck else "verify_menu" if opts.menu else "known_app_visible") and last.get("before") and last.get("after")
                    and last.get("after_xml") and last["assertions"][-1]["passed"] is False and
                    last["assertions"][-1]["label"] == "故意错误的测试预期", "未由指定断言失败")
     client.require(not any(e["action"] == "back" for e in bad["actions"]), "错误断言后继续发送业务动作")
@@ -71,8 +75,13 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="qa-phone")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=300)
-    parser.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--menu",action="store_true",help="独立 AT-02 菜单流程")
+    mode.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
     client.options = parser.parse_args()
+    if client.options.menu:
+        client.FLOW = "AT-02"
+        print("独立的 AT-02 菜单用例，未验证待选应用。")
     if client.options.precheck:
         client.FLOW = "AT-01-PRE"
         print("只验证确认页和系统返回，不计入 AT-01。")

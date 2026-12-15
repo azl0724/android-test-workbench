@@ -6,6 +6,7 @@ from .phone import load, dump, now, digest
 
 LABEL = {"launch":"打开 Clone App", "home":"识别首页", "popup":"处理已核弹窗",
          "open_prompt":"打开应用列表确认页", "verify_prompt":"核对提示与两个按钮，均不点击",
+         "open_menu":"进入用户中心", "verify_menu":"核验用户中心返回控件",
          "open_picker":"进入待选应用列表", "known_app_visible":"核对可选应用",
          "back":"系统返回", "home_unchanged":"首页与原分身清单复核"}
 STATES = {"passed":"通过", "failed":"失败", "error":"执行错误", "blocked":"受阻", "stopped":"已停止",
@@ -13,11 +14,16 @@ STATES = {"passed":"通过", "failed":"失败", "error":"执行错误", "blocked
 TERMINAL = {"passed", "failed", "error", "blocked", "stopped"}
 
 
-def coverage(steps, precheck=False):
+def coverage(steps, flow):
     done = {s["action"] for s in steps if s.get("status") == "passed"}
     skipped = ["创建及运行副本", "数据隔离与持久化", "登录", "闪退、无响应及其他未触发异常", "未访问的其他业务入口"]
-    excluded = {"open_picker","known_app_visible"} if precheck else {"open_prompt","verify_prompt"}
-    if precheck:
+    variants = {"flow-01":{"open_picker","known_app_visible"},
+                "flow-01-prompt":{"open_prompt","verify_prompt"},
+                "flow-02":{"open_menu","verify_menu"}}
+    excluded = set.union(*variants.values()) - variants[flow]
+    if flow == "flow-02":
+        skipped.insert(0,"AT-01 添加克隆、待选列表与可选应用行，菜单二级操作")
+    if flow == "flow-01-prompt":
         skipped.insert(0,"原 AT-01 待选列表与可选应用行，未授权收集应用列表")
     return {"covered": [v for k,v in LABEL.items() if k in done],
             "uncovered": [v + ("（未触发或未完成）" if k == "popup" else "（未通过或未执行）")
@@ -61,7 +67,7 @@ def render(folder, t):
           <p>{text(s.get("started_at",""))}　{text(s.get("duration_ms","—"))} ms</p>
           <p>{text(s.get("target",""))}</p><ul>{checks or "<li>断言未完成</li>"}</ul>
           <strong>{text(s.get("error",""))}</strong>
-          <div class="pair">{image(s.get("before"),"操作前")}{image(s.get("after"),"操作后")}</div>
+          <div class="pair">{image(s.get("before"),"操作前 · 上一步结束帧" if s.get("before_origin") else "操作前")}{image(s.get("after"),"操作后")}</div>
           {xml(s.get("before_xml"))}{xml(s.get("after_xml"))}</section>''')
     actions = "".join(f'<li>{text(e["action"])} · {text(e.get("sent_at","未发送"))} · '
                       f'{"已确认" if e.get("acknowledged") else "无成功回执"}</li>'
@@ -80,7 +86,7 @@ def render(folder, t):
     summary{{cursor:pointer;color:#136954}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto}}
     .void{{background:#eee;padding:20px}}section{{break-inside:avoid}}header{{border-top:5px solid {"#007866" if t["status"]=="passed" else "#bd511e"}}}
     </style><main><header><small>ANDROID TEST WORKBENCH / {text(t["flow"])}</small>
-    <h1>Clone App · {"确认页返回预检" if t["flow"]=="AT-01-PRE" else "待选应用列表"}　{text(STATES[t["status"]])}</h1><strong>{text(error)}</strong>
+    <h1>Clone App · {"确认页返回预检" if t["flow"]=="AT-01-PRE" else "用户中心与系统返回" if t["flow"]=="AT-02" else "待选应用列表"}　{text(STATES[t["status"]])}</h1><strong>{text(error)}</strong>
     <div class="grid">{"".join(info(*pair) for pair in fields)}</div></header>
     <section><h2>手机动作回执 · UTC</h2><ul>{actions or "<li>无业务动作</li>"}</ul></section>
     <section><h2>验证范围</h2><p>已验证　{text(" · ".join(cov["covered"]) or "无")}</p>
@@ -94,7 +100,7 @@ def finish(folder, t):
     t["actions"] = load(folder/"actions.json") if (folder/"actions.json").exists() else []
     t["duration_ms"] = round((datetime.fromisoformat(t["finished_at"]) -
                               datetime.fromisoformat(t["started_at"])).total_seconds()*1000)
-    t["coverage"] = coverage(t["steps"], t["flow_id"]=="flow-01-prompt")
+    t["coverage"] = coverage(t["steps"], t["flow_id"])
     t["current_step"] = STATES[t["status"]]
     data = render(folder, t).encode()
     tmp = folder / "report.html.tmp"

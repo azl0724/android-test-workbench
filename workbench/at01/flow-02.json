@@ -1,0 +1,31 @@
+{
+  "package": "com.pengyou.cloneapp",
+  "app_version": "4.1.0",
+  "home": {
+    "text": "Clone App",
+    "class": "android.widget.TextView",
+    "enabled": "true"
+  },
+  "inventory": {
+    "resource-id": "com.pengyou.cloneapp:id/tv_name"
+  },
+  "id": "flow-02",
+  "entry": {
+    "resource-id": "com.pengyou.cloneapp:id/btn_menu",
+    "content-desc": "menu",
+    "enabled": "true",
+    "clickable": "true"
+  },
+  "menu": {
+    "text": "用户中心",
+    "class": "android.widget.TextView",
+    "enabled": "true"
+  },
+  "item": {
+    "resource-id": "com.pengyou.cloneapp:id/iv_back",
+    "class": "android.widget.ImageView",
+    "content-desc": "返回",
+    "enabled": "true",
+    "clickable": "true"
+  }
+}

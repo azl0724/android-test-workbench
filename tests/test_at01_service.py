@@ -158,6 +158,25 @@ esac
             self.assertEqual(t["steps"][3]["action"],"verify_prompt")
             self.assertTrue(any("未授权" in item for item in t["coverage"]["uncovered"]))
 
+    def test_menu_mode_never_counts_as_a_picker(self):
+        self.mgr.flow = {**FLOW,"id":"flow-02","menu":{"text":"LIST"},"item":{"text":"TEST"}}
+        self.mgr.code = "AT-02"
+        self.device.delay = True
+        for script in ("at01_experiments", "at01_pair"):
+            result = subprocess.run([sys.executable, str(ROOT/("scripts/"+script+".py")), "--menu",
+                                     "--device","fixture","--port",str(self.web.server_port),
+                                     "--out",str(self.root/script),"--timeout","20"],
+                                    cwd=ROOT, timeout=45,text=True,capture_output=True)
+            self.assertEqual(result.returncode,0,result.stdout + result.stderr)
+        self.assertEqual(len(self.mgr.index),4)
+        tasks = [self.mgr.read(k) for k in reversed(self.mgr.index)]
+        self.assertEqual([t["status"] for t in tasks],["stopped","failed","passed","passed"])
+        self.assertEqual(tasks[-1]["retest_of"],tasks[-2]["id"])
+        for t in tasks:
+            self.assertEqual(t["flow"],"AT-02")
+            self.assertTrue(any("AT-01" in s for s in t["coverage"]["uncovered"]))
+            self.assertNotIn("known_app_visible",[s["action"] for s in t["steps"]])
+
     def test_page_and_history_follow_an_external_client(self):
         def fetch(method, path, body=None):
             c = http.client.HTTPConnection("127.0.0.1",self.web.server_port,timeout=3)

@@ -18,6 +18,7 @@ from .records import TERMINAL, finish
 
 HERE = Path(__file__).resolve().parent
 BUILD = digest(b"\0".join(p.read_bytes() for p in sorted([*HERE.glob("*.py"), HERE/"index.html"])))[:16]
+FLOWS = {"flow-01":"AT-01","flow-01-prompt":"AT-01-PRE","flow-02":"AT-02"}
 ID = re.compile("[a-f0-9]{16}")
 
 
@@ -36,9 +37,9 @@ class Manager:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lease = (root / "device.lock").open("a+")
         fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(flow["id"] in ("flow-01","flow-01-prompt") and flow["package"] == PACKAGE, "未知流程")
+        require(flow["id"] in FLOWS and flow["package"] == PACKAGE, "未知流程")
         self.flow = flow
-        self.code = "AT-01-PRE" if flow["id"] == "flow-01-prompt" else "AT-01"
+        self.code = FLOWS[flow["id"]]
         self.index = []
         self.uncertain = []
         for f in sorted(root.glob("*/task.json"), key=lambda p:p.stat().st_mtime):
@@ -228,6 +229,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "GET" and route == "/":
                 page = (HERE/"index.html").read_text(encoding="utf-8")
                 config = json.dumps(dict(alias=s.alias, package=PACKAGE, flow=s.code, history=s.index[:25]), ensure_ascii=True)
+                if s.code == "AT-02":
+                    page = page.replace("AT-01　/", "AT-02　/").replace("验证待选应用列表与返回", "验证用户中心与系统返回")
+                    page = page.replace("打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。",
+                                        "打开 Clone App，核对用户中心标题与返回控件，按系统返回并比对首页分身清单。未测试添加克隆和待选应用列表。")
                 if s.code == "AT-01-PRE":
                     page = page.replace("AT-01　/", "AT-01-PRE　/").replace("验证待选应用列表与返回", "验证确认页与系统返回")
                     page = page.replace("打开应用，检查首页和待选列表，再按系统返回。保留每一步的截图、控件和断言。",
@@ -282,7 +287,7 @@ def serve():
     parser.add_argument("--root",type=Path,default=Path.home()/".at01")
     parser.add_argument("--port",type=int,default=8710)
     parser.add_argument("--device",default="qa-phone")
-    parser.add_argument("--flow",type=Path,default=HERE/"flow-01.json")
+    parser.add_argument("--flow",type=Path,required=True)
     args = parser.parse_args()
     require(re.fullmatch("[a-zA-Z0-9_-]{1,48}", args.device), "请输入设备别名")
     serial, details = identify()

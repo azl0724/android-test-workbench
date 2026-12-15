@@ -41,7 +41,8 @@ class Run:
         finally:
             for ext, prop in (("xml",key+"_xml"), ("png",key)):
                 file = self.folder / (name + "." + ext)
-                if file.is_file():
+                if file.is_file() and not (key == "before" and s.get("before_origin")
+                                           and not (self.folder / (name + ".png")).exists()):
                     s[prop] = file.name
                     s[prop+"_sha256"] = digest(file.read_bytes())
             self.save()
@@ -63,7 +64,16 @@ class Run:
         self.task["current_step"] = LABEL[action]
         self.save()
         try:
+            if self.task["steps"][:-1]:
+                previous = self.task["steps"][-2]
+                for prop in ("", "_xml", "_sha256", "_xml_sha256"):
+                    if "after"+prop in previous:
+                        step["before"+prop] = previous["after"+prop]
+                step["before_origin"] = "previous_after"
+                self.save()
             before = self.snap("before")
+            step.pop("before_origin", None)
+            self.save()
             self.guard()
             work(before)
             after = self.snap("after")
@@ -124,12 +134,13 @@ class Run:
         if self.popup(nodes):
             raise Blocked("弹窗重复出现")
         precheck = cfg["id"] == "flow-01-prompt"
-        destination = cfg["prompt"] if precheck else cfg["picker"]
+        menu = cfg["id"] == "flow-02"
+        destination = cfg["prompt"] if precheck else cfg["menu"] if menu else cfg["picker"]
         def home(n):
             self.check("目标包", PACKAGE, p.front())
             self.check("唯一首页标识", 1, len(exact(n,cfg["home"])))
             entries = exact(n,cfg["entry"])
-            self.check("唯一添加入口",1,len(entries))
+            self.check("唯一菜单入口" if menu else "唯一添加入口",1,len(entries))
             self.check("入口可用","true",entries[0].get("enabled"))
             self.check("入口可点击","true",entries[0].get("clickable"))
             self.check("当前仍在首页",0,len(exact(n,destination)))
@@ -151,8 +162,11 @@ class Run:
                 return
             if app_list_prompt(n):
                 raise Blocked("遇到已装应用收集提示，未同意，待选列表未验证")
-            self.check("待选列表标识",1,len(exact(n,destination)))
-        self.step("open_prompt" if precheck else "open_picker",cfg["entry"],open_list,picker)
+            if menu:
+                self.check("已离开首页",0,len(exact(n,cfg["home"])))
+                self.check("首页分身项已隐藏",0,len(exact(n,cfg["inventory"])))
+            self.check("用户中心标识" if menu else "待选列表标识",1,len(exact(n,destination)))
+        self.step("open_prompt" if precheck else "open_menu" if menu else "open_picker",cfg["entry"],open_list,picker)
         def known(n):
             picker(n)
             if precheck:
@@ -164,6 +178,13 @@ class Run:
                 if self.task["experiment"] == "wrong_assertion":
                     self.check("故意错误的测试预期",0,len(exact(n,cfg["prompt"])))
                 return
+            if menu:
+                items = exact(n,cfg["item"])
+                self.check("页内返回控件唯一可见",1,len(items))
+                self.check("页内返回控件可用","true",items[0].get("enabled"))
+                if self.task["experiment"] == "wrong_assertion":
+                    self.check("故意错误的测试预期",0,len(items))
+                return
             rows = exact(n,cfg["known_app"])
             self.check("已知测试应用唯一可见",1,len(rows))
             self.check("应用可用","true",rows[0].get("enabled"))
@@ -173,13 +194,17 @@ class Run:
                 self.check("故意错误的测试预期", 0, len(rows))
         if precheck:
             self.step("verify_prompt",cfg["prompt"],lambda _:None,known)
+        elif menu:
+            self.step("verify_menu",cfg["item"],lambda _:p.wait_for(
+                lambda ui: bool(exact(ui,cfg["item"]))),known)
         else:
             self.step("known_app_visible",cfg["known_app"],lambda _:p.wait_for(
                 lambda ui: bool(exact(ui,cfg["known_app"]))),known)
         def back(n):
             picker(n)
             p.back()
-            p.wait_for(lambda ui: bool(exact(ui,cfg["home"])) and not exact(ui,destination))
+            p.wait_for(lambda ui: bool(exact(ui,cfg["home"])) and not exact(ui,destination)
+                       and bool(exact(ui,cfg["entry"])) and bool(exact(ui,cfg["inventory"])))
         self.step("back","Android Back",back,home)
         def restored(n):
             home(n)

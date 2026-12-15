@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 PACKAGE = "com.pengyou.cloneapp"
+FLOW_IDS = {"AT-01":"flow-01", "AT-01-PRE":"flow-01-prompt", "AT-02":"flow-02"}
 FLOW = "AT-01"
 
 
@@ -79,7 +80,7 @@ def collect(key, name):
         require(bool(task.get(field)), "缺少 " + field)
     require(task.get("cleanup") == "confirmed", "本次会话清理未确认")
     require(task.get("report_sha256") == hashlib.sha256(page).hexdigest(), "报告摘要不符")
-    require(task.get("experiment") == "normal" and task.get("flow_id") == ("flow-01-prompt" if FLOW=="AT-01-PRE" else "flow-01")
+    require(task.get("experiment") == "normal" and task.get("flow_id") == FLOW_IDS[FLOW]
             and task.get("version_code") == "763" and task["app_version"] == "4.1.0"
             and task.get("process_exit") == 0, "执行构建、应用版本或终态不符")
     # Check actual offline contents, not the presence of a file path in the response.
@@ -97,6 +98,8 @@ def collect(key, name):
     expect = ["launch", "home", "open_picker", "known_app_visible", "back", "home_unchanged"]
     if FLOW == "AT-01-PRE":
         expect[2:4] = ["open_prompt", "verify_prompt"]
+    if FLOW == "AT-02":
+        expect[2:4] = ["open_menu", "verify_menu"]
     steps = task["steps"]
     require([step["action"] for step in steps if step["action"] != "popup"] == expect,
             "实际步骤与冻结的 AT-01 不符")
@@ -140,8 +143,13 @@ if __name__ == "__main__":
     parser.add_argument("--device", required=True, help="工作台已选设备的本地别名")
     parser.add_argument("--out", type=Path, required=True, help="全新本地验收目录")
     parser.add_argument("--timeout", type=int, default=300, help="每轮客户端等待秒数，不控制手机")
-    parser.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--menu",action="store_true",help="独立 AT-02 菜单流程")
+    mode.add_argument("--precheck", action="store_true", help="仅确认页，不计原 AT-01")
     options = parser.parse_args()
+    if options.menu:
+        FLOW = "AT-02"
+        print("独立的 AT-02 菜单用例，未验证待选应用。")
     if options.precheck:
         FLOW = "AT-01-PRE"
         print("仅确认页返回预检，未验证待选应用。")
