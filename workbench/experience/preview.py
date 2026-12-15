@@ -51,6 +51,12 @@ ol.steps {padding:0;list-style:none;counter-reset:item;margin-bottom:14px}
 .warn {color:#8f4600;background:#ffebc9}
 .bad {color:#aa2a37;background:#ffe3e6}
 .history {padding:18px 20px 0}
+#review {padding:16px 18px}
+#review .row {margin:10px 0}
+#reviewList {max-height:350px;overflow:auto;scrollbar-gutter:stable}
+#reviewList .line {display:grid;grid-template-columns:76px minmax(118px,1fr) auto 3fr;align-items:center;gap:12px;border-top:1px solid #e5ebf0;padding:10px 0;font-size:14px}
+#reviewList button {min-height:32px;padding:5px 8px;font:13px monospace;color:#075c98}
+#reviewList .place {display:block}
 .track {display:flex;gap:3px;margin:14px 0 18px}
 .track i {flex:1;height:7px;border-radius:2px;background:#d8e1eb}
 .track i.pass {background:#06947c}
@@ -92,6 +98,8 @@ footer {padding-bottom:32px}
 #frameInfo .row {margin-top:10px}
 #frameInfo button {font-size:13px}
 @media(max-width:730px) {
+ #reviewList .line {grid-template-columns:62px 1fr auto;gap:8px}
+ #reviewList .reason {grid-column:1/-1}
  main,.bar {padding-inline:14px}
  .grid {grid-template-columns:1fr}
  .bar nav {margin:0;width:100%;justify-content:space-between}
@@ -122,6 +130,12 @@ Android Test Workbench
 <div class="row"><h1>Clone App</h1><span class="badge" id="target"></span>
 <small class="push">离线快照 · 仅供查阅</small></div>
 <p id="note"></p>
+</section>
+<section id="review" class="panel" hidden>
+<h2>原 26 个缺口的实测进展</h2>
+<p class="muted">按原页面和控件核对。点击功能 ID 查看历史路径。分身业务步骤另计。</p>
+<div class="row" id="reviewTabs"></div>
+<div id="reviewList" aria-live="polite"></div>
 </section>
 <section id="trials">
 <div class="row"><h2>真机记录</h2><small>历史核对与本轮试验分别记录</small></div>
@@ -488,6 +502,42 @@ $('#save').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 };
 scope(entries);
+if (data.review) {
+  $('#review').hidden = false;
+  function showReview(key) {
+    for (const b of $('#reviewTabs').children)
+      b.setAttribute('aria-pressed', String(b.dataset.filter === key));
+    const list = $('#reviewList');
+    list.replaceChildren();
+    for (const item of gaps) {
+      const [status, reason] = data.review[item.id];
+      if (key && key !== status) continue;
+      const line = add(list, 'div', '', 'line');
+      const jump = add(line, 'button', item.id);
+      jump.onclick = () => {
+        search.value = item.id;
+        scope(entries);
+        const match = document.querySelector('#entries details');
+        match.open = true;
+        match.querySelector('summary').focus();
+        match.scrollIntoView({block:'center'});
+      };
+      const name = add(line, 'div', item.label);
+      add(name, 'small', item.source, 'place');
+      badge(line, status);
+      add(line, 'div', reason, 'reason');
+    }
+    list.scrollTop = 0;
+  }
+  for (const [key, label] of [['','全部'],['verified','新增通过'],['failed','明确失败'],['blocked','仍受阻']]) {
+    const count = gaps.filter(item => !key || data.review[item.id][0] === key).length;
+    const choice = add($('#reviewTabs'), 'button', label + ' ' + count);
+    choice.dataset.filter = key;
+    choice.disabled = count === 0;
+    choice.onclick = () => showReview(key);
+  }
+  showReview('verified');
+}
 const frameTiles = $('#tiles'), selectedFrame = $('#frameInfo');
 const frameButtons = [];
 function showFrame(n) {

@@ -6,7 +6,7 @@
     "version_code": "763"
   },
   "goal": "Clone App 全链路和全部发现入口逐项验证。B-01 保持冻结，App B 暂缓。",
-  "status": "2026-12-15 · PR #22。原机已核 44 对历史帧。导航新增 18 对，首次安装试验 8 对，分段走完 11 步并清理。此快照未计为独立双轮通过。",
+  "status": "2026-12-15 · PR #22。导航两轮各点击 8 个原入口，7 个双轮通过。原 26 项跨任务逐项验证了 3 项，23 项受阻。分段走完 11 步并清理，独立双轮仍受阻于选择测试应用。",
   "baseline": {
     "commit": "b125fa402e61cf961db21a59a2d1f539195196d2",
     "build": "c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98",
@@ -389,6 +389,7 @@
     "离线 python -m unittest discover -s tests -v 与 CI 不代替真机。退出码 0 通过，1 断言失败，2 受阻或证据不全。长期自动协作门控维持。"
   ],
   "gaps": [
+    "创建、启动、隔离、停止重开、删除均有分段实测。独立复测中，默认和定制显示名均遇到两条候选，列表未保留全部旧行。禁止猜测点击。",
     "原机核对过历史 44 对及 32 个入口，历史 26 个缺口均已分组。新一轮的入口结果须另计。",
     "已授权在原机核实未安装后临时安装仓库自有 ATW Probe，测试后仅清理本次包及本次分身。安装和清理须由原机队列明确确认。",
     "选择页标题为“选择应用程序”，每行有图标、名称与操作控件，未见独立包名列。选择页识别不授予操作某一行的权限。搜索字段 text 与 hint 一致且缺少可区分标志。",
@@ -400,7 +401,26 @@
     "synthetic": "tests/test_clone_baseline.py 创建本地模拟 44 对，仅供反例测试。tests/test_clone_port.py 使用模拟 UI 及 Appium 传输。",
     "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。仅在已确认有 dev.workbench.fixture.cloneprobe 1.0 时使用。别名 ATW Probe。队列不安装、卸载或替换任何包，原应用仅观察。",
     "real_device": "原机私有工作台任务在原锁下运行。安装前后绑定新增行，进入配置后点“克隆”。单项停止在任务管理的本轮行，删除从本轮分身长按菜单进入。确认框未重复显示目标名。分段试验和公共代码的完整队列验收分开计数。",
-    "segmented_pairs": 39
+    "segmented_pairs": 39,
+    "navigation_replay": {
+      "verified": [
+        "F0002",
+        "F0003",
+        "F0005",
+        "F0009",
+        "F0017",
+        "F0028",
+        "F0033"
+      ],
+      "unchanged": [
+        "F0007"
+      ],
+      "frames_per_session": [
+        16,
+        16
+      ],
+      "new_entries": 0
+    }
   },
   "operations": {
     "scope": "原 Mac 已安装应用、Appium 及同一设备的同一工作台根目录。ROOT 指原工作台共用 device.lock 和 exploration 所在目录，KEY 是本轮唯一任务键。请从独立检出的 PR #22 根目录使用 Python 3.11+。",
@@ -431,7 +451,9 @@
     "codes": "enqueue 的 0 仅表示入队。work 和 verify 的 0 表示两轮验收通过，1 表示明确断言失败，2 表示受阻、缺证或未达覆盖门槛。",
     "preview": "python3 -B -m workbench.experience --out review",
     "preview_scope": "便携版为脱敏索引，--root 版先核对原件。preflight 记录 18:16 建会前受阻范围，不能作为已执行结果。",
-    "markers": "python3 -B -m workbench.clone.recheck markers \"$BASE\" \"$OPENED\" \"$SAVED\" \"$ORIGINAL\" \"$REOPENED\""
+    "markers": "python3 -B -m workbench.clone.recheck markers \"$BASE\" \"$OPENED\" \"$SAVED\" \"$ORIGINAL\" \"$REOPENED\"",
+    "compare_pickers": "python3 -B -m workbench.clone.recheck delta \"$BEFORE_PICKER\" \"$AFTER_PICKER\"",
+    "probe_build_labeled": "python3 -B fixtures/clone_probe/build.py --label-suffix \"$SUFFIX\""
   },
   "history": {
     "first_commit": "669e90339f0d243edd61c454a9c41d2413f4cf75",
@@ -470,5 +492,111 @@
       "status": "原机定向任务均退出 2，F0005 和 F0010 通过补测，F0011 受阻。",
       "probe_build_ci": 49520504173
     }
+  },
+  "gap_review": {
+    "F0001": [
+      "blocked",
+      "首页的激活图标缺少明确的作用对象，无法排除对既有数据的影响。"
+    ],
+    "F0004": [
+      "blocked",
+      "图标没有可核对的操作说明，尚未确认目标页面。"
+    ],
+    "F0005": [
+      "verified",
+      "在两次独立会话中从首页进入选择页，均有操作前后原件。"
+    ],
+    "F0006": [
+      "blocked",
+      "搜索状态下的激活图标缺少明确的作用范围，未触发。"
+    ],
+    "F0007": [
+      "blocked",
+      "在搜索页重复点击搜索，两轮前后均无可验证的状态变化。"
+    ],
+    "F0009": [
+      "verified",
+      "从搜索页点添加克隆，两轮均到达选择页。返回后已离开搜索状态。"
+    ],
+    "F0010": [
+      "verified",
+      "早先两轮补测均从搜索页返回首页。最新导航已离开原搜索状态，未重复点击。"
+    ],
+    "F0011": [
+      "blocked",
+      "输入框文本与提示词一致，无法确认初始值为空，未覆盖原内容。"
+    ],
+    "F0014": [
+      "blocked",
+      "购买会员涉及支付，未进入交易流程。"
+    ],
+    "F0015": [
+      "blocked",
+      "兑换码可能改变权益，未兑换。"
+    ],
+    "F0016": [
+      "blocked",
+      "会员迁移涉及账户权益，未操作。"
+    ],
+    "F0018": [
+      "blocked",
+      "一键修复可能改变原有环境，无法限定在测试分身内。"
+    ],
+    "F0019": [
+      "blocked",
+      "隐藏功能的改动范围未明，未操作。"
+    ],
+    "F0020": [
+      "blocked",
+      "深色模式影响整个应用，保留原值。"
+    ],
+    "F0021": [
+      "blocked",
+      "辅助功能可能改变系统权限，未操作。"
+    ],
+    "F0025": [
+      "blocked",
+      "滚动后出现的深色模式仍是全局设置，保留原值。"
+    ],
+    "F0026": [
+      "blocked",
+      "滚动后出现的辅助功能可能改变系统授权，未操作。"
+    ],
+    "F0027": [
+      "blocked",
+      "未确认推广控件是否会跳出应用或发起下载。"
+    ],
+    "F0029": [
+      "blocked",
+      "反馈涉及对外发送，未提交。"
+    ],
+    "F0030": [
+      "blocked",
+      "分享会进入发送流程，未触发。"
+    ],
+    "F0031": [
+      "blocked",
+      "评分会跳转至外部商店，未操作。"
+    ],
+    "F0032": [
+      "blocked",
+      "语言设置影响整个应用，保留原值。"
+    ],
+    "F0035": [
+      "blocked",
+      "常见问题页的网页容器没有可核对的独立控件目标。"
+    ],
+    "F0037": [
+      "blocked",
+      "尚未核实协议页面能否只查看且不改变同意状态。"
+    ],
+    "F0038": [
+      "blocked",
+      "历史探索触达深度上限，本次未取得隐私政策页面的独立复测证据。"
+    ],
+    "F0039": [
+      "blocked",
+      "外部网站超出本次应用内操作范围。"
+    ]
   }
 }

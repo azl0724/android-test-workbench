@@ -14,6 +14,16 @@ CHECK = r"""<script>
   const input = find('input[type=search]');
   const query = value => { input.value = value; input.dispatchEvent(new Event('input')); };
   expect(shown().length === 32);
+  expect(!find('#review').hidden);
+  find('#reviewTabs button:first-child').click();
+  expect(document.querySelectorAll('#reviewList .line').length === 26);
+  find('#reviewTabs [data-filter="blocked"]').click();
+  expect(find('#reviewList').textContent.includes('F0014'));
+  find('#reviewTabs [data-filter="verified"]').click();
+  expect(find('#reviewList').textContent.includes('F0005') && !find('#reviewList').textContent.includes('F0014'));
+  find('#reviewList button').click();
+  expect(shown().join() === 'F0005' && find('#entries details').open);
+  query('');
   find('#gaps').click();
   expect(shown().length === 26);
   query('添加克隆');

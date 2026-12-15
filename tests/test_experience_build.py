@@ -40,6 +40,13 @@ class PreviewBuild(unittest.TestCase):
         self.assertEqual({r["id"] for r in trial["cases"]}, app.report.CHAIN | {r["id"] for r in embedded["entries"]})
         history = json.loads((one / "history.json").read_bytes())
         self.assertEqual(embedded["entries"], history["entries"])
+        review = embedded["review"]
+        self.assertEqual(set(review), {r['id'] for r in history['entries'] if not r['verified']})
+        self.assertEqual(len(review), 26)
+        self.assertTrue(all(status in app.report.STATUS and note.strip()
+                            for status, note in review.values()))
+        self.assertEqual(review["F0005"][0], "verified")
+        self.assertEqual(review["F0014"][0], "blocked")
         self.assertEqual(sum(c["executed"] for c in history["entries"]), 7)
         self.assertEqual(len([c for c in history["entries"] if not c["verified"]]), 26)
         self.assertEqual([c["id"] for c in history["entries"] if c["verified"]], app.BASE["verified"])
