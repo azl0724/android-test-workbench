@@ -1,0 +1,161 @@
+"""Offline HTTP/subprocess contract checks. No hardware, never an acceptance record."""
+import base64
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+if os.name == "nt":
+    raise unittest.SkipTest("The local service uses a POSIX lease")
+
+from workbench.at01 import service
+from workbench.at01.phone import PACKAGE, W3C, digest, dump
+
+ROOT = Path(__file__).resolve().parents[1]
+FLOW = dict(id="flow-01", package=PACKAGE, app_version="4.1.0",
+            home={"text":"HOME"}, entry={"text":"ENTRY"}, picker={"text":"LIST"},
+            inventory={"text":"EMPTY"}, known_app={"text":"TEST"}, inventory_nonempty=True)
+
+
+class DeviceProtocol(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def run_request(self):
+        path = self.path
+        state = self.server
+        state.paths.append((self.command,path))
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if path == "/status":
+            value = {"ready": True}
+        elif path == "/session":
+            state.home = True
+            value = {"sessionId":uuid.uuid4().hex}
+        elif path.endswith("/source"):
+            labels = ["HOME","ENTRY","EMPTY"] if state.home else ["LIST","TEST"]
+            nodes = "".join(f'<node text="{label}" package="{PACKAGE}" enabled="true" clickable="true"/>' for label in labels)
+            value = "<hierarchy>" + nodes + "</hierarchy>"
+        elif path.endswith("/screenshot"):
+            value = base64.b64encode(b"\x89PNG\r\n\x1a\nfixtureIEND").decode()
+        elif path.endswith("/current_package"):
+            value = PACKAGE
+        elif path.endswith("/elements"):
+            value = [{W3C:"fixture"}]
+        elif path.endswith("/click"):
+            state.home = False
+            value = None
+        elif path.endswith(("/back","/execute/sync")):
+            state.home = True
+            value = None
+        elif self.command == "DELETE":
+            value = None
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"value":value}).encode())
+
+    do_GET = do_POST = do_DELETE = run_request
+
+
+class Contract(unittest.TestCase):
+    def start_server(self, handler):
+        server = ThreadingHTTPServer(("127.0.0.1",0),handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
+        return server
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        fake_adb = self.root / "adb"
+        fake_adb.write_text("""#!/bin/sh
+case "$*" in
+ "devices -l") echo "fixture device" ;;
+ *ro.product.model) echo Fixture ;;
+ *ro.build.version.sdk) echo 34 ;;
+ *dumpsys*) echo 'versionName=4.1.0 versionCode=763' ;;
+ *resolve-activity*) echo 'com.pengyou.cloneapp/.SplashActivity' ;;
+ *) exit 1 ;;
+esac
+""", encoding="utf-8")
+        fake_adb.chmod(0o700)
+        self.device = self.start_server(DeviceProtocol)
+        self.device.paths = []
+        self.device.home = True
+        env = patch.dict(os.environ, ANDROID_SERIAL="fixture", AT01_MODEL="Fixture",
+                         AT01_ADB=str(fake_adb), AT01_APPIUM_PORT=str(self.device.server_port))
+        env.start()
+        self.addCleanup(env.stop)
+        self.identity = digest(b"fixture")
+        self.mgr = service.Manager(self.root, FLOW, "fixture", self.identity)
+        self.addCleanup(self.mgr.lease.close)
+        self.web = self.start_server(service.Handler)
+        self.web.manager = self.mgr
+
+    def test_pair_runs_real_worker_process_and_publishes_two_reports_offline(self):
+        result = subprocess.run([sys.executable, str(ROOT/"scripts/at01_pair.py"),
+                                 "--device","fixture","--port",str(self.web.server_port),
+                                 "--out",str(self.root/"result"),"--timeout","15"],
+                                cwd=ROOT, timeout=40, text=True, capture_output=True)
+        self.assertEqual(result.returncode,0,result.stdout + result.stderr)
+        self.assertEqual(len(self.mgr.index), 2)
+        for key in self.mgr.index:
+            task = self.mgr.read(key)
+            report = (self.root/key/"report.html").read_bytes()
+            self.assertEqual(task["report_sha256"], digest(report))
+            self.assertEqual(report.count(b"data:image/png;base64,"),12)
+            self.assertEqual(report.count(b"<pre>"),12)
+        self.assertEqual(sum(m == "DELETE" for m,p in self.device.paths),2)
+        self.assertEqual(sum(p.endswith("/back") for m,p in self.device.paths),2)
+
+    def test_overlap_rejected_worker_killed_and_service_can_restart(self):
+        job = {"package":PACKAGE, "flow":"AT-01","device":"fixture"}
+        self.mgr.grace = .18
+        child = subprocess.Popen([sys.executable, "-c","import time;time.sleep(20)"])
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        with patch.object(service.subprocess,"Popen",return_value=child):
+            key = self.mgr.new(job)
+        with self.assertRaisesRegex(service.Busy, "设备被占用"):
+            self.mgr.new(job)
+        with patch.object(child, "send_signal") as stop_signal:
+            self.mgr.stop(key)
+            stop_signal.assert_called_once()
+        self.wait_finish()
+        stopped = self.mgr.read(key)
+        self.assertTrue(stopped["forced_kill"])
+        self.assertEqual(stopped["status"],"stopped")
+        self.assertTrue((self.root/key/"report.html").exists())
+        bad = self.mgr.new({**job,"experiment":"wrong_assertion"})
+        self.wait_finish()
+        t = self.mgr.read(bad)
+        self.assertEqual(t["status"], "failed")
+        self.assertEqual(t["steps"][-1]["assertions"][-1]["passed"],False)
+        self.assertEqual(t["cleanup"], "confirmed")
+        self.assertFalse(any(p.endswith("/back") for m,p in self.device.paths))
+        t.update(status="running")
+        dump(self.root/bad/"task.json", t)
+        self.mgr.lease.close()
+        replacement = service.Manager(self.root, FLOW, "fixture", self.identity)
+        self.addCleanup(replacement.lease.close)
+        self.assertEqual(replacement.read(bad)["status"],"failed")
+        self.assertIsNone(replacement.active)
+        self.assertIn("重启",replacement.read(bad)["error"])
+
+    def wait_finish(self):
+        for _ in range(160):
+            if not self.mgr.active:
+                return
+            threading.Event().wait(.05)
+        self.fail("worker still active")
