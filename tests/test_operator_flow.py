@@ -306,6 +306,12 @@ class TestOperatorFlow(unittest.TestCase):
                            check='对照停止前后的两次进程记录')
             response = dict(http_status=200, model='deepseek-flash', route=deepseek.ROUTE,
                             usage={}, response_sha256='a'*64, content=json.dumps(opinion))
+            # Exercise a pinned synthetic package as well as the checkout path above.
+            (root/'SOURCE_COMMIT').write_text('a'*40 + '\n')
+            (root/'workbench').mkdir()
+            for filename in ('console.py','console.html','__main__.py'):
+                (root/'workbench'/filename).write_bytes((paired.ROOT/'workbench'/filename).read_bytes())
+            self.enterContext(patch.object(paired, 'ROOT', root))
             with Console(root, deepseek=True) as console, \
                     patch.object(deepseek, 'call', return_value=response) as review:
                 key = console.submit(None, consent=True)
@@ -337,6 +343,20 @@ class TestOperatorFlow(unittest.TestCase):
         review.assert_called_once()
         self.assertEqual(deputy.verify(folder), 0)
         self.assertEqual(read(folder/'deputy.json')['result'], opinion)
+        from workbench.clone import delivery
+        self.enterContext(patch.object(paired, 'APK', apk))
+        packet, code = delivery.review(folder)
+        self.assertEqual(code, 0)
+        (root/'SOURCE_COMMIT').write_text('b'*40 + '\n')
+        self.assertEqual(delivery.review(folder)[1], 2)
+        (root/'SOURCE_COMMIT').write_text('a'*40 + '\n')
+        self.assertEqual((packet['pair_exit'], packet['deputy_exit']), (0, 0))
+        for name in ('first', 'replay'):
+            self.assertEqual(len(packet[name]['steps']), 11)
+        self.assertEqual(packet['first']['pairs'] + packet['replay']['pairs'], packet['png'])
+        self.assertEqual(packet['png'], packet['xml'])
+        for hidden in (key, first['alias'], replay['token'], opinion['diagnosis'], task['device_key']):
+            self.assertNotIn(hidden, str(packet))
         progress = folder/'progress.json'
         original = progress.read_bytes()
         changed_progress = read(progress)
