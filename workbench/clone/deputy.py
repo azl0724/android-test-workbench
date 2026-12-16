@@ -50,6 +50,30 @@ def _source(folder):
     return binding, data, facts
 
 
+def _usage(counts, *, client):
+    # DSH may report cache reads/writes separately. HTTP and historic three-field
+    # receipts keep their original semantics. Never infer cache hits from a gap.
+    parts = ('prompt_tokens', 'completion_tokens')
+    cache = ('cache_read_tokens', 'cache_write_tokens')
+    if client and any(name in counts for name in cache):
+        parts += cache
+    fields = parts + ('total_tokens',)
+    usage = {}
+    for name in fields:
+        if name in counts:
+            value = counts[name]
+            if type(value) is int and 0 <= value <= 10**8:
+                usage[name] = value
+            elif name in cache:
+                # Retain a missing-value marker so re-reading this receipt
+                # cannot mistake bad cache data for a legacy three-field record.
+                usage[name] = None
+    if any(usage.get(name) is None for name in fields):
+        return usage, 'unknown'
+    equal = sum(usage[name] for name in parts) == usage['total_tokens']
+    return usage, 'consistent' if equal else 'unreconciled'
+
+
 def _metadata(response):
     model, route = response['model'], response['route']
     require(deepseek.is_flash(model), '模型回执无效')
@@ -61,13 +85,7 @@ def _metadata(response):
     else:
         require(response['http_status'] == 200 and route == deepseek.ROUTE, '接口回执无效')
         origin = dict(model_source='provider_response')
-    usage = {k:v for k,v in response['usage'].items()
-             if k in ('prompt_tokens','completion_tokens','total_tokens')
-             and type(v) is int and 0 <= v <= 10**8}
-    usage_check = 'unknown'
-    if len(usage) == 3:
-        equal = usage['prompt_tokens'] + usage['completion_tokens'] == usage['total_tokens']
-        usage_check = 'consistent' if equal else 'unreconciled'
+    usage, usage_check = _usage(response['usage'], client=route == deepseek.CLIENT)
     return dict(model=model, route=route, usage=usage, usage_check=usage_check,
                 http_status=response['http_status'], **origin,
                 response_sha256=response['response_sha256'])

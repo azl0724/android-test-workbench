@@ -185,3 +185,58 @@ class ReviewFlow(unittest.TestCase):
         self.conn.request.assert_called_once()
         self.assertEqual(read(folder/'deputy.json')['http_status'], 302)
         self.assertEqual(deputy.verify(folder), 2)
+
+
+class ClientUsage(unittest.TestCase):
+    """Read event fixtures offline, without invoking dsh or the provider."""
+    def from_client(self, **counts):
+        raw = b'\n'.join(json.dumps(e).encode() for e in [
+            dict(type='status', phase='step_end', usage=counts),
+            dict(type='final', reason={'kind':'completed'}, text='{}')])
+        return deputy._metadata(deepseek._client_answer(raw))
+
+    def test_ds8_preserves_both_cache_counters_when_reopened(self):
+        # T004 anonymized client counters. No server-side billing data.
+        meta = self.from_client(inputTokens=992, outputTokens=7608, cacheReadTokens=5760,
+                                cacheWriteTokens=0, totalTokens=14360, unrelated='private')
+        self.assertEqual(meta['usage'], dict(prompt_tokens=992, completion_tokens=7608,
+                         cache_read_tokens=5760, cache_write_tokens=0, total_tokens=14360))
+        self.assertEqual(meta['usage_check'], 'consistent')
+        self.assertEqual(deputy._metadata(json.loads(json.dumps(meta))), meta)
+        self.assertNotIn('private', json.dumps(meta))
+
+    def test_partial_and_malformed_cache_counts_do_not_prove_a_sum(self):
+        for partial in ({'cacheReadTokens':0}, {'cacheWriteTokens':0},
+                        *({'cacheReadTokens':value, 'cacheWriteTokens':0}
+                          for value in (True, -1, '0', 0.0, None, 10**8+1))):
+            with self.subTest(partial=partial):
+                meta = self.from_client(inputTokens=9, outputTokens=2, totalTokens=11, **partial)
+                self.assertEqual(meta['usage_check'], 'unknown')
+                self.assertEqual(deputy._metadata(meta), meta)
+
+    def test_cache_write_is_not_optional_or_added_twice(self):
+        for total, expected in ((26,'consistent'), (17,'unreconciled'), (35,'unreconciled')):
+            meta = self.from_client(inputTokens=11, outputTokens=6, cacheReadTokens=4,
+                                    cacheWriteTokens=5, totalTokens=total)
+            self.assertEqual(meta['usage_check'], expected)
+            self.assertEqual(meta['usage']['total_tokens'], total)
+
+    def test_duplicate_cache_counter_cannot_turn_a_missing_reading_into_zero(self):
+        raw = (b'{"type":"status","phase":"step_end","usage":{"inputTokens":2,'
+               b'"outputTokens":3,"cacheReadTokens":null,"cacheReadTokens":0,'
+               b'"cacheWriteTokens":0,"totalTokens":5}}\n'
+               b'{"type":"final","reason":{"kind":"completed"},"text":"{}"}')
+        with self.assertRaises(ValueError):
+            deepseek._client_answer(raw)
+
+    def test_old_calls_and_http_keep_their_original_accounting(self):
+        for total, expected in ((3431,'consistent'), (9447,'unreconciled')):
+            meta = self.from_client(inputTokens=607, outputTokens=2824, totalTokens=total)
+            self.assertEqual(meta['usage_check'], expected)
+            self.assertEqual(len(meta['usage']), 3)
+        http = deputy._metadata(dict(model=deepseek.MODEL, route=deepseek.ROUTE,
+            http_status=200, response_sha256='a'*64,
+            usage=dict(prompt_tokens=7, completion_tokens=3, total_tokens=10,
+                       cache_read_tokens=2, cache_write_tokens=0, prompt_cache_hit_tokens=2)))
+        self.assertEqual(http['usage'], dict(prompt_tokens=7, completion_tokens=3, total_tokens=10))
+        self.assertEqual(http['usage_check'], 'consistent')
