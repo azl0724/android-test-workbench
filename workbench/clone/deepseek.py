@@ -47,12 +47,19 @@ def is_flash(model):
         re.fullmatch('deepseek-(?:v[0-9.]+-)?flash(?:-[A-Za-z0-9.-]+)?', model))
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('客户端事件字段重复')
+    return fields
+
+
 def _client_answer(raw):
     finals, steps = [], []
     for line in raw.splitlines():
         if not line.strip():
             continue
-        event = json.loads(line)
+        event = json.loads(line, object_pairs_hook=_unique_fields)
         kind = event.get('type', event.get('event'))
         names = [event[k] for k in ('type', 'event', 'phase') if k in event]
         if (not isinstance(kind, str) or event.get('event', kind) != kind or
@@ -70,7 +77,9 @@ def _client_answer(raw):
     if len(steps) > 1 or not 0 < len(final['text'].encode()) <= 12000:
         raise ValueError
     usage = steps[0] if steps else {}
-    keys = {'inputTokens':'prompt_tokens', 'outputTokens':'completion_tokens', 'totalTokens':'total_tokens'}
+    keys = {'inputTokens':'prompt_tokens', 'outputTokens':'completion_tokens',
+            'cacheReadTokens':'cache_read_tokens', 'cacheWriteTokens':'cache_write_tokens',
+            'totalTokens':'total_tokens'}
     # The route is a local choice. dsh does not attest a server-side model name or HTTP status.
     return dict(model=MODEL, model_source='client_config', route=CLIENT, http_status=None,
                 client_exit=0, tool_calls=0, content=final['text'],
