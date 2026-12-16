@@ -137,11 +137,11 @@ def _round(folder, task, capture, sessions, progress, baseline):
         sessions.append(record)
         put(folder/'sessions.json', sessions)
         fixture.absent()
+        ui_clean = False
         phone.action('activate', '/execute/sync',
                      {'script':'mobile: activateApp', 'args':[{'appId': HOST}]})
         port = PairedPort(phone, capture, fixture)
         port.required_baseline = baseline
-        ui_clean = False
         rows = lifecycle.run(port, record['token'], progress=update)
         completed = bool(rows[-1]['first'] and rows[-1]['first']['passed'])
         put(phase/'chain.json', rows)
@@ -164,7 +164,12 @@ def _round(folder, task, capture, sessions, progress, baseline):
             try:
                 record['cleanup'] = release(phase)
             finally:
-                record['restored'] = ui_clean and not fixture.owned and not fixture.uncertain
+                established = ('alias' in record or bool(phone.route)
+                               or bool(phone.details.get('session_alias')))
+                if record['cleanup'] != 'confirmed' and (established or record['cleanup'] != 'not_created'):
+                    record['cleanup'] = 'unknown'
+                record['restored'] = (record['cleanup'] != 'unknown' and ui_clean
+                                      and not fixture.owned and not fixture.uncertain)
                 task.update(restored=record['restored'], cleanup=record['cleanup'])
                 put(phase/'fixture.json', fixture.receipt)
                 put(folder/'sessions.json', sessions)

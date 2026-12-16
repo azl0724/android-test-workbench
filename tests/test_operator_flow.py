@@ -243,6 +243,23 @@ class TestOperatorFlow(unittest.TestCase):
                 self.assertEqual(wrong['status'], 'blocked')
                 self.assertEqual(wrong['error'], '设备或版本与原任务不符')
                 phone.assert_not_called()
+            queue.enqueue(root, 'no-session', profile='paired')
+            with patch.object(SyntheticPhone, 'connect', side_effect=ConnectionRefusedError()), \
+                    patch.object(paired, 'release', return_value='not_created'):
+                absent = queue.work(root, only='no-session')
+                self.assertEqual(absent['status'], 'blocked')
+                self.assertTrue(absent['restored'])
+                self.assertEqual(absent['cleanup'], 'not_created')
+
+            lost = root/'separate-activate'
+            lost.mkdir()
+            (lost/'device.lock').touch()
+            queue.enqueue(lost, 'activation', profile='paired')
+            with patch.object(SyntheticPhone, 'action', side_effect=TimeoutError()) as action:
+                interrupted = queue.work(lost, only='activation')
+                self.assertEqual(action.call_count, 1)
+                self.assertEqual(interrupted['status'], 'blocked')
+                self.assertFalse(interrupted['restored'])
             queue.enqueue(root, 'picker-cut', profile='paired')
             with patch('workbench.clone.picker_scan.choose', side_effect=paired.lifecycle.Blocked('裁切受阻')):
                 cut = queue.work(root, only='picker-cut')
@@ -262,14 +279,25 @@ class TestOperatorFlow(unittest.TestCase):
                         put(path, points)
                     return release(phase)
 
-                queue.enqueue(root, bad, profile='paired')
+                isolated = root / ('separate-'+bad)
+                isolated.mkdir()
+                (isolated/'device.lock').touch()
+                queue.enqueue(isolated, bad, profile='paired')
                 with patch.object(paired, 'release', side_effect=release_or_fail):
-                    broken = queue.work(root, only=bad)
+                    broken = queue.work(isolated, only=bad)
                 self.assertEqual(broken['status'], 'blocked')
-                record = read(folder.parent/bad/'cases.json')['cases'][-1]
+                if bad == 'unconfirmed':
+                    self.assertEqual(broken['cleanup'], 'unknown')
+                    self.assertFalse(broken['restored'])
+                    queue.enqueue(isolated, 'later', profile='paired')
+                    with patch.object(paired, 'Phone') as phone:
+                        with self.assertRaisesRegex(RuntimeError, '清理未确认'):
+                            queue.work(isolated, only='later')
+                        phone.assert_not_called()
+                record = read(isolated/'clone-v1'/bad/'cases.json')['cases'][-1]
                 self.assertEqual(record['status'], 'blocked')
                 self.assertFalse(record['replay']['passed'])
-                self.assertEqual(read(folder.parent/bad/'progress.json')['counts']['replay'], 10)
+                self.assertEqual(read(isolated/'clone-v1'/bad/'progress.json')['counts']['replay'], 10)
             from workbench.console import Console
             with Console(root) as console:
                 key = console.submit(None)
