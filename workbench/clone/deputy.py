@@ -1,4 +1,5 @@
 """Codex workbench post-run analysis. No device authority, agent shell or automatic retries."""
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -52,7 +53,7 @@ def _source(folder):
 def _metadata(response):
     model, route = response['model'], response['route']
     require(response['http_status'] == 200 and route == deepseek.ROUTE
-            and re.fullmatch(r'deepseek-[A-Za-z0-9._-]{1,64}', model), '模型回执无效')
+            and deepseek.is_flash(model), '模型回执无效')
     usage = {k:v for k,v in response['usage'].items()
              if k in ('prompt_tokens','completion_tokens','total_tokens')
              and type(v) is int and 0 <= v <= 10**8}
@@ -78,9 +79,11 @@ def verify(folder):
         for path in (private, folder/'deputy.json', private/'request.txt', private/'result.txt',
                      private/'receipt.json', private/'response.json'):
             require(not path.is_symlink(), '不接受链接')
+        times = [datetime.fromisoformat(v) for v in
+                 (read(folder/'task.json')['ended'], receipt['started'], receipt['ended'])]
         require(receipt == read(private/'receipt.json') and receipt['status'] == 'completed'
                 and receipt['exit_code'] == 0 and receipt['elapsed_ms'] >= 0
-                and receipt['started'] <= receipt['ended']
+                and all(t.utcoffset() is not None for t in times) and times == sorted(times)
                 and all(receipt[k] == value for k, value in binding.items()), '委派回执不符')
         require((private/'request.txt').read_bytes() == data, '请求内容不符')
         raw = (private/'result.txt').read_bytes()

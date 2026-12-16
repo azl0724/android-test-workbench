@@ -35,7 +35,14 @@ def _configured():
     return value
 
 
+def is_flash(model):
+    return type(model) is str and bool(
+        re.fullmatch('deepseek-(?:v[0-9.]+-)?flash(?:-[A-Za-z0-9.-]+)?', model))
+
+
 def call(prompt):
+    if os.environ.get('ATW_DEEPSEEK_OFFLINE') == '1':
+        raise CallError('blocked', '离线自检，未读取模型配置或发送请求')
     if type(prompt) is not str or not 0 < len(prompt.encode()) <= 12000:
         raise CallError('blocked', '请求超出允许范围')
     body = json.dumps(dict(model=MODEL, messages=[dict(role='user', content=prompt)],
@@ -66,7 +73,7 @@ def call(prompt):
         if (item.get('finish_reason') != 'stop' or message.get('role') != 'assistant'
                 or message.get('tool_calls') or type(message['content']) is not str
                 or not message['content'].strip() or not isinstance(data.get('usage', {}), dict)
-                or not re.fullmatch('deepseek-(?:v[0-9.]+-)?flash(?:-[A-Za-z0-9.-]+)?', data['model'])):
+                or not is_flash(data['model'])):
             raise ValueError
         return dict(model=data['model'], route=ROUTE, http_status=200, content=message['content'],
                     response_sha256=sha256(raw).hexdigest(), usage=data.get('usage', {}))

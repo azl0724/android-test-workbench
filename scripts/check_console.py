@@ -125,8 +125,8 @@ def click_through(tmp, root):
             assert json.loads((task.parent/'deputy-consent.json').read_bytes())['explicit'] is True
             review = json.loads((task.parent/'deputy.json').read_bytes())
             assert review['status'] == 'blocked' and review['http_status'] is None
-            assert review['error'] == '本机未能使用既有模型配置，未发送请求'
-            print("Chrome opted in per task. No provider configuration or outgoing request.")
+            assert review['error'] == '离线自检，未读取模型配置或发送请求'
+            print("Chrome opted in per task. Offline transport. No configuration lookup or request.")
             print("Chrome clicked start, observed one blocked task, refreshed, opened all 11 report rows.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
@@ -154,7 +154,7 @@ def smoke(tmp):
     root = tmp / "empty workbench"
     root.mkdir()
     (root / "device.lock").touch()
-    env = {"HOME": str(tmp), "PATH": str(tmp), "LANG": "C.UTF-8"}
+    env = {"HOME": str(tmp), "PATH": str(tmp), "LANG": "C.UTF-8", "ATW_DEEPSEEK_OFFLINE": "1"}
     # Only Python on PATH. Never run adb or use a developer's existing workbench.
     (tmp / "python3").symlink_to(sys.executable)
     subprocess.run(["python3", "-B", "-c", "from workbench.clone.queue import build; print(build())"],

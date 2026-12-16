@@ -20,7 +20,8 @@ class ReviewFlow(unittest.TestCase):
         apk.write_bytes(b'offline')
         apk.with_suffix('.apk.sha256').write_text(sha(apk.read_bytes()))
         self.enterContext(patch.object(paired, 'APK', apk))
-        self.enterContext(patch.object(deepseek, '_configured', return_value='test-only'))
+        self.enterContext(patch.dict(deepseek.os.environ, ATW_DEEPSEEK_OFFLINE='0'))
+        self.config = self.enterContext(patch.object(deepseek, '_configured', return_value='test-only'))
         self.http = self.enterContext(patch.object(deepseek, 'HTTPSConnection'))
         self.conn = self.http.return_value
         self.reply = self.conn.getresponse.return_value
@@ -77,6 +78,14 @@ class ReviewFlow(unittest.TestCase):
         self.assertEqual(deputy.dispatch(folder), 2)
         self.conn.request.assert_called_once()
 
+    def test_offline_smoke_does_not_even_query_the_mac_configuration(self):
+        with patch.dict(deepseek.os.environ, ATW_DEEPSEEK_OFFLINE='1'), \
+                patch.object(deepseek.sys, 'platform', 'darwin'):
+            folder = self.run_once()
+        self.assertEqual(read(folder/'deputy.json')['status'], 'blocked')
+        self.config.assert_not_called()
+        self.http.assert_not_called()
+
     def test_missing_consent_cannot_bill(self):
         with console.Console(self.root) as server:
             key = server.submit(None)
@@ -90,6 +99,20 @@ class ReviewFlow(unittest.TestCase):
         self.assertEqual(read(folder/'deputy.json')['status'], 'unknown')
         self.assertEqual(deputy.dispatch(folder), 2)
         self.assertNotIn('hidden', (folder/'deputy.json').read_text())
+        self.conn.request.assert_called_once()
+
+    def test_verify_rejects_conflicting_provider_or_early_receipts(self):
+        folder = self.run_once()
+        original = read(folder/'deputy.json')
+        response = read(folder/'deputy'/'response.json')
+        for changed in (dict(model='deepseek-pro'),
+                        dict(started='2001-01-01T01:00:00+00:00'),
+                        dict(ended='2099-01-01T01:00:00')):
+            record = dict(original, **changed)
+            for path in (folder/'deputy.json', folder/'deputy'/'receipt.json'):
+                put(path, record)
+            put(folder/'deputy'/'response.json', dict(response, model=record['model']))
+            self.assertEqual(deputy.verify(folder), 2)
         self.conn.request.assert_called_once()
 
     def test_service_timeout_is_ambiguous(self):
