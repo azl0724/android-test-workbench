@@ -159,7 +159,7 @@ class TestHandoff(unittest.TestCase):
         trace = ('Welcome to Appium\nAppium REST http interface listener started\n--> POST /session {}\n'
                  'New driver session created successfully, session aabb\n'
                  '<-- POST /session 200 OK\n--> DELETE /session/aabb {}\n'
-                 'Removing session aabb from list\n<-- DELETE /session/aabb 200 OK\n')
+                 'Removing session aabb from session list\n<-- DELETE /session/aabb 200 OK\n')
         m.trace_idle(trace)
         for bad in (trace.split('Removing')[0], trace.replace('Removing session aabb', 'Removing session cc'),
                     trace.replace('200', '500'), trace+trace, ''):
@@ -220,3 +220,87 @@ class TestHandoff(unittest.TestCase):
         for rows in (['p2', 'n*:8711'], ['p2', 'n127.0.0.1:8711', 'p3']):
             with patch.object(m, 'lsof', return_value=rows), self.assertRaises(m.Hold):
                 m.listener(8711)
+
+    def test_console_devnull(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        host.env, host.proc = {}, {}
+        with patch.object(m.subprocess, 'Popen') as popen, patch.object(m, 'token'):
+            host.spawn('console', {'log': 'unused'})
+            self.assertEqual(popen.call_args.kwargs['stdout'], m.subprocess.DEVNULL)
+            self.assertEqual(popen.call_args.kwargs['stderr'], m.subprocess.DEVNULL)
+
+    def test_policy_rejection_only_before_creation(self):
+        header = 'Welcome to Appium\nAppium REST http interface listener started\n--> POST /session {}\n'
+        error = 'Encountered internal error running command: Error: policy_profile: unsupported capability\n'
+        end = '<-- POST /session 500 failed\n'
+        m.trace_idle(header+error+end)
+        for invalid in (header+end, header+error, header+error+'New driver session created successfully, session aa\n'+end):
+            with self.assertRaises(m.Hold):
+                m.trace_idle(invalid)
+
+    def test_invalid_terminal_needs_matching_completed_client(self):
+        m.atomic(self.root/'task.json', b'{}')
+        (self.root/'deputy').mkdir()
+        receipt = dict(status='invalid', ended='done', exit_code=2, client_exit=0,
+                       tool_calls=0, task_sha256=m.digest(b'{}'))
+        m.atomic(self.root/'deputy/receipt.json', m.canonical(receipt))
+        self.assertTrue(m.terminal(self.root, receipt))
+        for key, value in [('client_exit', 2), ('tool_calls', 1), ('ended', ''), ('status', 'unknown'),
+                           ('task_sha256', 'other')]:
+            changed = dict(receipt, **{key: value})
+            m.atomic(self.root/'deputy/receipt.json', m.canonical(changed))
+            self.assertFalse(m.terminal(self.root, changed))
+
+    def test_lock_blank_needs_independent_conflict(self):
+        rows = ['p55', 'l']
+        with patch.object(m.os, 'O_SHLOCK', 16, create=True), patch.object(m.os, 'open') as op, \
+                patch.object(m.os, 'close'), patch.object(m, 'lsof', return_value=rows):
+            with self.assertRaises(m.Hold):
+                m.exclusive_owner(self.root/'dummy', 55, rows)
+            op.side_effect = BlockingIOError
+            m.exclusive_owner(self.root/'dummy', 55, rows)
+            with self.assertRaises(m.Hold):
+                m.exclusive_owner(self.root/'dummy', 56, rows)
+
+    def test_log_quoted_identity(self):
+        self.assertTrue(m.removal("Removing session 'abc' from our master session list", 'abc'))
+        self.assertFalse(m.removal("Removing session 'abcd' from our master session list", 'abc'))
+
+    def test_driver_relative_cli_bound_to_exact_directory(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        host.p['appium'] /= 'index.js'
+        argv, cwd = host.command('driver', {})
+        self.assertEqual(cwd/argv[1], host.p['appium'])
+        self.assertEqual(argv[2:4], ['--address', '127.0.0.1'])
+
+    def test_cwd_vnode(self):
+        s = self.root.stat()
+        rows = ['p99', 'D'+hex(s.st_dev), 'i'+str(s.st_ino)]
+        with patch.object(m, 'lsof', return_value=rows):
+            self.assertTrue(m.cwd_matches(99, self.root))
+            self.assertFalse(m.cwd_matches(98, self.root))
+            self.assertFalse(m.cwd_matches(99, self.root.parent))
+
+    def test_historical_exit_needs_associated_removal_and_events(self):
+        folder = self.root/'first'
+        folder.mkdir()
+        marker = folder/'session.private.json'
+        key = 'a'*32
+        m.atomic(marker, m.canonical(dict(id=key)))
+        events = m.canonical(dict(event='private_exit', rc=0, no_listener=True))
+        m.atomic(self.root/'events.jsonl', events)
+        m.atomic(self.root/'terminal.json', m.canonical(dict(events=m.digest(events))))
+        log = self.root/'appium.log'
+        text = ("Removing session '"+key+"' from our master session list\n"
+                "Got response with status 200\nforward --remove\nsuccessfully closed\n")
+        log.write_text(text)
+        self.assertTrue(m.historical_exit(marker))
+        for bad in (text.replace(key, 'b'*32), text.replace('forward --remove', ''),
+                    text.replace('Got response', '--> POST /session {}\nGot response')):
+            log.write_text(bad)
+            self.assertFalse(m.historical_exit(marker))
+        log.write_text(text)
+        m.atomic(self.root/'events.jsonl', events+b'\n')
+        self.assertFalse(m.historical_exit(marker))

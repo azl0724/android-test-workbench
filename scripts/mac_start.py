@@ -14,12 +14,12 @@ import sys
 import tempfile
 import time
 
-BASE = '8bb228a46a25cfa9153b192d22149b5e59618cac'
+BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
 BUILD = 'c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98'
 HOME = Path.home()
 STORE = HOME / 'Library/Application Support/ATW-Mac-Start'
-PATHS = set('root frozen python bundle adb sdk node appium driver protected log old_log approval report'.split())
+PATHS = set('root frozen python bundle adb sdk node appium driver protected appium_home dependencies driver_deps modules log old_log approval report'.split())
 PORT = {'old': 8711, 'console': 18711, 'driver': 14723}
 SYSTEM = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
 
@@ -73,14 +73,14 @@ def atomic(p, data):
         Path(tmp).unlink(missing_ok=True)
 
 
-def inventory(base):
+def inventory(base, allowed=()):
     # The approved distribution must be self-contained, including driver dependencies.
     result = {}
     for parent, dirs, files in os.walk(base, onerror=lambda e: fail_io(e)):
         for name in dirs + files:
             p = Path(parent) / name
             if p.is_symlink():
-                check(p.resolve(strict=True).is_relative_to(base), '外部依赖链接')
+                check(any(p.resolve(strict=True).is_relative_to(t) for t in (base, *allowed)), '外部依赖链接')
                 result[str(p.relative_to(base))] = 'link:' + os.readlink(p)
             elif name in files:
                 regular(p)
@@ -91,6 +91,51 @@ def inventory(base):
 
 def fail_io(error):
     raise error
+
+
+def terminal(folder, receipt):
+    status = receipt.get('status')
+    if not receipt.get('ended') or receipt.get('exit_code') != (0 if status == 'completed' else 2):
+        return False
+    if status == 'invalid':
+        # A client returned, but its answer failed review. This is NOT approval.
+        return (receipt.get('client_exit') == 0 and receipt.get('tool_calls') == 0
+                and receipt.get('task_sha256') == digest((folder/'task.json').read_bytes())
+                and read(folder/'deputy/receipt.json') == receipt)
+    return status in ('completed', 'blocked')
+
+
+def removal(line, key):
+    return bool(key and re.search(r"Removing session (['\"]?)" + re.escape(key) +
+                                  r"\1 from (?:our master )?session list\b", line))
+
+
+def historical_exit(marker):
+    record = read(marker)
+    if record.get('closed') is True:
+        return True
+    key = record.get('id')
+    if not isinstance(key, str) or not re.fullmatch('[a-f0-9-]{32,40}', key):
+        return False
+    folder = marker.parent.parent
+    events = folder/'events.jsonl'
+    log = folder/'appium.log'
+    regular(events)
+    regular(log)
+    data = events.read_bytes()
+    if digest(data) != read(folder/'terminal.json').get('events'):
+        return False
+    exits = [e for e in map(json.loads, data.splitlines()) if e.get('event') == 'private_exit']
+    if len(exits) != 1 or exits[0].get('rc') != 0 or exits[0].get('no_listener') is not True:
+        return False
+    text = log.read_text()
+    lines = [line for line in text.splitlines()
+             if removal(line, key)]
+    if len(lines) != 1:
+        return False
+    tail = text.split(lines[0], 1)[1].split('--> POST /session ', 1)[0]
+    return all(term in tail for term in ('forward --remove', 'successfully closed',
+                                          'Got response with status 200'))
 
 
 def idle_queue(root):
@@ -117,14 +162,13 @@ def idle_queue(root):
             deputy = folder/'deputy.json'
             if os.path.lexists(folder/'deputy-consent.json') or os.path.lexists(deputy):
                 receipt = read(deputy)
-                check(receipt.get('status') in ('completed', 'blocked') and receipt.get('ended')
-                      and receipt.get('exit_code') == (0 if receipt['status'] == 'completed' else 2),
+                check(terminal(folder, receipt),
                       '委派未确认终态')
     check(seen, '缺原队列')
     for parent, dirs, files in os.walk(root, onerror=fail_io):
         check(not any((Path(parent)/d).is_symlink() for d in dirs), '队列目录链接')
         if 'session.private.json' in files:
-            check(read(Path(parent)/'session.private.json').get('closed') is True, '会话未确认关闭')
+            check(historical_exit(Path(parent)/'session.private.json'), '会话未确认关闭')
 
 
 def trace_idle(text):
@@ -134,14 +178,21 @@ def trace_idle(text):
           and 'Appium REST http interface listener started' in text, '日志起点或末尾不完整')
     active = None
     phase = 'idle'
+    policy_error = False
     for line in text.splitlines():
         check(not re.search(r'(?:-->|<--) POST /session(?:/)?(?:\?|$|/ )', line),
               '非标准建会日志')
         if '--> POST /session ' in line:
             check(phase == 'idle', '并发会话')
             phase = 'starting'
+            policy_error = False
+        elif phase == 'starting' and 'Encountered internal error running command: Error: policy_profile: unsupported capability' in line:
+            policy_error = True
+        elif '<-- POST /session 500 ' in line:
+            check(phase == 'starting' and policy_error and active is None, '建会失败归属未知')
+            phase = 'idle'
         elif 'session created successfully, session' in line:
-            match = re.search(r'session created successfully, session ([a-f0-9-]+)\s*$', line)
+            match = re.search(r'session created successfully, session ([a-f0-9-]+)(?: added to master session list)?\s*$', line)
             check(phase == 'starting' and match, '会话归属不明')
             active, phase = match[1], 'created'
         elif '<-- POST /session ' in line:
@@ -151,7 +202,7 @@ def trace_idle(text):
             check(phase == 'live' and f'--> DELETE /session/{active} ' in line, '删除归属不明')
             phase = 'closing'
         elif 'Removing session ' in line:
-            check(phase == 'closing' and f'Removing session {active} ' in line, '移除不明')
+            check(phase == 'closing' and removal(line, active), '移除不明')
             phase = 'removed'
         elif re.search(r'<-- DELETE /session/[^/ ]+ ', line):
             check(phase == 'removed' and f'<-- DELETE /session/{active} 200 ' in line, '退出未确认')
@@ -192,10 +243,19 @@ def token(pid):
     return [pid, info.raw[-16:].hex(), os.fsdecode(path.value)]
 
 
+def cwd_matches(pid, cwd):
+    # Name reconstruction is not authoritative on Darwin; use the kernel vnode.
+    info = cwd.stat()
+    fields = lsof('-a', '-p', str(pid), '-d', 'cwd', '-FpDi')
+    return (len(fields) == 3 and fields[0] == f'p{pid}' and fields[1].startswith('D')
+            and int(fields[1][1:], 16) == info.st_dev and fields[2] == f'i{info.st_ino}'
+            and cwd.stat().st_ino == info.st_ino and cwd.stat().st_dev == info.st_dev)
+
+
 def identity(pid, argv, cwd):
     start = token(pid)
     check(Path(start[2]).samefile(argv[0]) and
-          lsof('-a', '-p', str(pid), '-d', 'cwd', '-Fn') == [f'p{pid}', 'n'+str(cwd)] and
+          cwd_matches(pid, cwd) and
           run('/bin/ps', '-ww', '-p', str(pid), '-o', 'command=') == ' '.join(argv)
           and token(pid) == start, '启动参数、工作目录或身份不同')
     return start
@@ -212,11 +272,17 @@ def get(port, path='/api/tasks'):
         conn.close()
 
 
-def drained(data):
+def drained(data, root=None):
     check(data['active'] is None and data['deepseek'] is True, '控制台忙')
     for task in data['tasks']:
+        invalid = False
+        if root and task['deputy'].get('status') == 'invalid':
+            check(re.fullmatch('ui-[a-f0-9]{16}', task['key']), '任务编号异常')
+            folder = root/'clone-v1'/task['key']
+            receipt = read(folder/'deputy.json')
+            invalid = receipt.get('status') == 'invalid' and terminal(folder, receipt)
         check(task['status'] in {'verified', 'failed', 'blocked'} and not task['active']
-              and (not task['review_consent'] or task['deputy'].get('status') in ('completed', 'blocked')),
+              and (not task['review_consent'] or invalid or task['deputy'].get('status') in ('completed', 'blocked')),
               '任务或委派未终结')
 
 
@@ -232,11 +298,37 @@ def quiet(pid, port):
           and not run('/usr/bin/pgrep', '-P', str(pid), empty=True), '存在连接或子进程')
 
 
+def approved_bytes(p):
+    pins = {k: digest(p[k].read_bytes()) for k in ('python', 'node', 'adb', 'appium')}
+    pins['sdk_adb'] = digest((p['sdk']/'platform-tools/adb').read_bytes())
+    pins['bundle'] = inventory(p['bundle'])
+    bases = ('protected', 'dependencies', 'driver_deps', 'appium_home', 'modules')
+    allowed = tuple(p[k] for k in bases)
+    for k in bases:
+        pins[k] = inventory(p[k], allowed)
+    return pins
+
+
+def exclusive_owner(lock, pid, rows):
+    expected = [f'p{pid}', 'lW']
+    if rows == expected:
+        return
+    # Darwin lsof may omit the lock mode. Sole open FD alone is not proof.
+    check(rows == [f'p{pid}', 'l'], '锁持有者不符')
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_SHLOCK | os.O_NONBLOCK)
+    except BlockingIOError:
+        check(lsof('-Fpl', str(lock)) == rows, '锁持有者发生变化')
+        return
+    os.close(fd)
+    raise Hold('未证实原排他锁')
+
+
 class Mac:
     def __init__(self, paths):
         check(sys.platform == 'darwin' and set(paths) == PATHS, 'Mac 路径配置不完整')
         self.p = p = {k: Path(v) for k, v in paths.items()}
-        check(all(v.is_absolute() and v.resolve(strict=True) == v for v in p.values()), '路径未规范化')
+        check(all(v.is_absolute() and v.resolve(strict=True) == v for k, v in p.items() if k != 'report'), '路径未规范化')
         self.lock = p['root']/'device.lock'
         self.oldpid = p['frozen']/'service.pid'
         self.proc = {}
@@ -245,6 +337,9 @@ class Mac:
         self.scope = digest(canonical([paths, self.pins, self.inode()]))
         self.env = dict(SYSTEM, HOME=str(HOME), PYTHONNOUSERSITE='1', ANDROID_HOME=str(p['sdk']),
                         ANDROID_SDK_ROOT=str(p['sdk']), AT01_ADB=str(p['adb']))
+        for k in ('LANG', 'TMPDIR', 'USER', 'LOGNAME'):
+            if k in os.environ:
+                self.env[k] = os.environ[k]
         self.env['PATH'] = ':'.join(str(p[k].parent) for k in ('python', 'node', 'adb')) + ':' + SYSTEM['PATH']
 
     def inode(self):
@@ -257,11 +352,12 @@ class Mac:
         check(read(p['approval'], True) == self.pins, '核准记录已变更')
         check((p['bundle']/'SOURCE_COMMIT').read_text().strip() == BASE and
               p['driver'].is_relative_to(p['protected']) and p['driver'].name == 'index.js'
-              and p['appium'].is_relative_to(p['protected'])
+              and (p['appium_home']/'node_modules/appium-uiautomator2-driver/build/lib/index.js')
+              .samefile(p['driver'])
+              and any(p['appium'].is_relative_to(p[k]) for k in ('dependencies', 'modules'))
               and p['appium'].is_file() and p['driver'].is_file()
-              and p['adb'] == p['sdk']/'platform-tools/adb', '发行物不匹配')
-        pins = {k: digest(p[k].read_bytes()) for k in ('python', 'node', 'adb')}
-        pins.update({k: inventory(p[k]) for k in ('bundle', 'protected')})
+              and (p['sdk']/'platform-tools/adb').is_file(), '发行物不匹配')
+        pins = approved_bytes(p)
         check(pins == self.pins, '独立核准摘要不匹配')
         folder = p['frozen']/'workbench'
         files = [*(folder/'blind').glob('*.py'), folder/'blind/index.html',
@@ -278,8 +374,8 @@ class Mac:
             return [str(p['python']), '-B', '-m', 'workbench.blind.service', '--root', str(p['root']),
                     '--port', '8711', '--device', state['alias'], '--commit', OLD], p['frozen']
         if role == 'driver':
-            return [str(p['node']), str(p['appium']), '--address', '127.0.0.1', '--port',
-                    str(PORT[role]), '--use-drivers', 'uiautomator2', '--log-no-colors'], p['protected']
+            return [str(p['node']), './'+p['appium'].name, '--address', '127.0.0.1', '--port',
+                    str(PORT[role]), '--use-drivers', 'uiautomator2', '--log-no-colors'], p['appium'].parent
         return [str(p['python']), '-B', '-m', 'workbench', 'console', '--deepseek',
                 '--root', str(p['root']), '--port', str(PORT[role]), '--no-open'], p['bundle']
 
@@ -289,15 +385,23 @@ class Mac:
     def lock_owner(self, state, pid=None):
         check(state['inode'] == self.inode(), '锁已更换')
         rows = lsof('-Fpl', str(self.lock))
-        check(rows == ([] if pid is None else [f'p{pid}', 'lW']), '原锁归属未证实')
+        if pid is None:
+            check(not rows, '原锁未释放')
+        else:
+            exclusive_owner(self.lock, pid, rows)
+        check(self.inode() == state['inode'], '锁已更换')
 
     def log_idle(self, pid, path):
         s = regular(path, True)
         check(lsof('-a', '-p', str(pid), '-d', '1', '-Fn') == [f'p{pid}', 'n'+str(path)],
               '日志非本进程')
-        text = path.read_text()
+        text = path.read_bytes()
+        after = regular(path, True)
+        # Reading may change atime, never use it as an identity component.
+        fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
         check(abs(s.st_birthtime - int.from_bytes(bytes.fromhex(token(pid)[1])[:8], 'little')) < 5
-              and s.st_size == len(text.encode()) and path.stat() == s, '日志代次不符')
+              and s.st_size == len(text) and all(getattr(after,k) == getattr(s,k) for k in fields), '日志代次不符')
+        text = text.decode()
         trace_idle(text)
         return text
 
@@ -307,6 +411,7 @@ class Mac:
         current = [token(public), token(adb)]
         check(current[0][2] == str(self.p['node']) and current[1][2] == str(self.p['adb'])
               and current == state.setdefault('shared', current), '共享进程身份变化')
+        check(not listener(8200), '发现转发占用')
         quiet(public, 4723)
         self.log_idle(public, self.p['log'])
         idle_queue(self.p['root'])
@@ -314,6 +419,12 @@ class Mac:
     def old(self, state):
         pid = listener(8711)
         data = get(8711)
+        original = [task for f in (self.p['root']/'exploration').glob('*/task.json')
+                    if (task := read(f)).get('commit') == OLD and task.get('manifest') == data['manifest']]
+        check(original and all(t.get('device') == data['device'] for t in original),
+              '原服务与登记不符')
+        snapshot = digest(canonical(data))
+        check(state.setdefault('original', snapshot) == snapshot, '原服务登记或任务变化')
         alias = data['device']
         check(re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,47}', alias)
               and alias == state.setdefault('alias', alias)
@@ -345,7 +456,7 @@ class Mac:
               '独立服务身份发生变化')
         text = self.log_idle(pid, STORE/state['log'])
         paths = re.findall(r'^\[Appium\] Requiring driver at (.+)$', text, re.M)
-        check(len(paths) == 1 and (self.p['protected']/paths[0]).resolve(strict=True) == self.p['driver']
+        check(len(set(paths)) == 1 and (self.p['protected']/paths[0]).resolve(strict=True) == self.p['driver']
               and get(PORT['driver'], '/status')['value']['ready'] is True, '受保护驱动未确认')
         quiet(pid, PORT['driver'])
 
@@ -361,7 +472,7 @@ class Mac:
         check(not listener(8711), '原服务意外重开')
         if role == 'console':
             check(listener(PORT[role]) == state[role][0], '控制台已变更')
-            drained(get(PORT[role]))
+            drained(get(PORT[role]), self.p['root'])
             quiet(state[role][0], PORT[role])
         else:
             check(not listener(PORT['console']), '控制台未退出')
@@ -371,7 +482,7 @@ class Mac:
         self.guard(role, state)
         pid = state[role][0]
         if role == 'console':
-            drained(get(PORT[role]))
+            drained(get(PORT[role]), self.p['root'])
             self.lock_owner(state)
         elif role == 'old':
             check(get(8711)['active'] is None, '旧队列重新活动')
@@ -398,11 +509,15 @@ class Mac:
         if role == 'console':
             env['AT01_APPIUM_PORT'] = str(PORT['driver'])
         elif role == 'driver':
-            env['APPIUM_HOME'] = str(self.p['protected'])
-        path = {'old': self.p['old_log'], 'console': Path(os.devnull),
-                'driver': STORE/state['log']}[role]
+            env['APPIUM_HOME'] = str(self.p['appium_home'])
+        from contextlib import nullcontext
         try:
-            with path.open('ab' if role == 'old' else 'xb') as log:
+            output = nullcontext(subprocess.DEVNULL)
+            if role == 'driver':
+                output = (STORE/state['log']).open('xb')
+            elif role == 'old':
+                output = self.p['old_log'].open('ab')
+            with output as log:
                 child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                          stdout=log, stderr=log, start_new_session=True, close_fds=True)
         except OSError:

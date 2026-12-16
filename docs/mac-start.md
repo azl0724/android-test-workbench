@@ -13,14 +13,22 @@
 - report：已核准的无外部资源静态报告。仅看报告可只配置此项。
 - root：含原 device.lock、exploration 的工作台根；frozen：冻结服务工作目录，含原 service.pid（0600）；old_log：该服务当前标准输出及错误的同一个私有追加日志。
 - python、node、adb：原服务所用可执行文件；sdk：对应 SDK 根。Python 使用同一真实解释器路径，须与内核报告的可执行文件一致。
-- bundle：8bb228a46a25cfa9153b192d22149b5e59618cac 的原样解压包，含 SOURCE_COMMIT 及已核准 APK。不要混入运行记录。
-- protected：已独立审定的自包含受保护 APPIUM_HOME；appium、driver 分别指其内部的 Node CLI 入口和已核准 UiAutomator2 驱动 index.js。禁止指向普通未审驱动。log：原 4723 当前进程独有的完整 Appium 标准输出日志，0600，启动时新建，无轮换、无截断。
-- approval：操作者独立核准的本地摘要清单文件（0600，放在制品目录外）。仅 python、node、adb 三个可执行文件的 SHA-256，bundle、protected 两个完整目录的 inventory 摘要。目录算法：相对路径映射至文件 SHA-256 小写十六进制或内部链接的 link: 加原链接文本，按键排序、无空白、UTF-8 JSON（不转义非 ASCII）再取 SHA-256。仅在独立核验来源、入口、驱动保护、依赖和包内容后登记；启动器不自行批准。目录变化须重新审定。
+- bundle：7c1e36ff6d025e397e2c1ff8ff64003d5d498f87 的原样解压包，含 SOURCE_COMMIT 及已核准 APK。不要混入运行记录。
+- protected：已独立审定的受保护驱动根目录；appium_home：专属 APPIUM_HOME；dependencies、driver_deps、modules 分别为已核准的专属模块、驱动依赖和 Appium 发行依赖目录。appium、driver 分别指 Node CLI 入口和已核准 UiAutomator2 驱动 index.js。使用解析后的实际路径，内部链接目标也必须位于这些已登记目录。禁止指向普通未审驱动。log：原 4723 当前进程独有的完整 Appium 标准输出日志，0600，启动时新建，无轮换、无截断。
+- approval：操作者独立核准的本地摘要清单文件（0600，放在制品目录外）。由 approved_bytes 对 python、node、adb、appium 及 sdk_adb（SDK 下的 platform-tools/adb）核 SHA-256，并对 bundle、protected、appium_home、dependencies、driver_deps、modules 六个完整目录核 inventory 摘要。目录算法：相对路径映射至文件 SHA-256 小写十六进制或内部链接的 link: 加原链接文本，按键排序、无空白、UTF-8 JSON（不转义非 ASCII）再取 SHA-256。仅在独立核验来源、入口、驱动保护、依赖和包内容后登记；启动器不自行批准。目录变化须重新审定。
 
 ## 支持边界
 
-只支持固定规格：冻结 b125fa40、固定运行时清单、同一用户的回环 8711，原启动参数见 Mac.command 的 old 分支（设备别名只来自原服务并与进程比对）。环境仅 HOME、系统路径加核准的解释器/Node/ADB 所在目录、LC_ALL=C、PYTHONNOUSERSITE=1、ANDROID_HOME、ANDROID_SDK_ROOT、AT01_ADB。原服务须已使用该规格、空标准输入、同一追加日志；不读取进程环境或复制登录环境。不同启动约定或依赖额外环境的机器不适用。原 4723、5037 只核实，不接管。额外回环 14723 供专属 Appium，18711 供控制台；运行时分别追加 APPIUM_HOME、AT01_APPIUM_PORT。只使用 GET 查询服务，启动器无提交入口。专属 Appium 日志只留本机，视作私有材料。
+只支持固定规格：冻结 b125fa40、固定运行时清单、同一用户的回环 8711，原启动参数见 Mac.command 的 old 分支（设备别名只来自原服务并与进程比对）。环境仅 HOME、已有 LANG/TMPDIR/USER/LOGNAME、系统路径加核准的解释器/Node/ADB 所在目录、LC_ALL=C、PYTHONNOUSERSITE=1、ANDROID_HOME、ANDROID_SDK_ROOT、AT01_ADB。原服务须已使用该规格、空标准输入、同一追加日志；不读取进程环境或复制登录环境。不同启动约定或依赖额外环境的机器不适用。原 4723、5037 只核实，不接管。额外回环 14723 供专属 Appium，18711 供控制台；运行时分别追加 APPIUM_HOME、AT01_APPIUM_PORT。只使用 GET 查询服务，启动器无提交入口。专属 Appium 日志只留本机，视作私有材料。
 
 交接过程只锁自己的 launcher.lock。通过内核进程启动时间、可执行文件、参数、工作目录、监听、原锁 inode 和 lsof 写锁、队列及完整会话日志交叉判断。未关闭的历史会话标记、无法辨认的建会/删除或非标准日志均需先核查；不以 /status 代替退出证据。每次变更先以私有临时文件同步并原子提交 handoff.json；恢复旧服务后核对 API、进程、版本与原锁，再核 PID 记录。仅正常信号，不强杀。现有旧服务没有原子禁止新提交的接口，检查与信号之间依赖单机合作排他；不适合多操作者并发、自动拉起旧服务或存在其他提交方的环境。
 
 离线回归：python3.12 -B -m unittest discover -s tests -p test_mac_start.py -v。模拟回归不证明现场日志格式、进程签名、设备或两轮验收。
+
+
+## preview.3 现场核对规则
+
+- Darwin 的 cwd 通过 lsof 的设备号及 inode 与批准目录对照。Node 在批准的 CLI 所在目录用相对入口启动，逐项比对进程映像、出生时间和完整命令。控制台的标准流均为 DEVNULL，不在文件系统新建空设备。独立驱动实际加载记录允许同一入口重复出现，不接受多个不同路径。
+- 锁字段缺失时，只有唯一打开者与原进程吻合，且同一文件的非阻塞共享打开明确因排他锁冲突，前后持有者和文件身份一致，才通过。若意外取得共享打开立即关闭并停止；绝不取得排他设备锁。
+- 建会前 policy_profile 明确不支持能力且未见成功创建、随后对应 HTTP 500，可作为未建会记录；其他 500 或不完整生命周期停止。历史未闭合标记要求匹配原进程日志中同一会话移除、转发清理、关闭、200 和绑定事件摘要的无监听退出凭据。
+- 旧 invalid 只有已结束、退出 2、客户端退出 0、零工具事件、任务摘要匹配且独立回执完全相同才算已终结，始终不是复核成功。未知状态保留现场。
