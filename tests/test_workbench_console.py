@@ -57,7 +57,7 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.5', page)
+        self.assertIn('0.3.0-preview.6', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertEqual(json.loads(self.request('/api/tasks'))['tasks'], [])
         self.request('/', 403, Host='other.example')

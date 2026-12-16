@@ -162,3 +162,151 @@ class PickerScanTest(unittest.TestCase):
         with self.assertRaises(Blocked):
             picker_scan.scan(p)
         self.assertFalse(p.actions)
+
+
+def indexed_page(installed, window):
+    """One viewport. The first group title overlays the box as its visible sibling."""
+    root = ET.Element('hierarchy')
+    item(root, text='选择应用程序', bounds='[0,0][400,100]')
+    area = item(root, 'indexableLayout', cls='FrameLayout', bounds='[0,100][400,600]')
+    box = item(area, cls='RecyclerView', bounds='[0,100][400,600]')
+    groups = [('B', 'Beta'), ('C', 'Other')]
+    if installed:
+        groups.insert(0, ('A', LABEL))
+    y = 100
+    for index, (group, name) in enumerate(groups):
+        item(box if index else area, 'tv_label', group, bounds=f'[0,{y}][400,{y+20}]')
+        y += 20
+        row = item(box, cls='LinearLayout', bounds=f'[0,{y}][400,{y+100}]')
+        item(row, 'iv_icon', cls='ImageView', bounds=f'[20,{y+20}][80,{y+80}]')
+        item(row, 'tv_name', name, bounds=f'[100,{y+20}][290,{y+80}]')
+        item(row, 'iv_btn', cls='ImageView', clickable='true', bounds=f'[320,{y+20}][380,{y+80}]',
+             **{'content-desc': '选择'})
+        y += 100
+    for n in root.iter('node'):
+        n.attrib.update({'displayed': 'true', 'window-id': str(window)})
+        n.attrib.setdefault('clickable', 'false')
+        n.attrib.setdefault('scrollable', 'false')
+    return root
+
+
+class IndexedPickerTest(unittest.TestCase):
+    @staticmethod
+    def view(root):
+        return Fake(ET.tostring(root, encoding='unicode'))
+
+    def inventories(self):
+        before = self.view(indexed_page(False, 1))
+        after = self.view(indexed_page(True, 2))
+        prior, current = picker_scan.scan(before), picker_scan.scan(after)
+        self.assertEqual(tuple(prior), ('Beta', 'Other'))
+        self.assertEqual(tuple(current), (LABEL, 'Beta', 'Other'))
+        self.assertFalse(before.actions or after.actions)
+        return prior, current
+
+    def test_sibling_title_single_viewport_selects_exact_button(self):
+        prior, current = self.inventories()
+        reopened = self.view(indexed_page(True, 3))
+        target = picker_scan.choose(reopened, prior, current)
+        box = next(n for n in reopened.ns if n.get('class', '').endswith('RecyclerView'))
+        self.assertEqual(box[0][1].get('text'), LABEL)
+        self.assertIs(target, box[0][2])
+        self.assertEqual(target.get('resource-id'), HOST + ':id/iv_btn')
+        self.assertFalse(reopened.actions)
+
+    def test_sibling_title_cannot_use_names_alone(self):
+        prior, current = self.inventories()
+        for a, b in ((tuple(prior), current), (prior, tuple(current)), (tuple(prior), tuple(current))):
+            with self.subTest(before=type(a), after=type(b)), self.assertRaises(Blocked):
+                picker_scan.choose(self.view(indexed_page(True, 3)), a, b)
+
+    def test_sibling_title_reopen_rejects_changed_or_incomplete_tree(self):
+        prior, current = self.inventories()
+        for fault in ('missing', 'wrong_parent', 'wrong_parent_id', 'not_a', 'duplicate',
+                      'hidden', 'disabled', 'clickable', 'clipped_first', 'misaligned_title',
+                      'gap', 'scrollable', 'lost_tail', 'moved_group', 'changed_old_icon',
+                      'recent', 'wrong_name_class', 'duplicate_target'):
+            with self.subTest(fault=fault):
+                root = indexed_page(True, 3)
+                area = root[1]
+                box, header = area
+                if fault == 'missing':
+                    area.remove(header)
+                elif fault == 'wrong_parent':
+                    area.remove(header)
+                    root.append(header)
+                elif fault == 'wrong_parent_id':
+                    area.set('resource-id', HOST + ':id/other')
+                elif fault == 'not_a':
+                    header.set('text', '#')
+                elif fault == 'duplicate':
+                    area.append(ET.fromstring(ET.tostring(header)))
+                elif fault == 'hidden':
+                    header.set('displayed', 'false')
+                elif fault == 'disabled':
+                    header.set('enabled', 'false')
+                elif fault == 'clickable':
+                    header.set('clickable', 'true')
+                elif fault == 'clipped_first':
+                    box[0].set('bounds', '[0,120][400,195]')
+                elif fault == 'misaligned_title':
+                    header.set('bounds', '[1,100][400,120]')
+                elif fault == 'gap':
+                    header.set('bounds', '[0,100][400,119]')
+                elif fault == 'scrollable':
+                    box.set('scrollable', 'true')
+                elif fault == 'lost_tail':
+                    del box[-2:]
+                elif fault == 'moved_group':
+                    box[3].set('text', 'D')
+                elif fault == 'changed_old_icon':
+                    box[2][0].set('content-desc', 'Another app')
+                elif fault == 'recent':
+                    box[0].set('resource-id', HOST + ':id/ll_his_list')
+                elif fault == 'wrong_name_class':
+                    box[0][1].set('class', 'android.widget.EditText')
+                elif fault == 'duplicate_target':
+                    box[4][1].set('text', LABEL)
+                reopened = self.view(root)
+                with self.assertRaises(Blocked):
+                    picker_scan.choose(reopened, prior, current)
+
+    def test_same_names_cannot_hide_old_row_changes_during_install(self):
+        for fault in ('group', 'identity', 'missing_initial_title', 'invisible_initial_title'):
+            with self.subTest(fault=fault):
+                prior = indexed_page(False, 1)
+                if fault == 'group':
+                    prior[1][0][1].set('text', 'D')
+                elif fault == 'identity':
+                    prior[1][0][0][0].set('content-desc', 'Another app')
+                elif fault == 'missing_initial_title':
+                    prior[1].remove(prior[1][1])
+                else:
+                    prior[1][1].set('displayed', 'false')
+                with self.assertRaises(Blocked):
+                    before = picker_scan.scan(self.view(prior))
+                    after = picker_scan.scan(self.view(indexed_page(True, 2)))
+                    picker_scan.choose(self.view(indexed_page(True, 3)), before, after)
+
+    def test_consistent_but_unsafe_target_in_both_post_install_views(self):
+        for fault in ('adjacent', 'outside', 'overlap', 'overlay', 'hint', 'label_conflict', 'recent_conflict'):
+            with self.subTest(fault=fault), self.assertRaises(Blocked):
+                prior = picker_scan.scan(self.view(indexed_page(False, 1)))
+                root = indexed_page(True, 2)
+                area = root[1]
+                first = area[0][0]
+                if fault in ('adjacent', 'outside', 'overlap'):
+                    first[2].set('bounds', {'adjacent':'[320,260][380,320]',
+                                            'outside':'[80,0][100,90]',
+                                            'overlap':'[240,160][380,200]'}[fault])
+                elif fault == 'hint':
+                    area[1].set('hint', '最近')
+                elif fault == 'overlay':
+                    item(root, text='安装', clickable='true', bounds=first[2].get('bounds'))
+                else:
+                    header = ET.fromstring(ET.tostring(area[1]))
+                    area[0].insert(0, header)
+                    area[1].set('text', '最近' if fault == 'recent_conflict' else 'B')
+                    prior = tuple(prior)
+                current = picker_scan.scan(self.view(root))
+                picker_scan.choose(self.view(root), prior, current)
