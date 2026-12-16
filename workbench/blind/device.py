@@ -15,6 +15,7 @@ from .common import put as dump, read as load, sha as digest, require
 from .screen import interpret, navigation_view
 
 
+OBSERVATION_RETRY_MS = 1100
 CAPTURE_REASONS = {
     'foreground': '前台应用与目标不一致，已停止采集',
     'tree': '界面结构无法归属到单一目标应用，已停止采集',
@@ -246,7 +247,7 @@ class Phone:
                                     message='' if self.scoped else str(error)[:180]))
                 dump(log, retries)
                 self.guard()
-                time.sleep(1.1)
+                time.sleep(OBSERVATION_RETRY_MS / 1000)
         raise RuntimeError('页面采样失败')
 
     def _observe(self, launching, pending):

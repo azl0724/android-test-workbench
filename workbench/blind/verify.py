@@ -10,7 +10,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import canonical, read, require, sha, manifest
-from .device import CAPTURE_REASONS, target_tree
+from .device import CAPTURE_REASONS, OBSERVATION_RETRY_MS, target_tree
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
 from .screen import navigation_view
@@ -403,8 +403,9 @@ def _blocked_trace(folder, task):
     require(times == sorted(times), '回执顺序异常')
     # Discovery encloses the launch and any retry, inside the session. Both clocks
     # have millisecond precision, one rounded and the other truncated.
-    require(elapsed == round(elapsed, 3) and
-            (ms[-3] - ms[2] - 2)/1000 <= elapsed <= (ms[-2] - ms[1] + 2)/1000, '探索耗时异常')
+    earliest_end = ms[-3] + (OBSERVATION_RETRY_MS if retry_at else 0)
+    require(elapsed == round(elapsed, 3) and earliest_end <= ms[-2] + 2 and
+            (earliest_end - ms[2] - 2)/1000 <= elapsed <= (ms[-2] - ms[1] + 2)/1000, '探索耗时异常')
     return run
 
 

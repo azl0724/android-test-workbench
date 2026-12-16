@@ -95,6 +95,12 @@ class BlockedLaunch(unittest.TestCase):
         self.assertEqual(run['observation_retries_sha256'], sha(path.read_bytes()))
         self.assertNotIn('resampled', run['events'][0])
         self.assertEqual(self.cli().returncode, 2)
+        for seconds in (0.01, 0.9, 1.001):
+            with self.subTest(too_short=seconds):
+                self.reexport(dict(run, elapsed=seconds))
+                self.reject()
+        self.reexport(run)
+        self.assertEqual(self.cli().returncode, 2)
         path.unlink()
         self.reject()
         put(path, [dict(retry, error='RemoteError')])
