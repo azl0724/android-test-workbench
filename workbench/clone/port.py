@@ -114,7 +114,8 @@ def _complete_rows(ns):
         return []
     rows = []
     for row in lists[0]:
-        if row not in live or row.get('package') != HOST:
+        if (row not in live or row.get('package') != HOST or
+                any(n.get('resource-id') == HOST+':id/ll_his_list' for n in row.iter())):
             continue
         controls = [item.get('resource-id') for item in row.iter()
                     if item in live and item.get('package') == HOST]

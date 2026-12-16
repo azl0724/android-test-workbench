@@ -41,6 +41,26 @@ def _words(n):
     return re.sub(r'[_\W]+', ' ', re.sub(r'([a-z])([A-Z])', r'\1 \2', words))
 
 
+def row_witness(nodes, node, row, name_id):
+    """A descendant label is meaningful only inside the exact sampled card."""
+    _require(row in nodes and node in nodes and node in row.iter(), '控件不属于同帧同行')
+    labels = [n for n in row.iter() if n.get('resource-id') == name_id]
+    _require(len(labels) == 1 and labels[0] in nodes and labels[0].get('text'), '行名不唯一')
+    text = xpath_value(labels[0].get('text'))
+    terms = [f".//*[@resource-id={xpath_value(name_id)} and @text={text}]"]
+    for key in FIELDS[:3]:
+        if row.get(key):
+            terms.append(f"@{key}={xpath_value(row.get(key))}")
+    distance = 0
+    while node is not row:
+        parents = [n for n in nodes if node in list(n)]
+        _require(len(parents) == 1, '控件父级不明确')
+        node = parents[0]
+        distance += 1
+    witness = ' and '.join(terms)
+    return f'ancestor::*[{distance}][{witness}]' if distance else witness
+
+
 def _owner(parents, token, confirmation):
     """Require a narrow row/dialog containing this marker and no other object."""
     _require(isinstance(token, str) and re.fullmatch('ATW[0-9a-f]{16}', token), '缺少本轮标识')

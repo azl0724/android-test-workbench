@@ -7,13 +7,20 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from workbench.clone.fixture import Fixture
+from workbench.clone.fixture import Fixture, package_identity
 from workbench.clone.lifecycle import Blocked
 from workbench.clone.port import HOST, PROBE
 
 
 APK = b'offline test bytes'
 DIGEST = sha256(APK).hexdigest()
+
+
+def dump(pkg, app):
+    return (f'Packages:\n  Package [{pkg}] (ab):\n    appId={app}\n'
+            '    versionName=1.0\n    versionCode=1 minSdk=26\n'
+            '    User 0: installed=true hidden=false\n'
+            '      firstInstallTime=2026-01-01 00:00:00\n    User 12: installed=false')
 
 
 class FixtureTests(unittest.TestCase):
@@ -24,8 +31,9 @@ class FixtureTests(unittest.TestCase):
         self.apk.write_bytes(APK)
         self.phone = SimpleNamespace(serial='private-serial', guard=lambda: None)
         self.fixture = Fixture(self.phone, self.apk, DIGEST)
-        self.users = 'Users:\n\tUserInfo{0:Owner:c13} running'
-        self.listing = 'package:android\npackage:' + HOST
+        self.now = '2026-01-01T00:00:00'
+        self.user = '0'
+        self.listing = 'PackageName:' + HOST + ' uid:23456'
         self.installed = False
         self.uid = 10123
         self.location = '/data/app/~~random==/' + PROBE + '-more==/base.apk'
@@ -41,14 +49,23 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(argv[1:5], ['-s', 'private-serial', 'shell', '-T'])
         self.assertTrue(check and capture_output and timeout > 0)
         command = ' '.join(argv[5:])
-        if command == 'pm list users':
-            reply = self.users
-        elif command == 'am get-current-user':
-            reply = '0'
-        elif command == 'pm list packages -u --user 0':
-            reply = self.listing + ('\npackage:' + PROBE if self.installed else '')
-        elif command == 'pm list packages -U --show-versioncode --user 0 ' + PROBE:
-            reply = f'package:{PROBE} versionCode:1 uid:{self.uid}' if self.installed else ''
+        if command == 'am get-current-user':
+            reply = self.user
+        elif command == 'date +%Y-%m-%dT%H:%M:%S':
+            reply = self.now
+        elif command.startswith('cmd package resolve-activity --brief --user 0 ') and argv[-1] == PROBE:
+            reply = PROBE+'/.MainActivity'
+        elif command == 'pm list packages -u --user 0 ' + PROBE:
+            reply = 'package:' + PROBE if self.installed else ''
+        elif command == 'pm list packages -U --user 0 ' + HOST:
+            reply = self.listing
+        elif command == 'pm list packages -U --user 0 ' + PROBE:
+            reply = f'package:{PROBE} uid:{self.uid}' if self.installed else ''
+        elif command in ('dumpsys package '+HOST, 'dumpsys package '+PROBE):
+            pkg = argv[-1]
+            reply = dump(pkg, self.uid if pkg == PROBE else 23456)
+            if pkg == PROBE and not self.installed:
+                reply = 'Unable to find package: '+PROBE
         elif command == 'pm path --user 0 ' + PROBE:
             reply = 'package:' + self.location
         elif command == 'sha256sum ' + self.location:
@@ -70,6 +87,36 @@ class FixtureTests(unittest.TestCase):
             reply = 'Success'
         return subprocess.CompletedProcess(argv, 0, (reply + '\n').encode(), b'')
 
+    def test_dual_source(self):
+        listing = f'PackageName:{PROBE} uid:23456'
+        good = dump(PROBE, 23456)
+        self.assertEqual(package_identity(PROBE, '0', listing, good)[0], 23456)
+        secondary = good.replace('User 0:', 'User 10:')
+        self.assertEqual(package_identity(PROBE, '10', listing.replace('23456','1023456'),
+                                          secondary)[0], 1023456)
+        for bad in (good+ '\n    User 12: installed=false', good+ '\n'+good,
+                    good.replace('false','true'), good.replace('true','false'),
+                    good.replace('false','?'), good.replace('installed=false',''),
+                    good.replace('false','false installed=true'), good.replace(PROBE, HOST),
+                    good.replace('23456','23457'), good.replace('versionCode=1','versionCode=2')):
+            self.assertRaises(Blocked, package_identity, PROBE, '0', listing, bad)
+        for bad in (listing+'\n'+listing, listing.replace(PROBE,PROBE+'.extra'),
+                    listing.replace('23456','123456'), listing.replace('PackageName','other')):
+            self.assertRaises(Blocked, package_identity, PROBE, '0', bad, good)
+
+    def test_stale_install_generation(self):
+        self.now = '2026-01-02T00:00:00'
+        self.assertRaises(Blocked, self.fixture.install)
+        self.assertTrue(self.fixture.uncertain)
+        self.assertRaises(Blocked, self.fixture.remove)
+        self.assertEqual(self.writes, ['install'])
+
+    def test_user_switch(self):
+        self.fixture.install()
+        self.user = '12'
+        self.assertRaises(Blocked, self.fixture.remove)
+        self.assertEqual(self.writes, ['install'])
+
     def test_complete_once(self):
         f = self.fixture
         f.absent()
@@ -78,7 +125,7 @@ class FixtureTests(unittest.TestCase):
         f.check()
         f.remove()
         self.assertFalse(f.owned or f.uncertain)
-        self.assertEqual(f.receipt, dict(sha256=DIGEST, uid=10123, absent_before=True,
+        self.assertEqual(f.receipt, dict(sha256=DIGEST, uid=10123, uid_verified=True, absent_before=True,
                                          installed=True, removed=True, absent_after=True))
         for action in (f.install, f.remove):
             self.assertRaises(Blocked, action)
@@ -98,12 +145,12 @@ class FixtureTests(unittest.TestCase):
 
     def test_preflight_guards(self):
         f = self.fixture
-        self.users += '\n\tUserInfo{10:Work:30} running'
+        self.user = '?'
         self.assertRaises(Blocked, f.install)
-        self.users = self.users.split('\n\tUserInfo{10')[0]
-        self.listing = ''
+        self.user = '0'
+        listing, self.listing = self.listing, ''
         self.assertRaises(Blocked, f.install)
-        self.listing = 'package:android\npackage:' + HOST
+        self.listing = listing
         self.apk.write_bytes(b'changed')
         self.assertRaises(Blocked, f.install)
         self.assertEqual(self.writes, [])

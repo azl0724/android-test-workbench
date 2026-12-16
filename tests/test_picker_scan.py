@@ -31,7 +31,7 @@ def page(*names, section='A', history=False, scroll=False, cut=False, offset=0):
         row = item(box, cls='LinearLayout', bounds=f'[0,{y}][400,{y+100}]')
         item(row, 'iv_icon')
         item(row, 'tv_name', name)
-        item(row, 'iv_btn', clickable='true')
+        item(row, 'iv_btn', cls='ImageView', clickable='true', **{'content-desc': '选择'})
         y += 100
     if cut:
         item(item(box, bounds='[0,598][400,600]'), 'tv_name', 'Tail')
@@ -115,6 +115,36 @@ class PickerScanTest(unittest.TestCase):
                     page('Alpha', LABEL).replace('iv_icon"', 'iv_icon" clickable="true"')):
             with self.assertRaises(Blocked):
                 picker_scan.choose(Fake(xml), ('Alpha',), ('Alpha', LABEL))
+
+    def test_nested_target_and_clickable_row(self):
+        root = ET.fromstring(page(LABEL, 'Beta', history=True))
+        row = root[1][-2]
+        row.set('clickable', 'true')
+        label = row[1]
+        row.remove(label)
+        item(row, cls='LinearLayout').append(label)
+        before, after = ('Beta',), (LABEL, 'Beta')
+        def choose():
+            return picker_scan.choose(Fake(ET.tostring(root, encoding='unicode')), before, after)
+        self.assertTrue(choose().get('resource-id').endswith('/iv_btn'))
+        row[1].set('content-desc', '删除')
+        self.assertRaises(Blocked, choose)
+        row[1].set('content-desc', '选择')
+        row[1].set('enabled', 'false')
+        self.assertRaises(Blocked, choose)
+
+    def test_fine_drag_and_stable_end(self):
+        clipped = page('Alpha', 'Beta', scroll=True, cut=True)
+        bottom = page('Alpha', 'Beta', 'Tail', scroll=True, offset=-20)
+        p = Fake(clipped, clipped, bottom)
+        self.assertEqual(picker_scan.scan(p), ('Alpha', 'Beta', 'Tail'))
+        self.assertLessEqual(len(p.actions), 4)
+        for item in p.actions:
+            moves = [a['y'] for a in item[2]['actions'][0]['actions'] if a['type']=='pointerMove']
+            self.assertTrue(100 < moves[1] < moves[0] < 600)
+        for bad in (page('Alpha', 'Alpha'), page('Alpha', 'Beta', offset=10),
+                    page('Alpha', 'Beta', section='B', offset=-10)):
+            self.assertRaises(Blocked, picker_scan.scan, Fake(clipped, bad))
 
     def test_stale_before_drag(self):
         p = Fake(page('Alpha', scroll=True))
