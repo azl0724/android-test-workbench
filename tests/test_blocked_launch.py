@@ -122,6 +122,25 @@ class BlockedLaunch(unittest.TestCase):
         self.reexport(run)
         self.reject()
 
+    def test_drift_has_only_ordered_anonymous_categories_once_per_rejection(self):
+        self.build('drift,drift')
+        run = read(self.folder/'run.json')
+        event, = run['events']
+        self.assertEqual(event['drift_checks'], [['unknown'], ['unknown']])
+        event['drift_checks'] = [['shape'], ['control', 'text', 'policy']]
+        self.reexport(run)
+        self.assertIn('界面结构 / 控件状态、文字、动作、定位或限制', (self.folder/'report.html').read_text())
+        self.assertEqual(self.cli().returncode, 2)
+        for value in (None, [], [['unknown']], [['text'], ['text'], ['text']],
+                      [[], ['text']], [['shape', 'unknown'], ['policy']],
+                      [['title-private-secret'], ['text']], [['policy', 'shape'], ['text']],
+                      [['text', 'text'], ['control']], [['control'], [False]]):
+            with self.subTest(value=value):
+                event['drift_checks'] = value
+                self.reexport(run)
+                self.assertNotIn(b'title-private-secret', (self.folder/'report.html').read_bytes())
+                self.reject()
+
     def test_drift_requires_resample_and_both_stability_waits(self):
         self.build('drift,drift')
         run = read(self.folder/'run.json')
@@ -228,6 +247,7 @@ class BlockedLaunch(unittest.TestCase):
         events = run['events']
         for i in (0, run['actions']):
             events[i]['resampled'] = True
+            events[i]['drift_checks'] = [['text']]
         trace.export(run)
         self.assertTrue(verify(trace.folder)['minimum_met'])
         for index, key, value in ((0, 'resampled', 1), (0, 'stage', '重访'),

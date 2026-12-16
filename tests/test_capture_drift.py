@@ -134,6 +134,47 @@ class CaptureDrift(unittest.TestCase):
         self.assertNotIn('partial', self.run_data)
         self.check_no_discarded_data()
 
+    def test_t009_anonymous_counterexamples_at_the_actual_capture_boundary(self):
+        # Every case goes through the real foreground, tree, policy and PNG checks.
+        # Source and screenshot are synthetic and not extracted from a prior task.
+        base = page('帮助')
+        def changed(before, after):
+            while True:
+                yield after if '/screenshot' in self.calls else before
+
+        for category, before, after, field in (
+            ('button', base, base.replace('enabled="true"', 'enabled="false"'), 'control'),
+            ('risk', page('确认支付'), base, 'policy'),
+            ('ordinary time', page('取件时间 13:00'), page('取件时间 14:00'), 'text'),
+            ('scroll', base, base.replace('class="Button"', 'class="Button" scrollable="true"'), 'shape'),
+            ('accessibility', base, base.replace('class="Button"', 'class="Button" content-desc="支付"'), 'description'),
+            ('clickable', base, base.replace('clickable="true"', 'clickable="false"'), 'shape'),
+        ):
+            with self.subTest(category=category):
+                self.calls.clear()
+                self.sources = changed(before, after)
+                with self.assertRaises(OutsideTarget) as error:
+                    self.phone.observe(launching=True)
+                self.assertEqual(error.exception.code, 'drift')
+                self.assertIn(field, error.exception.changes)
+                self.assertEqual(self.calls.count('/screenshot'), 1)
+                self.assertNotIn('/execute/sync', self.calls)
+                self.check_rejected()
+
+        # Different valid renderings do not prove a change in the UI tree.
+        # Countdown normalization also remains narrower than arbitrary time values.
+        for before, after in ((base, base), (page('剩余 8 秒'), page('剩余 7 秒'))):
+            views = []
+            for image in (PNG, DISCARDED_PNG):
+                self.calls.clear()
+                self.first_png = image
+                self.sources = changed(before, after)
+                observed, _, data, _ = self.phone.observe(launching=True)
+                self.assertEqual(data, image)
+                self.assertNotIn('/execute/sync', self.calls)
+                views.append(observed.state)
+            self.assertEqual(views[0], views[1])
+
     def test_drift_recaptures_only_the_pair_and_never_relaunches(self):
         self.sources = iter(INITIAL + [DRIFT] + [STABLE] * 3)
         self.engine.discover()
@@ -142,6 +183,8 @@ class CaptureDrift(unittest.TestCase):
         self.assertEqual(self.calls.count('/source'), 10)
         event, = self.run_data['events']
         self.assertIs(event['resampled'], True)
+        self.assertIn('text', event['drift_checks'][0])
+        self.assertEqual(len(event['drift_checks']), 1)
         self.assertIs(read(self.root/'run.json')['events'][0]['resampled'], True)
         frame, = self.run_data['frames']
         self.assertEqual(frame['name'], event['after'])
@@ -169,6 +212,9 @@ class CaptureDrift(unittest.TestCase):
 
     def test_second_drift_drops_both_pairs(self):
         self.check_second_rejected(DRIFT, 'drift')
+        checks = self.run_data['events'][0]['drift_checks']
+        self.assertEqual(len(checks), 2)
+        self.assertTrue(all('text' in row for row in checks))
 
     def test_barrier_on_second_attempt_drops_both_pairs(self):
         self.check_second_rejected(BARRIER, 'post_barrier')

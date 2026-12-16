@@ -89,7 +89,10 @@ class Engine:
             if not (launching and getattr(self.phone, 'scoped', False)
                     and event.get('session_start') is True and event.get('kind') == 'launch'
                     and 'error' not in event and 'resampled' not in event
-                    and exc.code == 'drift' and not exc.retry_spent):
+                    and exc.code == 'drift'):
+                raise
+            event['drift_checks'] = [list(exc.changes)]
+            if exc.retry_spent:
                 raise
             try:
                 self.budget()
@@ -97,7 +100,12 @@ class Engine:
                 raise OutsideTarget('drift') from None
         event['resampled'] = True
         self.save()
-        return self.phone.observe(after_drift=True)
+        try:
+            return self.phone.observe(after_drift=True)
+        except OutsideTarget as exc:
+            if exc.code == 'drift':
+                event['drift_checks'].append(list(exc.changes))
+            raise
 
     def capture(self, launching=False):
         name = 'frame-%04d' % (len(self.run['frames'])+1)

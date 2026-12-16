@@ -14,7 +14,7 @@ from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION
                      OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
-from .screen import navigation_view
+from .screen import DRIFT_CATEGORIES, navigation_view
 
 
 def _check_submission(folder, task):
@@ -80,6 +80,28 @@ def _check_retries(folder, run):
     require(cursor == len(retries), '存在多余只读重试')
 
 
+def _has_checks(value):
+    if isinstance(value, dict):
+        return 'drift_checks' in value or any(_has_checks(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_checks(v) for v in value)
+    return False
+
+
+def _drift_checks(event, *, last_drift=False):
+    count = int(event.get('resampled') is True) + int(last_drift)
+    if not count:
+        require('drift_checks' not in event, '无关的首屏差异记录')
+        return []
+    checks = event.get('drift_checks')
+    require(isinstance(checks, list) and len(checks) == count, '首屏差异记录数量不符')
+    for row in checks:
+        require(isinstance(row, list) and row and
+                row == [key for key in DRIFT_CATEGORIES if key in row] and
+                ('unknown' not in row or len(row) == 1), '首屏差异类别异常')
+    return checks
+
+
 def _check_frames(folder, task, run):
     names = ['frame-%04d' % n for n in range(1, len(run['frames'])+1)]
     require(names and [f['name'] for f in run['frames']] == names and
@@ -105,12 +127,15 @@ def _check_frames(folder, task, run):
     # A launch always refreshes the source. All other events continue the same trace.
     cursor = 0
     receipts = read(folder/'actions.json')
+    require((folder/'actions.json').read_bytes() == canonical(receipts)
+            and not _has_checks(receipts), '原始动作回执格式或差异字段异常')
     require(len(receipts) == len(run['events']), '动作回执数量不符')
     for i, (event, receipt) in enumerate(zip(run['events'], receipts)):
         require('resampled' not in receipt and ('resampled' not in event or
                 (event['resampled'] is True and event.get('session_start') is True
                  and event['kind'] == 'launch' and (event['stage'] == '探索' if i == 0
                  else re.fullmatch('C[0-9]{4}', event['stage'])))), '仅允许会话首次启动补采一次')
+        _drift_checks(event)
         require(event['kind'] == receipt['action'] and not event.get('error') and
                 receipt.get('acknowledged') is True and receipt.get('sent_at') and
                 receipt.get('ended_at'), '缺少已确认的设备动作')
@@ -327,6 +352,17 @@ def verify(folder):
     explore = task.get('profile') == 'explore'
     if explore or folder.name.startswith('ex-'):
         _check_submission(folder, task)
+        # A later duplicate JSON key must not hide a private or misplaced value.
+        require((folder/'run.json').read_bytes() == canonical(run)
+                and (folder/'task.json').read_bytes() == canonical(task)
+                and not _has_checks(task)
+                and not _has_checks({k:v for k,v in run.items() if k != 'events'})
+                and all(not _has_checks({k:v for k,v in e.items() if k != 'drift_checks'})
+                        for e in run['events']), '首屏差异归属或记录格式异常')
+        for name in ('submission.json', 'session.private.json', 'inputs.json', 'frozen.json', 'cases.json'):
+            raw = (folder/name).read_bytes()
+            value = json.loads(raw)
+            require(canonical(value) == raw and not _has_checks(value), '附属证据格式或首屏差异归属异常')
         _check_retries(folder, run)
         require(run['phase'] == task.get('phase', '完成') == '完成' and 'error' not in run
                 and 'capture_code' not in run and {'capture_code', 'observation_retries_sha256'}.isdisjoint(task)
@@ -398,6 +434,9 @@ def _blocked_trace(folder, task):
                   before=None, source=None, at=event['at'])
     if 'resampled' in event:
         launch['resampled'] = True
+    checks = _drift_checks(event, last_drift=run['capture_code'] == 'drift')
+    if checks:
+        launch['drift_checks'] = checks
     first = dict(phase='自主探索', cleanup='confirmed', at=session['at'], alias=session['alias'])
     elapsed = run['elapsed']
     expected = dict(blank(), events=[launch], sessions=[first], actions=1, phase='受阻',

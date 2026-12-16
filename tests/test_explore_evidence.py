@@ -114,6 +114,51 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify(self.folder)
 
+    def test_drift_keys_cannot_be_duplicated_or_move_outside_launch(self):
+        self.build()
+        run = self.run_data
+        run['events'][0].update(resampled=True, drift_checks=[['text']])
+        self.export(run)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+        path = self.folder / 'run.json'
+        raw = path.read_bytes().replace(b'"drift_checks":', b'"drift_checks":[["secret"]],"drift_checks":')
+        put(path, raw)
+        self.task['artifacts']['run.json'] = sha(raw)
+        put(self.folder/'task.json', self.task)
+        with self.assertRaises(RuntimeError):
+            verify(self.folder)
+        for obj in (run, self.task, run['frames'][0]):
+            obj['drift_checks'] = [['shape']]
+            self.export(run)
+            with self.assertRaises(RuntimeError):
+                verify(self.folder)
+            obj.pop('drift_checks')
+        self.export(run)
+        receipts = self.folder / 'actions.json'
+        put(receipts, receipts.read_bytes().replace(b'{', b'{"drift_checks":[["secret"]],', 1))
+        with self.assertRaises(RuntimeError):
+            verify(self.folder)
+
+    def test_drift_keys_cannot_be_copied_to_auxiliary_records(self):
+        self.build()
+        for name in ('submission.json', 'session.private.json', 'cases.json', 'inputs.json', 'frozen.json'):
+            with self.subTest(name=name):
+                path = self.folder / name
+                saved = path.read_bytes()
+                task = deepcopy(self.task)
+                put(path, dict(read(path), extra={'drift_checks':[['unknown']]}))
+                digest = sha(path.read_bytes())
+                if name == 'submission.json':
+                    task['submission_sha256'] = digest
+                if name in task['artifacts']:
+                    task['artifacts'][name] = digest
+                put(self.folder/'task.json', task)
+                with self.assertRaisesRegex(RuntimeError, '附属证据'):
+                    verify(self.folder)
+                put(path, saved)
+                put(self.folder/'task.json', self.task)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+
     def test_transport_retries_bound_to_distinct_non_resampled_frames(self):
         self.build()
         run = self.run_data

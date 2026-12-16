@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .common import put as dump, read as load, sha as digest, require
-from .screen import interpret, navigation_view
+from .screen import DRIFT_CATEGORIES, drift_categories, interpret, navigation_view
 
 
 LAUNCH_WAIT_MS = 1350
@@ -34,7 +34,13 @@ CAPTURE_REASONS = {
 class OutsideTarget(RuntimeError):
     """Only a fixed category may cross the sample's privacy boundary."""
 
-    def __init__(self, code='invalid'):
+    def __init__(self, code='invalid', *, changes=()):
+        self.changes = ('unknown',)
+        if code == 'drift' and isinstance(changes, tuple) and changes:
+            # Reconstruct using trusted constants. No input value reaches the log.
+            fixed = tuple(key for key in DRIFT_CATEGORIES if key in changes)
+            if changes == fixed and 'unknown' not in fixed:
+                self.changes = fixed
         self.code = code if code in CAPTURE_REASONS else 'invalid'
         self.retry_spent = True
         super().__init__(CAPTURE_REASONS[self.code])
@@ -400,7 +406,7 @@ class Phone:
             if not valid_screenshot(png):
                 raise OutsideTarget()
             if fresh.state != view.state:
-                raise OutsideTarget('drift')
+                raise OutsideTarget('drift', changes=drift_categories(view, fresh))
         else:
             png = base64.b64decode(encoded, validate=True)
             require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
