@@ -1,5 +1,22 @@
 {
   "version": "clone-v1",
+  "operator": {
+    "version": "0.2.0-preview.1",
+    "profile": "paired",
+    "queue": "root/clone-v1/<key>, shared root/device.lock and queue.lock, explicit paired submission, no historical import, FIFO, no automatic retry",
+    "entry": "python3 -m workbench console --root ROOT",
+    "status": "研发候选。旧的跨任务成绩不得计入本版。",
+    "acceptance": "同一任务与工作台构建、APK、设备及应用版本，first 和 replay 分别全新安装、执行 L01–L11、卸载，独立会话和随机值。每轮完成清理才允许后续操作。22 组前后 XML 和 PNG 与断言重新核验，独立审查。",
+    "api": {
+      "queue": "enqueue(root, key, profile=\"paired\"), work(root, only=key)",
+      "ui": "workbench.console.main(argv=None), --root <existing> --port 0 [--no-open]",
+      "progress": "progress.json {stage:first|replay,step:L01..L11,state:running|passed|blocked|failed,counts:{first:int,replay:int},frames:int}. task.json includes profile, build, apk_sha256, phase, status, restored, cleanup, error?, exit_code, artifacts.",
+      "port": "paired_port.PairedPort(phone,capture,fixture) with .perform(op,token), .session, .dirty, .input_dirty, .inventory, .original, .required_baseline and lifecycle.run semantics; home scans absent, installs then reads original. Queue removes only after restoration.",
+      "picker": "picker_scan.scan(port) -> tuple[str,...] ordered inventory starting at top, choose(port,before,after) from reopened top -> unique actionable Element in port.ns. port._sample() refreshes .view .ns .proof.",
+      "fixture": "fixture.Fixture(phone, apk_path, expected_sha) with absent(), install(), check(), remove() returning normally only on proof, .owned bool, .uncertain bool, .receipt dict with sha256,uid,absent_before,installed,removed,absent_after. No replacement, only workbench-owned install.",
+      "reports": "features.xlsx, cases.json, report.html via clone.report, frames.json, sessions.json, evidence.json; no credit for past or fixture results."
+    }
+  },
   "target": {
     "package": "com.pengyou.cloneapp",
     "app_version": "4.1.0",
