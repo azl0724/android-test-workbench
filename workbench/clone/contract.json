@@ -1,7 +1,7 @@
 {
   "version": "clone-v1",
   "operator": {
-    "version": "0.2.0-preview.2",
+    "version": "0.2.0-preview.3",
     "profile": "paired",
     "collaboration": {
       "version": "codex-deputy-v1",
@@ -13,7 +13,7 @@
     },
     "queue": "root/clone-v1/<key>, shared root/device.lock and queue.lock, explicit paired submission, no historical import, FIFO, no automatic retry",
     "entry": "python3 -m workbench console --root ROOT",
-    "status": "已接入本机工作台，原机同任务双轮待验。旧的跨任务成绩不得计入本版。",
+    "status": "前版 8bb228a4 经原机控制台同一任务双轮各 11/11，57 和 58 对原件，业务退出 0。客户端一次自动返回，因顿号被旧规则拒收，联合退出 2。新版本独立验收，不导入历史成绩。",
     "enrollment": "只读核对 B-01 的原机绑定和版本。未找到唯一登记时不建会话，不导入旧成绩。",
     "verify_console": "python3 -B -m workbench.clone.pair_verify --console \"$ROOT/clone-v1/$KEY\"",
     "limitations": "当前仅支持指定版本、跨轮相同宿主 UID、唯一安装归属及完整可读的首页和任务列表。机型、弹窗、选取页和停止控件仍须原机核验。",

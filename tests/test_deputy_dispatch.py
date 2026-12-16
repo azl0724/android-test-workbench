@@ -100,15 +100,28 @@ class ReviewFlow(unittest.TestCase):
         rec = read(folder/'deputy.json')
         self.assertEqual(rec['result'], self.sample)
         self.assertEqual(rec['usage']['total_tokens'], 234)
+        self.assertEqual(rec['usage_check'], 'consistent')
         self.assertEqual((rec['model_source'],rec['tool_calls'],rec['client_exit'],rec['http_status']),
                          ('client_config',0,0,None))
         self.assertFalse(client.call_args.kwargs['cwd'].exists())
         self.assertEqual(deputy.verify(folder), 0)
         self.assertNotIn('private-ignored', str(rec))
 
+    def test_mismatched_usage_is_reported_without_modifying_provider_counts(self):
+        sample = dict(prompt_tokens=19, completion_tokens=8, total_tokens=42)
+        result = deputy._metadata(dict(model='deepseek-flash', http_status=None, tool_calls=0,
+            route=deepseek.CLIENT, model_source='client_config', client_exit=0,
+            usage=sample, response_sha256='a'*64))
+        self.assertEqual(result['usage_check'], 'unreconciled')
+        self.assertEqual(result['usage'], sample)
+
     def test_mac_reject_tools_extra_final_or_failed_response(self):
         final = dict(type='final', reason=dict(kind='completed'), text='{}')
         for events in ([dict(type='tool_call'), final], [final, final],
+                       [dict(type='status',phase='tool_call'), final],
+                       [dict(type='status',event='tool_call'), final],
+                       [final, dict(type='error')],
+                       [dict(type='status',phase='step_start',toolCalls=[{'id':1}]), final],
                        [dict(final, reason=dict(kind='failed'))],
                        [dict(type='status',phase='step_end')]*2 + [final]):
             with self.assertRaises(ValueError):

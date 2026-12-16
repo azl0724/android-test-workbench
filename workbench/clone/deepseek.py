@@ -54,7 +54,11 @@ def _client_answer(raw):
             continue
         event = json.loads(line)
         kind = event.get('type', event.get('event'))
-        if not isinstance(kind, str) or 'tool' in kind.lower() or event.get('tool_calls'):
+        names = [event[k] for k in ('type', 'event', 'phase') if k in event]
+        if (not isinstance(kind, str) or event.get('event', kind) != kind or
+                any(not isinstance(k, str) or 'tool' in k.lower() or 'error' in k.lower()
+                    or k.lower() in ('failed','failure','cancelled') for k in names)
+                or event.get('tool_calls') or event.get('toolCalls') or event.get('error')):
             raise ValueError
         if kind == 'final':
             finals.append(event)

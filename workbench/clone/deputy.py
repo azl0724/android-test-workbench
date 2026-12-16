@@ -64,7 +64,12 @@ def _metadata(response):
     usage = {k:v for k,v in response['usage'].items()
              if k in ('prompt_tokens','completion_tokens','total_tokens')
              and type(v) is int and 0 <= v <= 10**8}
-    return dict(model=model, route=route, usage=usage, http_status=response['http_status'], **origin,
+    usage_check = 'unknown'
+    if len(usage) == 3:
+        equal = usage['prompt_tokens'] + usage['completion_tokens'] == usage['total_tokens']
+        usage_check = 'consistent' if equal else 'unreconciled'
+    return dict(model=model, route=route, usage=usage, usage_check=usage_check,
+                http_status=response['http_status'], **origin,
                 response_sha256=response['response_sha256'])
 
 

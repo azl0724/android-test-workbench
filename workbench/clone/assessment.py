@@ -128,7 +128,7 @@ def prompt(facts):
         'unknown表示无记录，不能当作失败或成功。禁止宣称已验证、验收结论或确定原因。'
         '不要使用工具、命令、标识、地址或提出任何操作。仅输出一个四字段JSON对象。'
         'focus原样复制步骤号。diagnosis说明待核实的风险，counterexample用若或可能提出假设，'
-        'check只说明可对照哪些已有证据。后三项各用六至一百个汉字，仅用中文逗号句号，'
+        'check只说明可对照哪些已有证据。后三项各用六至一百个汉字，仅用中文逗号顿号句号，'
         '不含编号、数字或外文。用需要、若、对照分别开头，避免使用通过、已完成、命令、'
         '标识符、删除、清除、卸载、安装、权限等文字。只说已有记录可观察的差异。'
         '严格使用如下四个英文键名，值按实际步骤填写。'
@@ -156,8 +156,8 @@ def validate(facts, answer):
         raise ValueError('分析字段或步骤不符')
     for key in fields:
         text = answer[key]
-        if (type(text) is not str or not re.fullmatch('[一-鿿，。]{6,100}', text)
-                or len(set(text) - set('，。')) < 4 or _FORBIDDEN.search(re.sub('[，。]', '', text))):
+        if (type(text) is not str or not re.fullmatch('[一-鿿，、。]{6,100}', text)
+                or len(set(text) - set('，、。')) < 4 or _FORBIDDEN.search(re.sub('[，、。]', '', text))):
             raise ValueError('分析文本不合规')
     if (not re.search('可能|风险|需|疑|缺|尚|不足|难以|无法|待|未|不明|受阻|失败|不一致|不确定', answer['diagnosis'])
             or len({answer[k] for k in fields}) != 3

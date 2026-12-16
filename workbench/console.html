@@ -47,7 +47,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #review{overflow-wrap:anywhere}#review p{white-space:pre-wrap}
 #reviewMeta{font-size:13px;margin-top:8px}
 </style>
-<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.2　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.3　研发候选</small><span id="live">正在连接</span></div></header>
 <main>
 <aside>
 <section>
@@ -165,8 +165,9 @@ function render(){
  if(received)$('receipt').append(link('deputy.json','↓ deputy.json',true))
  $('reviewDetails').hidden=!received
  $('reviewMeta').replaceChildren(...[
-   ['开始',d.started],['结束',d.ended],['耗时（毫秒）',d.elapsed_ms],[d.model_source==='client_config'?'客户端配置模型':'接口返回模型',d.model],['客户端退出码',d.client_exit],['工具调用',d.tool_calls],
-   ['路径',d.route],['HTTP',d.http_status],['用量',JSON.stringify(d.usage)],['复核退出码',d.exit_code],
+   ['开始',d.started],['结束',d.ended],['耗时（毫秒）',d.elapsed_ms],[d.model_source==='client_config'?'客户端配置模型':'接口返回模型',d.model],['客户端退出码',d.client_exit],['客户端所报工具事件',d.tool_calls],
+   ['路径',d.route],['HTTP',d.http_status],['原始用量',JSON.stringify(d.usage)],
+   ['用量核对',d.usage_check==='unreconciled'?'分项和总数不一致，保留原记录，不估算费用':d.usage_check==='consistent'?'分项与总数一致':'缺少用量数据'],['复核退出码',d.exit_code],
    ['输入 SHA-256',d.input_sha256],['输出 SHA-256',d.output_sha256]
  ].map(([k,v])=>node('div',k+'　'+(v??'—'))))
  const files=t.artifacts||[]

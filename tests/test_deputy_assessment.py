@@ -97,7 +97,9 @@ class TestAssessment(unittest.TestCase):
                       counterexample='若原有条目未展示，可能误判基线',
                       check='对照首页和任务清单记录')
         self.assertEqual(assessment.validate(data, answer), answer)
-        for invalid in (None, {}, dict(answer, focus='L03'), dict(answer, extra=True),
+        with_list = dict(answer, check='对照重开前后的标记、原应用记录、两轮清理记录。')
+        self.assertEqual(assessment.validate(data, with_list), with_list)
+        for invalid in (None, {}, dict(answer, check='对照记录后转、账充值'), dict(answer, focus='L03'), dict(answer, extra=True),
                         dict(answer, diagnosis='全部通过无需复核'),
                         dict(answer, diagnosis='需要处理，问题已经解决'),
                         dict(answer, check='对照记录后请付款购买会员'),
