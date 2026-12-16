@@ -1,0 +1,302 @@
+"""Synthetic adapter tests. No device, fixture installation, or historical results."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
+
+from workbench.clone import paired_port as pp, pair_verify
+from workbench.clone.lifecycle import Blocked, run
+
+TOKEN = 'ATW' + 'a' * 16
+NAME = pp.LABEL + '(1)'
+
+
+def node(key='', text='', *children, role='TextView', enabled=True, package=pp.HOST):
+    n = ET.Element('node', {'package': package, 'class': 'android.widget.' + role,
+                   'text': text, 'resource-id': key, 'enabled': str(enabled).lower(),
+                   'clickable': 'true' if role == 'Button' else 'false'})
+    n.extend(children)
+    return n
+
+
+def screen(*children):
+    return [item for n in children for item in n.iter()]
+
+
+def card(name, task=False):
+    label = node(pp.NAME, name)
+    if task:
+        action = node(pp.H+'tv_btn', '停止', role='Button')
+        return node(pp.H+'ll_main', '', node('', '', label), action, role='LinearLayout')
+    icon = node(pp.H+'iv_logo', role='ImageView')
+    icon.attrib.update({'clickable': 'true', 'long-clickable': 'true'})
+    return node(pp.H+'ll_main', '', node('', '', icon, role='FrameLayout'), label,
+                role='LinearLayout')
+
+
+def config():
+    ok = node(pp.H+'tv_btn_ok', '克隆')
+    ok.set('clickable', 'true')
+    return screen(node(pp.H+'et_name', NAME, role='EditText'), node('', '名称'),
+                  node('', '图标'), node(pp.H+'iv_btn_clear_name'), node(pp.H+'iv_icon'),
+                  node(pp.H+'tv_btn_select_icon', '选择图标'), ok)
+
+
+def menu():
+    item = node(pp.H+'ll_btn_delete', '', node('', '删除'), role='LinearLayout')
+    item.set('clickable', 'true')
+    return screen(node(pp.H+'fl_main', '', node(pp.H+'iv_logo'), node(pp.H+'ll_menu', '', item)))
+
+
+def dialog(changed=False):
+    msg = '删除全部分身' if changed else '这将删除CloneApp中应用的所有数据,并且无法恢复。'
+    cancel = node(pp.H+'tv_btn_cancel', '取消')
+    ok = node(pp.H+'tv_btn_del', '删除')
+    for n in (ok, cancel):
+        n.set('clickable', 'true')
+    buttons = node('', '', cancel, ok, role='RelativeLayout')
+    return screen(node('', '', node('', '警告'), node('', msg), buttons, role='LinearLayout'))
+
+
+def home(*items):
+    return screen(node(pp.ADD, role='Button'), node(pp.H + 'btn_menu', role='Button'),
+                  *(card(x) for x in items))
+
+
+def fixture(pid, marker='EMPTY', status='READY', entered='', package=pp.HOST):
+    fields = [node(pp.P + key, text, role=role, enabled=enabled, package=package)
+              for key, text, role, enabled in [
+                  ('process_id', pid * 32, 'TextView', True),
+                  ('marker', marker, 'TextView', True),
+                  ('status', status, 'TextView', True),
+                  ('input', entered, 'EditText', True),
+                  ('save', 'Save', 'Button', marker == 'EMPTY'),
+                  ('clear_marker', 'Clear matching test marker', 'Button',
+                   status == 'READY' and marker != 'EMPTY')]]
+    return screen(node('', '', *fields, role='LinearLayout', package=package))
+
+
+class Replay(pp.PairedPort):
+    """Feed deterministic frames through the real lifecycle and state machine."""
+
+    def __init__(self, folder, *, stale=False, changed=False, lost=False):
+        phone = Mock(folder=folder, details={'session_alias': 'test'})
+        super().__init__(phone, None, Mock())
+        phone.front.side_effect = lambda: self.view.front
+        self.events = []
+        self.marker = 'ATW' + 'b' * 16 if stale else 'EMPTY'
+        self.changed, self.lost = changed, lost
+        self.frames = 0
+        self.page = home('other')
+
+    def _sample(self, package=pp.HOST):
+        self.view = SimpleNamespace(front=package)
+        self.ns = self.page
+        self.frames += 1
+        self.proof = dict(name=str(self.frames), xml='0' * 64, png='1' * 64)
+        return self.ns
+
+    def _activate(self, package):
+        self.page = (fixture('1', package=pp.PROBE) if package == pp.PROBE
+                     else home('other', NAME) if self._owned else home('other'))
+        return self._sample(package)
+
+    def _return(self):
+        self.page = home('other', NAME) if self._owned else home('other')
+        self._sample()
+
+    def _act(self, n, mode='tap', value=None):
+        key = n.get('resource-id')
+        self.events.append(key)
+        if key == pp.ADD:
+            row = node('', '', node(pp.NAME, pp.LABEL), node(pp.H+'iv_icon'),
+                       node(pp.H+'iv_btn', role='Button'))
+            self.page = screen(node('', '选择应用程序'), node('', '', row, role='RecyclerView'))
+        elif key == pp.P + 'input':
+            self.page = fixture('3' if self._saved else '2', self.marker, entered=value)
+        elif key == pp.P + 'save':
+            self.marker = TOKEN
+            self.page = fixture('2', TOKEN, 'SAVED', TOKEN)
+        elif key == pp.H + 'btn_menu':
+            self.page = screen(node(pp.H + 'll_task', '任务管理'))
+        elif key == pp.H + 'll_task':
+            self.page = screen(node('', '任务管理'), card(NAME, True) if self._owned else node('', '暂无任务'))
+        else:
+            raise AssertionError(key)
+        self._sample()
+
+    def _click(self, n, action, row=None, long=False):
+        self.events.append(action)
+        if action == 'select':
+            self.page = config()
+        elif action == 'create':
+            self.dirty = True
+            self.page = home('other', NAME)
+            if self.lost:
+                raise TimeoutError()
+        elif action == 'open_clone':
+            self.page = fixture('3' if self._saved else '2', self.marker)
+        elif action == 'stop':
+            self.page = screen(node('', '任务管理'), node('', '暂无任务'))
+        elif action == 'clear_marker':
+            self.page = fixture('3', status='CLEARED')
+        elif action == 'long_press':
+            self.page = menu()
+        elif action == 'delete':
+            self.page = dialog(self.changed)
+        elif action == 'confirm_delete':
+            self.page = home('other')
+        else:
+            raise AssertionError(action)
+        self._sample()
+
+
+class PairedTests(unittest.TestCase):
+    def execute(self, **options):
+        with TemporaryDirectory() as tmp, patch.object(pp.picker_scan, 'scan',
+                side_effect=[('other',), (pp.LABEL, 'other')]), patch.object(
+                pp.picker_scan, 'choose', side_effect=lambda port, *args:
+                pp.by_id(port.ns, pp.H + 'iv_btn')):
+            port = Replay(Path(tmp), **options)
+            cases = run(port, TOKEN)
+            return port, cases
+
+    def test_complete(self):
+        port, cases = self.execute()
+        self.assertEqual([c['reason'] for c in cases if not (c['first'] or {}).get('passed')], [])
+        self.assertFalse(port.dirty or port.input_dirty)
+        port.fixture.install.assert_called_once_with()
+        self.assertEqual(port.clone_name, NAME)
+        keys = ['running', 'stopped', 'reopened', 'cleared', 'removed', 'final_original', 'final_home']
+        frames = [int(port.witnesses[k]['name']) for k in keys]
+        self.assertEqual(frames, sorted(set(frames)))
+        with self.assertRaises(Blocked):
+            port.perform('cleanup', TOKEN)
+
+    def test_lost_reply(self):
+        port, cases = self.execute(lost=True)
+        self.assertEqual(cases[3]['status'], 'blocked')
+        self.assertEqual(port.events.count('create'), 1)
+        self.assertNotIn('open_clone', port.events)
+        self.assertIsNone(cases[-1]['first'])
+        self.assertTrue(port.dirty)
+        self.assertNotIn('long_press', port.events)
+
+    def test_old_marker_is_failure_without_clear(self):
+        port, cases = self.execute(stale=True)
+        self.assertEqual(cases[5]['status'], 'failed')
+        self.assertIn('旧数据', cases[5]['reason'])
+        self.assertNotIn(pp.P + 'input', port.events)
+        self.assertNotIn('clear_marker', port.events)
+        self.assertNotIn('long_press', port.events)
+        self.assertNotIn('confirm_delete', port.events)
+        self.assertTrue(port.dirty)
+
+    def test_wrong_confirmation_blocks(self):
+        port, cases = self.execute(changed=True)
+        self.assertTrue(port.dirty)
+        self.assertNotIn('confirm_delete', port.events)
+        self.assertEqual(cases[-1]['status'], 'blocked')
+
+    def test_ambiguous_inventory(self):
+        with self.assertRaises(Blocked):
+            pp.home(home('other', 'OTHER'))
+        ns = home('other')
+        ns[-1].set('scrollable', 'true')
+        with self.assertRaises(Blocked):
+            pp.home(ns)
+
+    def test_options_reject_another_package_or_multiple_names(self):
+        for extra in (node('', 'org.other.application'), node(pp.NAME, NAME)):
+            with self.assertRaises(Blocked):
+                pp._options(screen(node(pp.NAME, NAME), extra,
+                                   node('', '克隆', role='Button')), TOKEN)
+
+    def test_preexisting_or_missing_task_cannot_be_stopped(self):
+        port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())
+        port.initial_tasks = ['other']
+        port.inventory = ['other']
+        port.clone_name = NAME
+        port.ns = screen(card(NAME))
+        with self.assertRaises(Blocked):
+            port._delta_task([NAME])
+        port.initial_tasks = [NAME]
+        with self.assertRaises(Blocked):
+            port._delta_task([NAME])
+
+    def test_nested_card_binding(self):
+        ns = screen(card(NAME, True), card('other', True))
+        row = pp._row(ns, NAME)
+        button = pp._stop(row)
+        expression = pp.controls.row_witness(ns, button, row, pp.NAME)
+        self.assertIn('ancestor::*[1]', expression)
+        self.assertIn('ll_main', expression)
+        self.assertIn(NAME, expression)
+        for wrong in (pp._row(ns, 'other'), card(NAME, True)):
+            self.assertRaises(Blocked, pp.controls.row_witness, ns, button, wrong, pp.NAME)
+        button.set('text', '全部停止')
+        self.assertRaises(Blocked, pp._stop, row)
+
+    def test_empty_requires_consistency(self):
+        tip = node(pp.H+'tv_empty_tip', '没有运行克隆的应用程序')
+        ns = screen(node('', '任务管理'), tip)
+        self.assertEqual(pp.tasks(ns), [])
+        self.assertRaises(Blocked, pp.tasks, ns+screen(card(NAME, True)))
+        tip.set('text', '加载中')
+        self.assertRaises(Blocked, pp.tasks, ns)
+
+    def test_exact_single_menu_and_warning(self):
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [])
+        for bad in (menu()+[node('', '批量删除')], menu()+menu(), []):
+            self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [], menu=bad)
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [NAME], menu=menu())
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(True), NAME, [], menu=menu())
+
+    def test_default_name_and_controls(self):
+        ns = config()
+        for rid, attr, value in [('et_name','text','other'), ('tv_btn_ok','text','删除'),
+                                 ('tv_btn_ok','enabled','false')]:
+            ns = config()
+            pp.by_id(ns, pp.H+rid).set(attr, value)
+            self.assertRaises(Blocked, pp._options, ns, TOKEN)
+
+    def test_clear_control_must_share_root(self):
+        ns = fixture('1', TOKEN)
+        clear = pp.by_id(ns, pp.P+'clear_marker')
+        ns[0].remove(clear)
+        self.assertRaises(Blocked, pp._probe, ns)
+
+    def test_verify_action_chain(self):
+        keys = ('preselect', 'selected', 'options', 'created', 'opened', 'saved', 'running', 'stopped', 'reopened',
+                'clear_input', 'cleared', 'delete_row', 'delete_menu', 'delete_dialog', 'removed')
+        points = {key: {'name': f'frame-{i:05d}'} for i,key in enumerate(keys, 1)}
+        times = {v['name']: {'at': f'2026-01-01T00:00:{i:02d}Z'}
+                 for i,v in enumerate(points.values(), 1)}
+        actions = []
+        for action, i in zip(('select','create','open_clone','marker','tap','stop','open_clone',
+                              'marker','clear_marker','long_press','delete','confirm_delete'),
+                              (1,3,4,5,5,7,8,9,10,12,13,14)):
+            at = f'2026-01-01T00:00:{i:02d}.500Z'
+            actions.append(dict(action=action, acknowledged=True, sent_at=at, ended_at=at))
+        pair_verify._action_chain(actions, points, times)
+        for bad in ([actions[:i]+actions[i+1:] for i in range(len(actions))]
+                    + [actions+[actions[-1]], actions+[dict(actions[-1], action='unknown')],
+                       actions[:10]+[dict(actions[9], action='back')]+actions[10:]]):
+            with self.assertRaises((ValueError, RuntimeError)):
+                pair_verify._action_chain(bad, points, times)
+        points['delete_menu'] = points['delete_dialog']
+        with self.assertRaises((ValueError, RuntimeError)):
+            pair_verify._action_chain(actions, points, times)
+
+    def test_race_after_lookup(self):
+        port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())
+        port.view = SimpleNamespace(front=pp.HOST, xml='before')
+        port.phone.front.return_value = pp.HOST
+        port.phone.source.return_value = 'after'
+        port.phone.cmd.return_value = [{pp.W3C: 'element'}]
+        port.ns = [node(pp.H + 'tv_btn_ok', '确定', role='Button')]
+        with self.assertRaises(Blocked):
+            port._click(port.ns[0], 'confirm_delete')
+        port.phone.action.assert_not_called()

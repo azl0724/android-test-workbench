@@ -1,0 +1,183 @@
+"""Smoke-test the shipped archive from outside the checkout, without a device."""
+from hashlib import sha256
+from html.parser import HTMLParser
+import json
+import time
+from urllib.request import Request
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+from package_console import APK, ARCHIVE, NAME, ROOT, git
+
+
+class Page(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+        self.ready = self.steps = False
+        self.rows = 0
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        self.ids.add(attributes.get("id"))
+        if tag == "body":
+            self.ready = attributes.get("data-ready") == "true"
+        if tag == "tbody":
+            self.steps = attributes.get("id") == "steps"
+        if tag == "tr" and self.steps:
+            self.rows += 1
+
+    def handle_endtag(self, tag):
+        if tag == "tbody":
+            self.steps = False
+
+
+def check_page(tmp):
+    url = "http://127.0.0.1:18765/"
+    with urlopen(url + "api/tasks", timeout=5) as response:
+        if json.load(response)["tasks"] != []:
+            raise SystemExit("Expected an empty task list")
+    result = subprocess.check_output([
+        "google-chrome", "--headless", "--no-sandbox", "--disable-gpu",
+        "--no-first-run", "--disable-background-networking", "--disable-sync",
+        f"--user-data-dir={tmp}/chrome", "--virtual-time-budget=3000",
+        "--dump-dom", url,
+    ], timeout=45)
+    page = Page()
+    page.feed(result.decode())
+    required = {"consent", "deputyConsent", "reviewStatus", "start", "history", "steps", "detail", "retry"}
+    if not page.ready or page.rows != 11 or not required <= page.ids:
+        raise SystemExit(f"Console ready={page.ready}, steps={page.rows}, missing={required - page.ids}")
+    print("Chrome rendered the empty queue and 11 steps")
+
+
+def click_through(tmp, root):
+    """Use real ChromeDriver against the extracted build, without ADB or an enrollment."""
+    def call(path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request('http://127.0.0.1:18766' + path, data, {'Content-Type':'application/json'})
+        with urlopen(req, timeout=20) as response:
+            return json.load(response)['value']
+
+    def wait(predicate):
+        for _ in range(80):
+            if predicate():
+                return
+            time.sleep(.2)
+        raise AssertionError('Browser expectation was not met')
+
+    def ready():
+        try:
+            return call('/status')['ready']
+        except OSError:
+            return False
+
+    driver = subprocess.Popen(['chromedriver', '--port=18766'], stdout=subprocess.DEVNULL)
+    try:
+        wait(ready)
+        options = {'args':['--headless', '--no-sandbox', '--disable-gpu', '--disable-sync',
+                           '--disable-background-networking', '--window-size=1360,1060',
+                           '--user-data-dir='+str(tmp/'clicks')]}
+        caps = {'browserName':'chrome', 'goog:chromeOptions':options}
+        sid = call('/session', {'capabilities':{'alwaysMatch':caps}})['sessionId']
+        base = '/session/'+sid
+
+        def test(script):
+            return call(base+'/execute/sync', {'script':'return '+script, 'args':[]})
+
+        def click(selector):
+            by = call(base+'/element', {'using':'css selector', 'value':selector})
+            call(base+'/element/'+by['element-6066-11e4-a52e-4f735466cecf']+'/click', {})
+
+        try:
+            call(base+'/url', {'url':'http://127.0.0.1:18765/'})
+            wait(lambda: test('document.body.dataset.ready === "true"'))
+            assert test('document.querySelector("#start").disabled')
+            assert test('!document.querySelector("#deputyConsent").checked')
+            assert test('!document.querySelector("#deputyConsent").disabled')
+            click('#deputyConsent')
+            assert test('document.querySelector("#start").disabled')
+            click('#consent')
+            click('#start')
+            wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            assert test('document.querySelectorAll("#history button").length === 1')
+            assert test('document.querySelectorAll("#exports a").length >= 4')
+            wait(lambda: test('document.querySelector("#reviewStatus").innerText.includes("复核受阻")'))
+            assert test('!document.querySelector("#deputyConsent").checked')
+            call(base+'/refresh', {})
+            wait(lambda: test('!!document.querySelector("#exports a[target]")'))
+            click('#exports a[target]')
+            wait(lambda: len(call(base+'/window/handles')) == 2)
+            other = next(w for w in call(base+'/window/handles') if w != call(base+'/window'))
+            call(base+'/window', {'handle':other})
+            wait(lambda: test('document.querySelectorAll("article").length === 11'))
+            assert test('document.body.innerText.includes("缺少原工作台设备绑定")')
+            task, = (root/'clone-v1').glob('*/task.json')
+            record = json.loads(task.read_bytes())
+            assert record['origin'] == 'console'
+            assert record['exit_code'] == 2 and not (task.parent/'first').exists()
+            assert all((task.parent/f).is_file() for f in ('features.xlsx','report.html','cases.json'))
+            assert json.loads((task.parent/'deputy-consent.json').read_bytes())['explicit'] is True
+            review = json.loads((task.parent/'deputy.json').read_bytes())
+            assert review['status'] == 'blocked' and review['http_status'] is None
+            assert review['error'] == '离线自检，未读取模型配置或发送请求'
+            print("Chrome opted in per task. Offline transport. No configuration lookup or request.")
+            print("Chrome clicked start, observed one blocked task, refreshed, opened all 11 report rows.")
+            print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
+        finally:
+            with urlopen(Request('http://127.0.0.1:18766'+base, method='DELETE'), timeout=10):
+                pass
+    finally:
+        driver.terminate()
+        driver.wait(timeout=10)
+
+
+def smoke(tmp):
+    subprocess.run(["unzip", "-q", ARCHIVE, "-d", tmp], check=True)
+    app = tmp / NAME
+    launcher = app / "Start.command"
+    if not os.access(launcher, os.X_OK):
+        raise SystemExit("Launcher lost its executable bit")
+    subprocess.run(["bash", "-n", launcher], check=True)
+    if (app / "SOURCE_COMMIT").read_text().strip() != git("rev-parse", "HEAD"):
+        raise SystemExit("Source mismatch")
+    digest = sha256((app / APK).read_bytes()).hexdigest()
+    sidecar = (app / (APK + ".sha256")).read_text()
+    if sidecar != digest + "\n" or digest != sha256((ROOT / APK).read_bytes()).hexdigest():
+        raise SystemExit("Fixture mismatch")
+
+    root = tmp / "empty workbench"
+    root.mkdir()
+    (root / "device.lock").touch()
+    env = {"HOME": str(tmp), "PATH": str(tmp), "LANG": "C.UTF-8", "ATW_DEEPSEEK_OFFLINE": "1"}
+    # Only Python on PATH. Never run adb or use a developer's existing workbench.
+    (tmp / "python3").symlink_to(sys.executable)
+    subprocess.run(["python3", "-B", "-c", "from workbench.clone.queue import build; print(build())"],
+                   cwd=app, env=env, check=True, timeout=15)
+    with subprocess.Popen([
+        "python3", "-B", "-m", "workbench", "console", "--root", str(root),
+        "--no-open", "--deepseek", "--port", "18765",
+    ], cwd=app, env=env, stdout=subprocess.PIPE) as server:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(server.stdout, selectors.EVENT_READ)
+                if not selector.select(15) or server.stdout.readline().strip() != b"http://127.0.0.1:18765/":
+                    raise SystemExit("Packaged server did not announce its loopback URL")
+            check_page(tmp)
+            click_through(tmp, root)
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        smoke(Path(directory))

@@ -1,0 +1,330 @@
+"""Loopback-only operator console for paired Clone App tasks."""
+import argparse
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import secrets
+import stat
+import threading
+import webbrowser
+
+from .clone import queue
+
+KEY = r'[A-Za-z0-9_-]{1,64}'
+OWN = r'ui-[0-9a-f]{16}'
+FRAME = r'frame-[0-9]{5}'
+EXPORTS = {
+    'report.html': 'text/html; charset=utf-8',
+    'features.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    **{name + '.json': 'application/json' for name in ('cases', 'frames', 'sessions', 'evidence')},
+}
+FIELDS = ('phase', 'status', 'queued', 'started', 'ended', 'restored', 'cleanup',
+          'build', 'apk_sha256', 'revision', 'profile', 'origin', 'exit_code')
+
+
+def read_file(folder, name):
+    # Open each component without following links, including during rotation.
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    parent = os.open(folder.parent, flags | os.O_DIRECTORY)
+    try:
+        directory = os.open(folder.name, flags | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    finally:
+        os.close(parent)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('非法文件')
+        return stream.read()
+
+
+def record(folder, name):
+    try:
+        data = json.loads(read_file(folder, name))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+TERMINAL = ('verified', 'failed', 'blocked')
+CONSENT = 'deputy-consent.json'
+
+
+def opted_in(folder, task):
+    consent = record(folder, CONSENT)
+    return (task.get('origin') == 'console' and task.get('key') == folder.name
+            and task.get('profile') == 'paired' and bool(task.get('submission_sha256'))
+            and consent == dict(key=folder.name, submission_sha256=task['submission_sha256'],
+                                review='codex-deputy-v1', explicit=True))
+
+
+def checked_receipt(folder, active):
+    path = folder / 'deputy.json'
+    if not path.exists() and not path.is_symlink():
+        return {}
+    receipt = record(folder, 'deputy.json')
+    status = receipt.get('status')
+    if status == 'completed':
+        from .clone import deputy
+        if deputy.verify(folder) == 0 and record(folder, 'deputy.json') == receipt:
+            return receipt
+    elif status in ('pending', 'running'):
+        return dict(status=status if active else 'unknown')
+    elif status in ('blocked', 'unknown'):
+        return {k: receipt[k] for k in ('status', 'error', 'http_status', 'started', 'ended',
+                                        'assignment', 'elapsed_ms') if k in receipt}
+    return dict(status='invalid')
+
+
+def snapshot(folder, active=False):
+    key = folder.name
+    if not re.fullmatch(KEY, key) or folder.parent.is_symlink() or folder.is_symlink():
+        return None
+    task = record(folder, 'task.json')
+    if task.get('profile') != 'paired' or task.get('key') != key:
+        return None
+    result = {k: task.get(k) for k in FIELDS}
+    progress = record(folder, 'progress.json')
+    counts = progress.get('counts')
+    if not isinstance(counts, dict):
+        counts = {}
+    steps = progress.get('steps')
+    progress = {k: progress.get(k) for k in ('stage', 'step', 'state', 'frames')}
+    if isinstance(steps, dict):
+        progress['steps'] = steps
+    progress['counts'] = {k: counts.get(k, 0) for k in ('first', 'replay')}
+    error = str(task.get('error') or '')
+    if error and not re.fullmatch(r'[\u3400-\u9fff，。、 ]{1,96}|Appium 未就绪|未选定唯一在线设备，请核对现有 ADB 连接|[A-Za-z]{1,48}(?:Error|Exception)', error):
+        error = '执行异常，详情请在本机核对'
+    names = set(os.listdir(folder)) if not folder.is_symlink() else set()
+    frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
+                    and n[:-4] + '.xml' in names)
+    receipt = checked_receipt(folder, active) if task.get('status') in TERMINAL else {}
+    return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
+                key=key, progress=progress, error=error, frames=frames,
+                artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
+
+
+class Console(ThreadingHTTPServer):
+    def __init__(self, root, port=0, *, deepseek=False):
+        self.deepseek = deepseek
+        self.root = Path(root).resolve(strict=True)
+        lock = self.root / 'device.lock'
+        self.folder = self.root / 'clone-v1'
+        if lock.is_symlink() or not lock.is_file() or self.folder.is_symlink():
+            raise ValueError('请指定保留原 device.lock 的工作台目录')
+        self.token = secrets.token_hex(32)
+        self.guard = threading.Lock()
+        self.active = None
+        self.messages = {}
+        self.worker = None
+        super().__init__(('127.0.0.1', port), Handler)
+        self.host = '127.0.0.1:%d' % self.server_port
+
+    def tasks(self):
+        with self.guard:
+            active = self.active
+            messages = dict(self.messages)
+        rows = []
+        if self.folder.is_dir() and not self.folder.is_symlink():
+            for folder in self.folder.iterdir():
+                if folder.is_symlink() or not folder.is_dir():
+                    continue
+                row = snapshot(folder, folder.name == active)
+                if row:
+                    key = row['key']
+                    row.update(active=key == active, message=messages.get(key, ''),
+                               retryable=not active and row['status'] == 'queued'
+                               and bool(re.fullmatch(OWN, key)))
+                    rows.append(row)
+        rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
+        return dict(tasks=rows, active=active, deepseek=self.deepseek)
+
+    def submit(self, retry, consent=False):
+        if consent and (retry or not self.deepseek):
+            return None
+        with self.guard:
+            if self.active or self.folder.is_symlink():
+                return None
+            if retry:
+                if not re.fullmatch(OWN, retry):
+                    return None
+                key = retry
+                row = snapshot(self.folder / key)
+                if not row or row['status'] != 'queued':
+                    return None
+            else:
+                key = 'ui-' + secrets.token_hex(8)
+                if (self.folder / key).exists():
+                    return None
+                task = queue.enqueue(self.root, key, profile='paired', origin='console')
+                if consent is True:
+                    # Bind consent to this immutable submission, never to a later page load.
+                    queue.frozen(self.folder / key / CONSENT, dict(
+                        key=key, submission_sha256=task['submission_sha256'],
+                        review='codex-deputy-v1', explicit=True))
+            self.active = key
+            self.messages.pop(key, None)
+            self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
+            self.worker.start()
+            return key
+
+    def run_task(self, key):
+        message = ''
+        try:
+            task = queue.work(self.root, only=key)
+        except BlockingIOError:
+            message = '工作台锁被占用。确认设备空闲后手动重试。'
+        except Exception:
+            message = '未能执行，请核对前序任务、清理状态与工作台构建。'
+        else:
+            # queue.work has released both leases. Review cannot change the task verdict.
+            if self.deepseek:
+                try:
+                    folder = self.folder / key
+                    saved = record(folder, 'task.json')
+                    if (isinstance(task, dict) and task.get('status') in TERMINAL
+                            and opted_in(folder, task) and opted_in(folder, saved)
+                            and saved.get('status') == task['status']
+                            and not (folder / 'deputy.json').exists()):
+                        from .clone import deputy
+                        result = deputy.dispatch(folder)
+                        if not record(folder, 'deputy.json'):
+                            message = '协作未生成回执，未自动重试。'
+                        elif result != 0:
+                            message = '复核未通过本地校验，未自动重试。'
+                except Exception:
+                    message = '协作不可用，请核对本机服务。未自动重试。'
+        finally:
+            with self.guard:
+                self.active = None
+                if message:
+                    self.messages[key] = message
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data, mime='application/json', download=None, page=False):
+        if not isinstance(data, bytes):
+            data = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; "
+        if page:
+            policy += "connect-src 'self'; script-src 'nonce-%s'" % self.server.token
+        else:
+            policy += "sandbox allow-downloads allow-same-origin"
+        self.send_header('Content-Security-Policy', policy)
+        if download:
+            self.send_header('Content-Disposition', 'attachment; filename="%s"' % download)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self, write=False):
+        origin = self.headers.get_all('Origin', [])
+        return (self.headers.get_all('Host') == [self.server.host]
+                and (origin == ['http://' + self.server.host] or (not write and not origin))
+                and self.headers.get('Sec-Fetch-Site', 'none') in ('none', 'same-origin')
+                and (not write or self.headers.get_all('X-Console-Token') == [self.server.token]))
+
+    def do_POST(self):
+        if not self.authorized(True):
+            return self.reply(403, {})
+        retry = re.fullmatch('/api/retry/(' + OWN + ')', self.path)
+        if not retry and self.path != '/api/start':
+            return self.reply(404, {})
+        try:
+            lengths = self.headers.get_all('Content-Length', ['0'])
+            if len(lengths) != 1 or not re.fullmatch('[0-9]{1,3}', lengths[0]) or 'Transfer-Encoding' in self.headers:
+                raise ValueError
+            length = int(lengths[0])
+            consent = False
+            if length:
+                if retry or self.headers.get_content_type() != 'application/json':
+                    raise ValueError
+                fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
+                if fields not in ([('deputyConsent', True)], [('deputyConsent', False)]):
+                    raise ValueError
+                consent = fields[0][1]
+                if type(consent) is not bool:
+                    raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            return self.reply(400, dict(error='请核对本次复核选项。'))
+        if consent and not self.server.deepseek:
+            return self.reply(403, dict(error='复核服务未启用。'))
+        try:
+            key = self.server.submit(retry.group(1) if retry else None, consent)
+        except Exception:
+            return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
+        if not key:
+            return self.reply(409, dict(error='已有任务执行中或排队状态已变化。'))
+        self.reply(202, dict(key=key))
+
+    def do_GET(self):
+        if not self.authorized():
+            return self.reply(403, {})
+        if self.path == '/':
+            page = Path(__file__).with_suffix('.html').read_bytes()
+            return self.reply(200, page.replace(b'__TOKEN__', self.server.token.encode()),
+                              'text/html; charset=utf-8', page=True)
+        if self.path == '/api/tasks':
+            return self.reply(200, self.server.tasks())
+        match = re.fullmatch(r'/(files|download)/(' + KEY + r')/([a-z0-9.-]+)', self.path)
+        if match:
+            mode, key, name = match.groups()
+            folder = self.server.folder / key
+            try:
+                row = snapshot(folder)
+                mime = EXPORTS.get(name)
+                if row and re.fullmatch(FRAME + r'\.(png|xml)', name) and name[:-4] in row['frames']:
+                    mime = 'image/png' if name.endswith('.png') else 'text/plain; charset=utf-8'
+                if (row and row['deputy'].get('status') == 'completed'
+                        and mode == 'download' and name == 'deputy.json'):
+                    data = read_file(folder, name)
+                    if json.loads(data) == row['deputy']:
+                        return self.reply(200, data, download=name)
+                if row and mime:
+                    data = read_file(folder, name)
+                    return self.reply(200, data, mime, name if mode == 'download' else None)
+            except (ValueError, OSError):
+                pass
+        self.reply(404, {})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Clone App 本机控制台')
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--no-open', action='store_true')
+    parser.add_argument('--deepseek', action='store_true', default=os.getenv('ATW_DEEPSEEK') == '1',
+                        help='提供可选的 DeepSeek 复核，每次新提交须单独授权，可能产生费用')
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    try:
+        server = Console(args.root, args.port, deepseek=args.deepseek)
+    except (OSError, ValueError, OverflowError):
+        parser.error('请检查原工作台目录、device.lock 与端口')
+    with server:
+        url = 'http://' + server.host + '/'
+        print(url, flush=True)
+        if not args.no_open:
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0

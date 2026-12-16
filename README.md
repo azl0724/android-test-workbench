@@ -1,8 +1,12 @@
 # Android Test Workbench
 
+[Clone App 双轮工作台 · 0.2.0-preview.3 使用说明](docs/workbench-console.md) · 在本机发起一次任务，查看两轮步骤、清理状态与报告。真机成绩以该版本同一任务的回执为准。
+
 给出一个已安装 Android App 的包名，工作台会探索可访问的页面，生成**功能覆盖清单**和**问题清单**。为关键业务提供预期后，还能执行多步操作、核对结果，并在 App 更新后复测同一个问题。目标 App 可以没有源码。
 
 [功能测试指南](docs/functional-testing.md) · [首次连接设备](docs/getting-started.md) · [架构与执行流程](docs/architecture.md) · [产品需求](docs/product-requirements.md) · [文档目录](docs/README.md)
+
+[试用 Clone App 离线验收台](docs/clone-preview.md) · 查看原 26 个缺口的逐项结果，按编号核对 32 个入口，导入独立复测用例。
 
 ## 先看看测到了什么
 

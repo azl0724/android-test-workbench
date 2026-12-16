@@ -1,0 +1,732 @@
+"""Optional single-operator macOS handoff. No device commands or task submission."""
+import ctypes
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
+OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
+BUILD = 'c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98'
+HOME = Path.home()
+STORE = HOME / 'Library/Application Support/ATW-Mac-Start'
+PATHS = set('root frozen python bundle adb sdk node appium driver protected appium_home dependencies driver_deps modules log old_log approval report'.split())
+PORT = {'old': 8711, 'console': 18711, 'driver': 14723}
+SYSTEM = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LC_ALL': 'C'}
+
+
+class Hold(Exception):
+    pass
+
+
+def check(ok, reason):
+    if not ok:
+        raise Hold(reason)
+
+
+def digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def canonical(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def regular(p, private=False):
+    s = p.lstat()
+    check(stat.S_ISREG(s.st_mode) and p.resolve(strict=True) == p, '文件类型或路径异常')
+    if private:
+        check(s.st_uid == os.getuid() and not s.st_mode & 0o077 and s.st_nlink == 1, '记录权限异常')
+    return s
+
+
+def read(p, private=False):
+    regular(p, private)
+    return json.loads(p.read_bytes())
+
+
+def atomic(p, data):
+    if os.path.lexists(p):
+        regular(p, True)
+    fd, tmp = tempfile.mkstemp(dir=p.parent)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, p)
+        directory = os.open(p.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def inventory(base, allowed=()):
+    # The approved distribution must be self-contained, including driver dependencies.
+    result = {}
+    for parent, dirs, files in os.walk(base, onerror=lambda e: fail_io(e)):
+        for name in dirs + files:
+            p = Path(parent) / name
+            if p.is_symlink():
+                check(any(p.resolve(strict=True).is_relative_to(t) for t in (base, *allowed)), '外部依赖链接')
+                result[str(p.relative_to(base))] = 'link:' + os.readlink(p)
+            elif name in files:
+                regular(p)
+                result[str(p.relative_to(base))] = digest(p.read_bytes())
+    check(result, '空制品')
+    return digest(canonical(result))
+
+
+def fail_io(error):
+    raise error
+
+
+def terminal(folder, receipt):
+    status = receipt.get('status')
+    if not receipt.get('ended') or receipt.get('exit_code') != (0 if status == 'completed' else 2):
+        return False
+    if status in ('completed', 'invalid'):
+        # Check cessation independently of the current console's content validator.
+        # A prior build's completed receipt may be displayed as invalid today.
+        if (receipt.get('client_exit') != 0 or receipt.get('tool_calls') != 0
+                or receipt.get('task_sha256') != digest((folder/'task.json').read_bytes())
+                or read(folder/'deputy/receipt.json') != receipt):
+            return False
+        if status == 'completed':
+            for name, key in (('request.txt', 'input'), ('result.txt', 'output')):
+                path = folder/'deputy'/name
+                regular(path)
+                data = path.read_bytes()
+                if (not data or receipt.get(key+'_bytes') != len(data)
+                        or receipt.get(key+'_sha256') != digest(data)):
+                    return False
+        return True
+    return status == 'blocked'
+
+
+def removal(line, key):
+    return bool(key and re.search(r"Removing session (['\"]?)" + re.escape(key) +
+                                  r"\1 from (?:our master )?session list\b", line))
+
+
+def historical_exit(marker):
+    record = read(marker)
+    if record.get('closed') is True:
+        return True
+    key = record.get('id')
+    if not isinstance(key, str) or not re.fullmatch('[a-f0-9-]{32,40}', key):
+        return False
+    folder = marker.parent.parent
+    events = folder/'events.jsonl'
+    log = folder/'appium.log'
+    regular(events)
+    regular(log)
+    data = events.read_bytes()
+    if digest(data) != read(folder/'terminal.json').get('events'):
+        return False
+    exits = [e for e in map(json.loads, data.splitlines()) if e.get('event') == 'private_exit']
+    if len(exits) != 1 or exits[0].get('rc') != 0 or exits[0].get('no_listener') is not True:
+        return False
+    text = log.read_text()
+    lines = [line for line in text.splitlines()
+             if removal(line, key)]
+    if len(lines) != 1:
+        return False
+    tail = text.split(lines[0], 1)[1].split('--> POST /session ', 1)[0]
+    return all(term in tail for term in ('forward --remove', 'successfully closed',
+                                          'Got response with status 200'))
+
+
+def idle_queue(root):
+    seen = False
+    for parent in (root, root/'exploration', root/'clone-v1'):
+        check(not parent.is_symlink(), '队列路径异常')
+        if parent == root/'clone-v1' and not parent.exists():
+            continue
+        for folder in parent.iterdir():
+            check(not folder.is_symlink(), '队列子项链接')
+            if not folder.is_dir():
+                continue
+            path = folder/'task.json'
+            if not os.path.lexists(path):
+                check(parent != root/'clone-v1' or not re.fullmatch('[A-Za-z0-9_-]{1,64}', folder.name),
+                      '任务落盘未完成')
+                continue
+            task = read(path)
+            seen |= parent == root/'exploration'
+            check(task.get('status') in {'completed', 'finished', 'verified', 'failed', 'blocked',
+                                         'stopped', 'insufficient', 'passed'}
+                  and task.get('cleanup') in (None, 'confirmed', 'not_created')
+                  and task.get('restored', True) is True, '任务活动或清理未确认')
+            deputy = folder/'deputy.json'
+            if os.path.lexists(folder/'deputy-consent.json') or os.path.lexists(deputy):
+                receipt = read(deputy)
+                check(terminal(folder, receipt),
+                      '委派未确认终态')
+    check(seen, '缺原队列')
+    for parent, dirs, files in os.walk(root, onerror=fail_io):
+        check(not any((Path(parent)/d).is_symlink() for d in dirs), '队列目录链接')
+        if 'session.private.json' in files:
+            check(historical_exit(Path(parent)/'session.private.json'), '会话未确认关闭')
+
+
+def trace_idle(text):
+    """Accept only a complete, unambiguous Appium lifecycle, never /status alone."""
+    text = re.sub(r'\x1b\[[0-9;]*m', '', text)
+    check(text.count('Welcome to Appium') == 1 and text.endswith('\n')
+          and 'Appium REST http interface listener started' in text, '日志起点或末尾不完整')
+    active = None
+    phase = 'idle'
+    policy_error = False
+    for line in text.splitlines():
+        check(not re.search(r'(?:-->|<--) POST /session(?:/)?(?:\?|$|/ )', line),
+              '非标准建会日志')
+        if '--> POST /session ' in line:
+            check(phase == 'idle', '并发会话')
+            phase = 'starting'
+            policy_error = False
+        elif phase == 'starting' and 'Encountered internal error running command: Error: policy_profile: unsupported capability' in line:
+            policy_error = True
+        elif '<-- POST /session 500 ' in line:
+            check(phase == 'starting' and policy_error and active is None, '建会失败归属未知')
+            phase = 'idle'
+        elif 'session created successfully, session' in line:
+            match = re.search(r'session created successfully, session ([a-f0-9-]+)(?: added to master session list)?\s*$', line)
+            check(phase == 'starting' and match, '会话归属不明')
+            active, phase = match[1], 'created'
+        elif '<-- POST /session ' in line:
+            check(phase == 'created' and '<-- POST /session 200 ' in line, '建会未知')
+            phase = 'live'
+        elif re.search(r'--> DELETE /session/[^/ ]+ ', line):
+            check(phase == 'live' and f'--> DELETE /session/{active} ' in line, '删除归属不明')
+            phase = 'closing'
+        elif 'Removing session ' in line:
+            check(phase == 'closing' and removal(line, active), '移除不明')
+            phase = 'removed'
+        elif re.search(r'<-- DELETE /session/[^/ ]+ ', line):
+            check(phase == 'removed' and f'<-- DELETE /session/{active} 200 ' in line, '退出未确认')
+            active, phase = None, 'idle'
+    check(phase == 'idle', '会话仍活动')
+
+
+def run(*argv, empty=False):
+    proc = subprocess.run(argv, capture_output=True, text=True, env=SYSTEM, timeout=5)
+    check(not proc.stderr and (proc.returncode == 0 or
+          (empty and proc.returncode == 1 and not proc.stdout)), '进程观测不完整')
+    return proc.stdout.strip()
+
+
+def lsof(*args):
+    rows = run('/usr/sbin/lsof', '-nP', *args, empty=True).splitlines()
+    # lsof versions differ on implicit descriptor records in field output.
+    return [line for line in rows if not (line.startswith('f') and any(
+        arg.startswith('-F') and 'f' not in arg for arg in args))]
+
+
+def listener(port):
+    rows = lsof('-iTCP:' + str(port), '-sTCP:LISTEN', '-Fpn')
+    if not rows:
+        return None
+    check(len(rows) == 2 and rows[1] == f'n127.0.0.1:{port}', '监听冲突')
+    return int(rows[0][1:])
+
+
+def token(pid):
+    check(type(pid) is int and pid > 1, 'PID 异常')
+    proc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    path = ctypes.create_string_buffer(4096)
+    info = ctypes.create_string_buffer(136)  # Darwin proc_bsdinfo, last two uint64 = start timeval
+    check(proc.proc_pidpath(pid, path, len(path)) > 0 and
+          proc.proc_pidinfo(pid, 3, 0, info, len(info)) == len(info), '进程身份缺失')
+    check(run('/bin/ps', '-p', str(pid), '-o', 'uid=') == str(os.getuid()), '其他用户进程')
+    return [pid, info.raw[-16:].hex(), os.fsdecode(path.value)]
+
+
+def cwd_matches(pid, cwd):
+    # Name reconstruction is not authoritative on Darwin; use the kernel vnode.
+    info = cwd.stat()
+    fields = lsof('-a', '-p', str(pid), '-d', 'cwd', '-FpDi')
+    return (len(fields) == 3 and fields[0] == f'p{pid}' and fields[1].startswith('D')
+            and int(fields[1][1:], 16) == info.st_dev and fields[2] == f'i{info.st_ino}'
+            and cwd.stat().st_ino == info.st_ino and cwd.stat().st_dev == info.st_dev)
+
+
+def identity(pid, argv, cwd):
+    start = token(pid)
+    check(Path(start[2]).samefile(argv[0]) and
+          cwd_matches(pid, cwd) and
+          run('/bin/ps', '-ww', '-p', str(pid), '-o', 'command=') == ' '.join(argv)
+          and token(pid) == start, '启动参数、工作目录或身份不同')
+    return start
+
+
+def get(port, path='/api/tasks'):
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        conn.request('GET', path)
+        res = conn.getresponse()
+        check(res.status == 200, '服务状态未知')
+        return json.loads(res.read(4 << 20))
+    finally:
+        conn.close()
+
+
+def drained(data, root=None):
+    check(data['active'] is None and data['deepseek'] is True, '控制台忙')
+    for task in data['tasks']:
+        ended_on_disk = False
+        if root and task['deputy'].get('status') == 'invalid':
+            check(re.fullmatch('ui-[a-f0-9]{16}', task['key']), '任务编号异常')
+            folder = root/'clone-v1'/task['key']
+            receipt = read(folder/'deputy.json')
+            ended_on_disk = (receipt.get('status') in ('invalid', 'completed')
+                             and terminal(folder, receipt))
+        check(task['status'] in {'verified', 'failed', 'blocked'} and not task['active']
+              and (not task['review_consent'] or ended_on_disk or task['deputy'].get('status') in ('completed', 'blocked')),
+              '任务或委派未终结')
+
+
+def wait_for(predicate):
+    until = time.monotonic() + 30
+    while not predicate():
+        check(time.monotonic() < until, '等待超时，保留交接记录')
+        time.sleep(.25)
+
+
+def quiet(pid, port):
+    check(not lsof('-a', '-p', str(pid), '-iTCP:'+str(port), '-sTCP:ESTABLISHED')
+          and not run('/usr/bin/pgrep', '-P', str(pid), empty=True), '存在连接或子进程')
+
+
+def approved_bytes(p):
+    pins = {k: digest(p[k].read_bytes()) for k in ('python', 'node', 'adb', 'appium')}
+    pins['sdk_adb'] = digest((p['sdk']/'platform-tools/adb').read_bytes())
+    pins['bundle'] = inventory(p['bundle'])
+    bases = ('protected', 'dependencies', 'driver_deps', 'appium_home', 'modules')
+    allowed = tuple(p[k] for k in bases)
+    for k in bases:
+        pins[k] = inventory(p[k], allowed)
+    return pins
+
+
+def exclusive_owner(lock, pid, rows):
+    expected = [f'p{pid}', 'lW']
+    if rows == expected:
+        return
+    # Darwin lsof may omit the lock mode. Sole open FD alone is not proof.
+    check(rows == [f'p{pid}', 'l'], '锁持有者不符')
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_SHLOCK | os.O_NONBLOCK)
+    except BlockingIOError:
+        check(lsof('-Fpl', str(lock)) == rows, '锁持有者发生变化')
+        return
+    os.close(fd)
+    raise Hold('未证实原排他锁')
+
+
+class Mac:
+    def __init__(self, paths):
+        check(sys.platform == 'darwin' and set(paths) == PATHS, 'Mac 路径配置不完整')
+        self.p = p = {k: Path(v) for k, v in paths.items()}
+        check(all(v.is_absolute() and v.resolve(strict=True) == v for k, v in p.items() if k != 'report'), '路径未规范化')
+        self.lock = p['root']/'device.lock'
+        self.oldpid = p['frozen']/'service.pid'
+        self.proc = {}
+        self.pins = read(p['approval'], True)
+        self.verify()
+        self.scope = digest(canonical([paths, self.pins, self.inode()]))
+        self.env = dict(SYSTEM, HOME=str(HOME), PYTHONNOUSERSITE='1', ANDROID_HOME=str(p['sdk']),
+                        ANDROID_SDK_ROOT=str(p['sdk']), AT01_ADB=str(p['adb']))
+        for k in ('LANG', 'TMPDIR', 'USER', 'LOGNAME'):
+            if k in os.environ:
+                self.env[k] = os.environ[k]
+        self.env['PATH'] = ':'.join(str(p[k].parent) for k in ('python', 'node', 'adb')) + ':' + SYSTEM['PATH']
+
+    def inode(self):
+        s = regular(self.lock)
+        check(s.st_uid == os.getuid() and s.st_nlink == 1, '原锁异常')
+        return [s.st_dev, s.st_ino]
+
+    def verify(self):
+        p = self.p
+        check(read(p['approval'], True) == self.pins, '核准记录已变更')
+        check((p['bundle']/'SOURCE_COMMIT').read_text().strip() == BASE and
+              p['driver'].is_relative_to(p['protected']) and p['driver'].name == 'index.js'
+              and (p['appium_home']/'node_modules/appium-uiautomator2-driver/build/lib/index.js')
+              .samefile(p['driver'])
+              and any(p['appium'].is_relative_to(p[k]) for k in ('dependencies', 'modules'))
+              and p['appium'].is_file() and p['driver'].is_file()
+              and (p['sdk']/'platform-tools/adb').is_file(), '发行物不匹配')
+        pins = approved_bytes(p)
+        check(pins == self.pins, '独立核准摘要不匹配')
+        folder = p['frozen']/'workbench'
+        files = [*(folder/'blind').glob('*.py'), folder/'blind/index.html',
+                 folder/'blind/policy.json', folder/'__init__.py', folder/'explore.py']
+        for f in files:
+            regular(f)
+        self.runtime = {str(f.relative_to(p['frozen'])): digest(f.read_bytes()) for f in files}
+        check(digest(canonical(self.runtime)) == BUILD, '冻结程序不一致')
+        regular(p['old_log'], True)
+
+    def command(self, role, state):
+        p = self.p
+        if role == 'old':
+            return [str(p['python']), '-B', '-m', 'workbench.blind.service', '--root', str(p['root']),
+                    '--port', '8711', '--device', state['alias'], '--commit', OLD], p['frozen']
+        if role == 'driver':
+            return [str(p['node']), './'+p['appium'].name, '--address', '127.0.0.1', '--port',
+                    str(PORT[role]), '--use-drivers', 'uiautomator2', '--log-no-colors'], p['appium'].parent
+        return [str(p['python']), '-B', '-m', 'workbench', 'console', '--deepseek',
+                '--root', str(p['root']), '--port', str(PORT[role]), '--no-open'], p['bundle']
+
+    def ticket(self, role, state, pid):
+        return identity(pid, *self.command(role, state))
+
+    def lock_owner(self, state, pid=None):
+        check(state['inode'] == self.inode(), '锁已更换')
+        rows = lsof('-Fpl', str(self.lock))
+        if pid is None:
+            check(not rows, '原锁未释放')
+        else:
+            exclusive_owner(self.lock, pid, rows)
+        check(self.inode() == state['inode'], '锁已更换')
+
+    def log_idle(self, pid, path):
+        s = regular(path, True)
+        check(lsof('-a', '-p', str(pid), '-d', '1', '-Fn') == [f'p{pid}', 'n'+str(path)],
+              '日志非本进程')
+        text = path.read_bytes()
+        after = regular(path, True)
+        # Reading may change atime, never use it as an identity component.
+        fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+        check(abs(s.st_birthtime - int.from_bytes(bytes.fromhex(token(pid)[1])[:8], 'little')) < 5
+              and s.st_size == len(text) and all(getattr(after,k) == getattr(s,k) for k in fields), '日志代次不符')
+        text = text.decode()
+        trace_idle(text)
+        return text
+
+    def shared(self, state):
+        public, adb = listener(4723), listener(5037)
+        check(public and adb, '原服务缺失')
+        current = [token(public), token(adb)]
+        check(current[0][2] == str(self.p['node']) and current[1][2] == str(self.p['adb'])
+              and current == state.setdefault('shared', current), '共享进程身份变化')
+        check(not listener(8200), '发现转发占用')
+        quiet(public, 4723)
+        self.log_idle(public, self.p['log'])
+        idle_queue(self.p['root'])
+
+    def old(self, state):
+        pid = listener(8711)
+        data = get(8711)
+        original = [task for f in (self.p['root']/'exploration').glob('*/task.json')
+                    if (task := read(f)).get('commit') == OLD and task.get('manifest') == data['manifest']]
+        check(original and all(t.get('device') == data['device'] for t in original),
+              '原服务与登记不符')
+        snapshot = digest(canonical(data))
+        check(state.setdefault('original', snapshot) == snapshot, '原服务登记或任务变化')
+        alias = data['device']
+        check(re.fullmatch('[A-Za-z][A-Za-z0-9_-]{0,47}', alias)
+              and alias == state.setdefault('alias', alias)
+              and data['active'] is None and data['commit'] == OLD
+              and data['manifest']['runtime'] == self.runtime and data['manifest']['build'] == BUILD,
+              '旧服务版本、配置或活动状态不同')
+        for fd in ('1', '2'):
+            check(lsof('-a', '-p', str(pid), '-d', fd, '-Fn') ==
+                  [f'p{pid}', 'n'+str(self.p['old_log'])], '原日志归属不符')
+        self.lock_owner(state, pid)
+        quiet(pid, 8711)
+        return self.ticket('old', state, pid)
+
+    def prepare(self):
+        state = dict(scope=self.scope, inode=self.inode())
+        self.shared(state)
+        check(os.access(self.p['old_log'], os.W_OK) and os.access(self.oldpid.parent, os.W_OK)
+              and all(os.access(self.p[k], os.X_OK) for k in ('python', 'node', 'adb')),
+              '缺少恢复条件')
+        state['old'] = self.old(state)
+        regular(self.oldpid, True)
+        check(int(self.oldpid.read_text()) == state['old'][0], '旧 PID 记录不符')
+        check(not listener(PORT['driver']) and not listener(PORT['console']), '独立端口被占用')
+        return state
+
+    def driver(self, state):
+        pid = state['driver'][0]
+        check(listener(PORT['driver']) == pid and self.ticket('driver', state, pid) == state['driver'],
+              '独立服务身份发生变化')
+        text = self.log_idle(pid, STORE/state['log'])
+        paths = re.findall(r'^\[Appium\] Requiring driver at (.+)$', text, re.M)
+        check(len(set(paths)) == 1 and (self.p['protected']/paths[0]).resolve(strict=True) == self.p['driver']
+              and get(PORT['driver'], '/status')['value']['ready'] is True, '受保护驱动未确认')
+        quiet(pid, PORT['driver'])
+
+    def guard(self, role, state):
+        self.shared(state)
+        if role == 'old':
+            self.verify()
+            check(not listener(PORT['console']) and not listener(PORT['driver']), '独立端口被占用')
+            check(self.old(state) == state['old'] and
+                  int(self.oldpid.read_text()) == state['old'][0], '原进程发生变化')
+            return
+        self.lock_owner(state)
+        check(not listener(8711), '原服务意外重开')
+        if role == 'console':
+            check(listener(PORT[role]) == state[role][0], '控制台已变更')
+            drained(get(PORT[role]), self.p['root'])
+            quiet(state[role][0], PORT[role])
+        else:
+            check(not listener(PORT['console']), '控制台未退出')
+        self.driver(state)
+
+    def stop(self, role, state):
+        try:
+            self.guard(role, state)
+            pid = state[role][0]
+            if role == 'console':
+                drained(get(PORT[role]), self.p['root'])
+                self.lock_owner(state)
+            elif role == 'old':
+                check(get(8711)['active'] is None, '旧队列重新活动')
+                self.lock_owner(state, pid)
+            check(self.ticket(role, state, pid) == state[role], 'PID 已复用')
+        except (Exception, KeyboardInterrupt) as exc:
+            raise NotSignalled('发信号前复核未通过，未发停止请求') from exc
+        # Never classify an error during or after the signal as safe to retry.
+        os.kill(pid, signal.SIGINT if role == 'console' else signal.SIGTERM)
+
+    def gone(self, role, state):
+        pid = state[role][0]
+        if role in self.proc:
+            self.proc[role].poll()
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            check(not listener(PORT[role]), '端口未归还')
+            self.lock_owner(state)
+            return True
+        check(token(pid) == state[role], 'PID 已复用')
+        return False
+
+    def spawn(self, role, state):
+        argv, cwd = self.command(role, state)
+        env = self.env.copy()
+        if role == 'console':
+            env['AT01_APPIUM_PORT'] = str(PORT['driver'])
+        elif role == 'driver':
+            env['APPIUM_HOME'] = str(self.p['appium_home'])
+        from contextlib import nullcontext
+        try:
+            output = nullcontext(subprocess.DEVNULL)
+            if role == 'driver':
+                output = (STORE/state['log']).open('xb')
+            elif role == 'old':
+                output = self.p['old_log'].open('ab')
+            with output as log:
+                child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                         stdout=log, stderr=log, start_new_session=True, close_fds=True)
+        except OSError:
+            if role == 'old':
+                raise
+            raise NoChild('启动失败，未创建子进程') from None
+        self.proc[role] = child
+        return token(child.pid)
+
+    def ready(self, role, state):
+        pid = state[role][0]
+        def listening():
+            check(role not in self.proc or self.proc[role].poll() is None, '启动进程已退出')
+            return listener(PORT[role])
+        wait_for(listening)
+        check(listener(PORT[role]) == pid and self.ticket(role, state, pid) == state[role],
+              '新服务身份不符')
+        if role == 'old':
+            self.verify()
+            self.shared(state)
+            check(self.old(state) == state['old'], '恢复核对失败')
+            regular(self.oldpid, True)
+            check(int(self.oldpid.read_text()) in (pid, state['previous']), 'PID 记录已被替换')
+            if int(self.oldpid.read_text()) != pid:
+                check(state['phase'] == 'check:old', '恢复后的 PID 记录不一致')
+                atomic(self.oldpid, f'{pid}\n'.encode())
+            check(int(self.oldpid.read_text()) == pid and self.old(state) == state['old'], '恢复回读失败')
+        else:
+            self.guard(role, state)
+
+    def vacant(self, role, state):
+        self.verify()
+        self.shared(state)
+        self.lock_owner(state)
+        check(not listener(8711) and not listener(PORT['console']), '服务端口冲突')
+        regular(self.oldpid, True)
+        check(int(self.oldpid.read_text()) == state['previous'], '原 PID 记录改变')
+        if role == 'console':
+            self.driver(state)
+        else:
+            check(not listener(PORT['driver']), '独立端口冲突')
+
+    def check_exit(self, state):
+        path = STORE/state['log']
+        regular(path, True)
+        trace_idle(path.read_text())
+
+    def drain(self, state):
+        pid = state['console'][0]
+        def done():
+            check(listener(PORT['console']) == pid and self.ticket('console', state, pid)
+                  == state['console'], '控制台身份异常')
+            return get(PORT['console'])['active'] is None
+        wait_for(done)
+        self.guard('console', state)
+
+
+class NotSignalled(Hold):
+    pass
+
+
+class NoChild(Hold):
+    pass
+
+
+class Handoff:
+    """A durable intent without a corresponding receipt is never dispatched again."""
+    def __init__(self, host, path):
+        self.host, self.path = host, path
+        self.s = read(path, True) if os.path.lexists(path) else {'phase': 'new'}
+
+    def mark(self, phase):
+        atomic(self.path, canonical(dict(self.s, phase=phase)))
+        self.s['phase'] = phase
+
+    def stop(self, role):
+        self.host.guard(role, self.s)
+        self.mark('stop:'+role)
+        try:
+            self.host.stop(role, self.s)
+        except NotSignalled:
+            self.mark('restored' if role == 'old' else role)
+            raise
+        self.finish_stop(role)
+
+    def finish_stop(self, role):
+        wait_for(lambda: self.host.gone(role, self.s))
+        if role == 'driver':
+            self.host.check_exit(self.s)
+        self.mark({'old': 'vacant', 'console': 'driver', 'driver': 'vacant'}[role])
+
+    def launch(self, role):
+        self.host.vacant(role, self.s)
+        self.mark('start:'+role)
+        try:
+            ticket = self.host.spawn(role, self.s)
+        except NoChild:
+            self.mark('driver' if role == 'console' else 'vacant')
+            raise
+        except OSError:
+            # No PID receipt: a failure after exec is not evidence of non-launch.
+            raise Hold('缺启动回执，保留现场') from None
+        self.s[role] = ticket
+        self.mark('check:'+role)
+        self.confirm(role)
+
+    def confirm(self, role):
+        self.host.ready(role, self.s)
+        self.mark('restored' if role == 'old' else role)
+
+    def recover(self):
+        s = self.s
+        check(s.get('scope') == self.host.scope and re.fullmatch('[0-9a-f]{32}[.]log', s['log'])
+              and re.fullmatch('[a-zA-Z][a-zA-Z0-9_-]{0,47}', s['alias']), '本轮配置不符')
+        phase = s['phase']
+        if phase == 'restored':
+            self.host.ready('old', s)
+            return
+        if phase.startswith('stop:'):
+            self.finish_stop(phase.split(':')[1])
+        if phase.startswith('check:'):
+            role = phase.split(':')[1]
+            if role != 'old' and self.host.gone(role, s):
+                if role == 'driver':
+                    self.host.check_exit(s)
+                self.mark('driver' if role == 'console' else 'vacant')
+            else:
+                self.confirm(role)
+        if s['phase'] == 'console':
+            if self.host.gone('console', s):
+                self.mark('driver')
+            else:
+                self.host.drain(s)
+                self.stop('console')
+        if s['phase'] == 'driver':
+            if self.host.gone('driver', s):
+                self.host.check_exit(s)
+                self.mark('vacant')
+            else:
+                self.stop('driver')
+        if s['phase'] == 'vacant':
+            self.launch('old')
+        check(s['phase'] == 'restored', '未决交接，先人工对账，勿重复启动')
+
+    def start(self, interact):
+        check(self.s['phase'] in ('new', 'restored'), '已有交接，请选择恢复')
+        self.s = self.host.prepare()
+        self.s.update(previous=self.s['old'][0], log=os.urandom(16).hex()+'.log')
+        self.stop('old')
+        try:
+            self.launch('driver')
+            self.launch('console')
+            interact()
+        finally:
+            self.recover()
+
+
+def interact():
+    print('只在原版网页自主勾选、开始。结束时先等任务及复核完成，关闭网页。')
+    subprocess.run(['/usr/bin/open', f'http://127.0.0.1:{PORT["console"]}/'], check=True)
+    input('确认没有其他使用者、网页已关闭后按回车归还服务：')
+
+
+def main():
+    os.umask(0o077)
+    choice = input('1 仅看本地报告（只读）  2 准备测试（临停旧服务）  3 核对并恢复  其他退出：')
+    if choice not in ('1', '2', '3'):
+        return
+    s = STORE.lstat()
+    check(STORE.resolve() == STORE and stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid()
+          and stat.S_IMODE(s.st_mode) == 0o700, '请核对本机私有目录')
+    paths = read(STORE/'paths.json', True)
+    if choice == '1':
+        report = Path(paths['report'])
+        regular(report)
+        check(report.name == 'report.html', '仅支持已核准本地报告')
+        subprocess.run(['/usr/bin/open', report.as_uri()], check=True)
+        return
+    with os.fdopen(os.open(STORE/'launcher.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        flow = Handoff(Mac(paths), STORE/'handoff.json')
+        if choice == '2':
+            check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
+            flow.start(interact)
+        else:
+            flow.recover()
+        print('已核对原服务、进程、版本和锁。')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Hold as exc:
+        sys.exit(str(exc))
+    except (Exception, KeyboardInterrupt):
+        sys.exit('交接未确认。请核对本机环境与记录；无自动重试。')
