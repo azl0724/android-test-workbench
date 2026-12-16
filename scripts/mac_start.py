@@ -15,7 +15,7 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.8'
+EXPLORER_VERSION = '0.3.0-preview.9'
 PRIOR_EXPLORER = '0.3.0-preview.1'
 IDLE_EVIDENCE_SHA256 = '35b6185900adbb30ff59ef66b9deafd12d6188f19f09ea8547bea8d3305ff64b'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
@@ -402,7 +402,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -801,7 +801,7 @@ class Handoff:
 
 
 def interact():
-    print('只在原版网页自主勾选、开始。结束时先等任务及复核完成，关闭网页。')
+    print('配对测试可直接点开始，通用探索需确认只读范围。等任务及复核完成后关闭网页。')
     subprocess.run(['/usr/bin/open', f'http://127.0.0.1:{PORT["console"]}/'], check=True)
     input('确认没有其他使用者、网页已关闭后按回车归还服务：')
 

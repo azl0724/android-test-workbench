@@ -70,7 +70,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.8　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.9　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -82,10 +82,9 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <div id="pairedForm">
 <span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
-<p>在绑定设备上执行首轮测试和独立复测。每轮安装测试应用、创建分身并读写随机标记，结束后仅清理本轮分身和安装的测试应用，核对设备还原情况。</p>
-<p>截图和界面 XML 保存在本机，可能含隐私信息。测试期间请勿操作设备，清理未确认时请人工核查。</p>
-<label><input type="checkbox" id="consent" autocomplete="off">我有设备授权，同意上述操作及本机截图和 XML 采集</label>
-<button id="start" disabled>开始配对测试</button>
+<p id="pairScope">在已授权的绑定设备上执行首轮和独立复测。每轮临时安装测试应用，创建分身并读写随机标记。结束后仅清理本轮分身和测试应用。</p>
+<p id="pairCapture">截图和界面 XML 仅保存在本机，可能含隐私信息。测试期间请勿操作设备，清理未确认时请人工核查。</p>
+<button id="start" aria-describedby="pairScope pairCapture" disabled>开始配对测试</button>
 </div>
 <div id="exploreForm" hidden>
 <span class="tag">只读导航 · 本机设备</span>
@@ -149,13 +148,13 @@ let exploring=location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const packageName=()=>$('package').value.trim()
 const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
-function clearConsent(){
- for(const id of ['consent','exploreConsent'])$(id).checked=false
+function resetExploreConsent(){
+ $('exploreConsent').checked=false
 }
 function switchMode(next){
  if(posting||exploring===next)return
  exploring=next
- clearConsent()
+ resetExploreConsent()
  $('notice').textContent=''
  window.history.replaceState(null,'',exploring?'#explore':'/')
  selected=''
@@ -167,14 +166,16 @@ function controls(){
  const busy=!!active||posting||!online
  $('pairedMode').disabled=$('exploreMode').disabled=posting
  $('package').disabled=posting
- $('consent').disabled=$('exploreConsent').disabled=posting
+ $('exploreConsent').disabled=posting
  const queued=tasks.filter(item=>item.status==='queued').length
  $('queueStatus').textContent=!online?'等待本机连接':active?
    '队列运行中 · '+(current?.profile==='explore'?'通用探索':'Clone App 双轮')+' · '+active:
    queued?queued+' 项等待手动重试':'本机队列空闲'
  $('retry').hidden=!t?.retryable
  $('retry').textContent=exploring?'重试选中的探索任务':'重试选中的配对任务'
- $('start').disabled=exploring||busy||!$('consent').checked
+ $('start').disabled=exploring||busy
+ $('start').textContent=posting?'正在提交…':!online?'等待本机连接':active?
+   (current?.profile==='explore'?'通用探索进行中':'配对任务进行中'):'开始配对测试'
  $('exploreStart').disabled=!exploring||busy||!validPackage()||!$('exploreConsent').checked
  $('retry').disabled=!t?.retryable||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
  if(t?.retryable&&exploring)$('exploreStart').disabled=true
@@ -214,7 +215,7 @@ function render(){
    if(exploring)button.append(node('small',item.package))
    button.append(node('small',item.queued?new Date(item.queued/1e6).toLocaleString('zh-CN'):''))
    button.setAttribute('aria-current',item===t)
-   button.onclick=()=>{if(!posting){selected=item.key;clearConsent();$('notice').textContent='';render()}}
+   button.onclick=()=>{if(!posting){selected=item.key;resetExploreConsent();$('notice').textContent='';render()}}
    return button
  }))
  if(!rows.length)$('history').textContent='暂无任务'
@@ -322,7 +323,7 @@ async function submit(path){
      headers['Content-Type']='application/json'
      options.body=JSON.stringify({package:packageName(),consent:$('exploreConsent').checked})
    }
-   clearConsent()
+   resetExploreConsent()
    const res=await fetch(path,options)
    const data=await res.json()
    if(res.ok){
@@ -334,15 +335,14 @@ async function submit(path){
  await refresh()
  posting=false;controls()
 }
-clearConsent()
+resetExploreConsent()
 $('pairedMode').onclick=()=>switchMode(false)
 $('exploreMode').onclick=()=>switchMode(true)
-$('package').oninput=()=>{clearConsent();controls()}
+$('package').oninput=()=>{resetExploreConsent();controls()}
 $('exploreConsent').onchange=controls
 $('exploreStart').onclick=()=>submit('/api/explore')
 $('stop').onclick=()=>submit('/api/stop/'+selected)
-$('consent').onchange=controls
-$('start').onclick=()=>submit('/api/start')
+$('start').onclick=e=>{if(!$('start').disabled&&!(e?.detail>1))submit('/api/start')}
 $('retry').onclick=()=>submit('/api/retry/'+selected)
 render()
 async function poll(){if(!posting)await refresh();setTimeout(poll,1500)}
