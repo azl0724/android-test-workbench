@@ -39,12 +39,18 @@ class ReviewFlow(unittest.TestCase):
 
     def run_once(self):
         with console.Console(self.root, deepseek=True) as server:
-            key = server.submit(None)
+            key = server.submit(None, consent=True)
             server.worker.join(timeout=10)
             self.assertFalse(server.worker.is_alive())
             folder = self.root/'clone-v1'/key
             self.assertEqual(read(folder/'task.json')['status'], 'blocked')
-            self.assertEqual(server.tasks()['tasks'][0]['deputy'], read(folder/'deputy.json'))
+            visible = server.tasks()['tasks'][0]['deputy']
+            raw = read(folder/'deputy.json')
+            self.assertEqual(visible['status'], raw['status'])
+            if raw['status'] == 'completed':
+                self.assertEqual(visible, raw)
+            else:
+                self.assertNotIn('result', visible)
             return folder
 
     def test_request_follows_release_and_is_never_repeated(self):
@@ -67,6 +73,7 @@ class ReviewFlow(unittest.TestCase):
         path = folder/'deputy'/'result.txt'
         path.write_bytes(b'{}')
         self.assertEqual(deputy.verify(folder), 2)
+        self.assertEqual(console.snapshot(folder)['deputy'], dict(status='invalid'))
         self.assertEqual(deputy.dispatch(folder), 2)
         self.conn.request.assert_called_once()
 
@@ -83,6 +90,13 @@ class ReviewFlow(unittest.TestCase):
         self.assertEqual(read(folder/'deputy.json')['status'], 'unknown')
         self.assertEqual(deputy.dispatch(folder), 2)
         self.assertNotIn('hidden', (folder/'deputy.json').read_text())
+        self.conn.request.assert_called_once()
+
+    def test_service_timeout_is_ambiguous(self):
+        self.reply.status = 504
+        folder = self.run_once()
+        self.assertEqual(read(folder/'deputy.json')['status'], 'unknown')
+        self.assertEqual(deputy.dispatch(folder), 2)
         self.conn.request.assert_called_once()
 
     def test_wrong_step_cannot_become_review(self):

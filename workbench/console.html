@@ -55,8 +55,9 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
 <p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
 <p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
+<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作与本机采集范围</label>
 <p id="scope"></p>
-<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作、采集与复核范围</label>
+<label><input type="checkbox" id="deputyConsent" autocomplete="off" disabled>仅为本次新任务授权一次 DeepSeek 付费复核（可选）</label>
 <button id="start" disabled>开始配对测试</button>
 <button id="retry" hidden disabled>重试当前排队任务</button>
 <div id="notice" role="alert"></div>
@@ -96,6 +97,8 @@ let deepseek=false,tasks=[],selected='',busy=false,posting=false,online=false,ep
 function controls(){
  const t=tasks.find(t=>t.key===selected)
  $('retry').hidden=!t?.retryable
+ $('deputyConsent').disabled=!deepseek||posting||busy||!online
+ $('retry').textContent=t?.review_consent&&deepseek?'重试排队任务（沿用付费复核授权）':'重试排队任务（不复核）'
  $('start').disabled=$('retry').disabled=busy||posting||!online||!$('consent').checked
 }
 function render(){
@@ -146,7 +149,7 @@ function render(){
    return a
  }
  $('scope').textContent=deepseek
-   ?'新任务结束并释放设备锁后，自动调用一次 DeepSeek，可能产生费用。仅发送匿名事实（步骤序号、两轮状态、原因类别和统计计数），不发送截图或 XML。未授权的历史任务不会补发。'
+   ?'勾选后，新任务结束并释放设备锁时调用一次 DeepSeek。即使测试受阻或失败也可能产生费用。不勾选可单独运行测试。重试仅沿用原授权。仅发送匿名事实（步骤序号、两轮状态、原因类别和统计计数），不发送截图或 XML。未授权的历史任务不会补发。'
    :'DeepSeek 协作已关闭。本次运行不发送复核请求。'
  const d=t.deputy||{},result=d.result||{}
  const states={pending:'待复核',running:'复核中',completed:'已返回',blocked:'复核受阻',unknown:'调用结果未知',invalid:'回执无效'}
@@ -157,7 +160,7 @@ function render(){
  for(const [field,title] of [['focus','关注步骤'],['diagnosis','诊断'],['counterexample','反例'],['check','建议核查']]){
    if(d.status==='completed'&&result[field])$('analysis').append(node('h3',title),node('p',result[field]))
  }
- const received=Object.keys(d).length>0
+ const received=d.status==='completed'
  $('receipt').replaceChildren()
  if(received)$('receipt').append(link('deputy.json','↓ deputy.json',true))
  $('reviewDetails').hidden=!received
@@ -201,7 +204,14 @@ async function refresh(){
 async function submit(path){
  posting=true;controls();$('notice').textContent=''
  try{
-   const res=await fetch(path,{method:'POST',headers:{'X-Console-Token':document.querySelector('meta[name=token]').content}})
+   const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
+   const options={method:'POST',headers}
+   if(path==='/api/start'){
+     headers['Content-Type']='application/json'
+     options.body=JSON.stringify({deputyConsent:deepseek&&$('deputyConsent').checked})
+   }
+   $('deputyConsent').checked=false
+   const res=await fetch(path,options)
    const data=await res.json()
    if(res.ok){selected=data.key;$('consent').checked=false}
    else $('notice').textContent=data.error||'提交被拒绝，请刷新页面。'
@@ -209,6 +219,7 @@ async function submit(path){
  await refresh()
  posting=false;controls()
 }
+$('deputyConsent').checked=false
 $('consent').onchange=controls
 $('start').onclick=()=>submit('/api/start')
 $('retry').onclick=()=>submit('/api/retry/'+selected)

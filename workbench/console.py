@@ -62,10 +62,28 @@ def opted_in(folder, task):
     return (task.get('origin') == 'console' and task.get('key') == folder.name
             and task.get('profile') == 'paired' and bool(task.get('submission_sha256'))
             and consent == dict(key=folder.name, submission_sha256=task['submission_sha256'],
-                                review='codex-deputy-v1'))
+                                review='codex-deputy-v1', explicit=True))
 
 
-def snapshot(folder):
+def checked_receipt(folder, active):
+    path = folder / 'deputy.json'
+    if not path.exists() and not path.is_symlink():
+        return {}
+    receipt = record(folder, 'deputy.json')
+    status = receipt.get('status')
+    if status == 'completed':
+        from .clone import deputy
+        if deputy.verify(folder) == 0 and record(folder, 'deputy.json') == receipt:
+            return receipt
+    elif status in ('pending', 'running'):
+        return dict(status=status if active else 'unknown')
+    elif status in ('blocked', 'unknown'):
+        return {k: receipt[k] for k in ('status', 'error', 'http_status', 'started', 'ended',
+                                        'assignment', 'elapsed_ms') if k in receipt}
+    return dict(status='invalid')
+
+
+def snapshot(folder, active=False):
     key = folder.name
     if not re.fullmatch(KEY, key) or folder.parent.is_symlink() or folder.is_symlink():
         return None
@@ -88,7 +106,7 @@ def snapshot(folder):
     names = set(os.listdir(folder)) if not folder.is_symlink() else set()
     frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
                     and n[:-4] + '.xml' in names)
-    receipt = record(folder, 'deputy.json') if task.get('status') in TERMINAL else {}
+    receipt = checked_receipt(folder, active) if task.get('status') in TERMINAL else {}
     return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
@@ -119,7 +137,7 @@ class Console(ThreadingHTTPServer):
             for folder in self.folder.iterdir():
                 if folder.is_symlink() or not folder.is_dir():
                     continue
-                row = snapshot(folder)
+                row = snapshot(folder, folder.name == active)
                 if row:
                     key = row['key']
                     row.update(active=key == active, message=messages.get(key, ''),
@@ -129,7 +147,9 @@ class Console(ThreadingHTTPServer):
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
         return dict(tasks=rows, active=active, deepseek=self.deepseek)
 
-    def submit(self, retry):
+    def submit(self, retry, consent=False):
+        if consent and (retry or not self.deepseek):
+            return None
         with self.guard:
             if self.active or self.folder.is_symlink():
                 return None
@@ -145,11 +165,11 @@ class Console(ThreadingHTTPServer):
                 if (self.folder / key).exists():
                     return None
                 task = queue.enqueue(self.root, key, profile='paired', origin='console')
-                if self.deepseek:
+                if consent is True:
                     # Bind consent to this immutable submission, never to a later page load.
                     queue.frozen(self.folder / key / CONSENT, dict(
                         key=key, submission_sha256=task['submission_sha256'],
-                        review='codex-deputy-v1'))
+                        review='codex-deputy-v1', explicit=True))
             self.active = key
             self.messages.pop(key, None)
             self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
@@ -175,9 +195,11 @@ class Console(ThreadingHTTPServer):
                             and saved.get('status') == task['status']
                             and not (folder / 'deputy.json').exists()):
                         from .clone import deputy
-                        deputy.dispatch(folder)
+                        result = deputy.dispatch(folder)
                         if not record(folder, 'deputy.json'):
                             message = '协作未生成回执，未自动重试。'
+                        elif result != 0:
+                            message = '复核未通过本地校验，未自动重试。'
                 except Exception:
                     message = '协作不可用，请核对本机服务。未自动重试。'
         finally:
@@ -226,7 +248,26 @@ class Handler(BaseHTTPRequestHandler):
         if not retry and self.path != '/api/start':
             return self.reply(404, {})
         try:
-            key = self.server.submit(retry.group(1) if retry else None)
+            lengths = self.headers.get_all('Content-Length', ['0'])
+            if len(lengths) != 1 or not re.fullmatch('[0-9]{1,3}', lengths[0]) or 'Transfer-Encoding' in self.headers:
+                raise ValueError
+            length = int(lengths[0])
+            consent = False
+            if length:
+                if retry or self.headers.get_content_type() != 'application/json':
+                    raise ValueError
+                fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
+                if fields not in ([('deputyConsent', True)], [('deputyConsent', False)]):
+                    raise ValueError
+                consent = fields[0][1]
+                if type(consent) is not bool:
+                    raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            return self.reply(400, dict(error='请核对本次复核选项。'))
+        if consent and not self.server.deepseek:
+            return self.reply(403, dict(error='复核服务未启用。'))
+        try:
+            key = self.server.submit(retry.group(1) if retry else None, consent)
         except Exception:
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
@@ -251,8 +292,11 @@ class Handler(BaseHTTPRequestHandler):
                 mime = EXPORTS.get(name)
                 if row and re.fullmatch(FRAME + r'\.(png|xml)', name) and name[:-4] in row['frames']:
                     mime = 'image/png' if name.endswith('.png') else 'text/plain; charset=utf-8'
-                if row and row['deputy'] and mode == 'download' and name == 'deputy.json':
-                    mime = 'application/json'
+                if (row and row['deputy'].get('status') == 'completed'
+                        and mode == 'download' and name == 'deputy.json'):
+                    data = read_file(folder, name)
+                    if json.loads(data) == row['deputy']:
+                        return self.reply(200, data, download=name)
                 if row and mime:
                     data = read_file(folder, name)
                     return self.reply(200, data, mime, name if mode == 'download' else None)
@@ -267,7 +311,7 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')
     parser.add_argument('--deepseek', action='store_true', default=os.getenv('ATW_DEEPSEEK') == '1',
-                        help='新任务完成后调用一次 DeepSeek 复核匿名事实，可能产生费用')
+                        help='提供可选的 DeepSeek 复核，每次新提交须单独授权，可能产生费用')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:

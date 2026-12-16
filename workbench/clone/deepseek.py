@@ -48,6 +48,8 @@ def call(prompt):
     try:
         conn.request('POST', '/chat/completions', body, headers)
         reply = conn.getresponse()
+        if reply.status in (408, 504) or reply.status >= 500:
+            raise CallError('unknown', '服务端未确认模型结果，可能已计费，未重发', reply.status)
         if reply.status != 200:
             raise CallError('blocked', '模型服务未接受请求，未重发', reply.status)
         raw = reply.read(65537)

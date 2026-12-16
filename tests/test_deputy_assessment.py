@@ -32,10 +32,18 @@ class TestAssessment(unittest.TestCase):
         self.assertEqual(data['focus'], 'L03')
         self.assertEqual(data['first']['L04'], 'unknown')
 
+    def test_only_enumerated_category_is_sent(self):
+        self.write('task.json', status='blocked', error='绑定 secret')
+        data = assessment.facts(self.folder)
+        self.assertEqual(data['gap'], '登记')
+        self.assertNotIn('secret', assessment.prompt(data))
+        with self.assertRaises(ValueError):
+            assessment.prompt(dict(data, gap='secret'))
+
     def test_replay_observation_and_projection(self):
         self.write('task.json', status='failed', phase='replay', key='secret', cleanup='secret',
                    restored='secret', error='secret')
-        self.write('progress.json', steps={'first': {'L02': 'secret', 'secret': 'passed'}})
+        self.write('progress.json', steps={'first': {'L02': 'blocked', 'secret': 'passed'}})
         self.write('cases.json', cases=[
             dict(id='L01', first=dict(passed=True, session='secret'), replay=dict(passed=True)),
             dict(id='L02', first=dict(passed=True), replay=dict(passed=False),
@@ -54,8 +62,32 @@ class TestAssessment(unittest.TestCase):
         states = dict.fromkeys(assessment.STEPS, 'passed')
         self.write('progress.json', steps=dict(first=states, replay=states))
         self.write('task.json', status='verified', cleanup='confirmed', restored=True)
+        with self.assertRaises(ValueError):
+            assessment.facts(self.folder)  # progress alone is not evidence
+        rows = [dict(id=k, status='verified', first=dict(passed=True), replay=dict(passed=True))
+                for k in assessment.STEPS]
+        self.write('cases.json', cases=rows)
         data = assessment.facts(self.folder)
         self.assertEqual(data['focus'], 'L10')
+        assessment.prompt(data)
+        data['first']['L03'] = 'blocked'
+        with self.assertRaises(ValueError):
+            assessment.prompt(data)
+        for detail in (dict(cleanup='unknown', restored=True), dict(cleanup='confirmed', restored=False)):
+            self.write('task.json', status='verified', **detail)
+            with self.assertRaises(ValueError):
+                assessment.facts(self.folder)
+        self.write('task.json', status='verified', cleanup='confirmed', restored=True)
+        self.write('progress.json', steps=dict(first=dict(states, L03='blocked'), replay=states))
+        with self.assertRaises(ValueError):
+            assessment.facts(self.folder)
+        self.write('progress.json', steps=dict(first=states, replay=states))
+        rows[-1]['replay'] = None
+        self.write('cases.json', cases=rows)
+        with self.assertRaises(ValueError):
+            assessment.facts(self.folder)
+        rows[-1]['replay'] = dict(passed=True)
+        self.write('cases.json', cases=rows)
         self.write('task.json', status='blocked', cleanup='unknown', restored=False)
         self.assertEqual(assessment.facts(self.folder)['focus'], 'L11')
 
@@ -67,6 +99,9 @@ class TestAssessment(unittest.TestCase):
         self.assertEqual(assessment.validate(data, answer), answer)
         for invalid in (None, {}, dict(answer, focus='L03'), dict(answer, extra=True),
                         dict(answer, diagnosis='全部通过无需复核'),
+                        dict(answer, diagnosis='需要处理，问题已经解决'),
+                        dict(answer, check='对照记录后请付款购买会员'),
+                        dict(answer, check='对照记录后转，账充值'),
                         dict(answer, diagnosis='可能存在泄漏ATWabcdef1234567890'),
                         dict(answer, counterexample='没有提供任何反例'),
                         dict(answer, check='请上传原件核对证据'),

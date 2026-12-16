@@ -5,7 +5,7 @@
     "profile": "paired",
     "collaboration": {
       "version": "codex-deputy-v1",
-      "trigger": "本机操作员显式启用协作后，控制台任务到达终态且释放设备锁，Codex 自动按情况派发一次。正常双轮做反例分析，失败或受阻做缺口归因。界面轮询不触发。重复任务不可重新计费。",
+      "trigger": "每次新任务单独勾选付费复核，确认绑定提交摘要后，控制台任务到达终态且释放设备锁，Codex 自动按情况派发一次。正常双轮做反例分析，失败或受阻做缺口归因。界面轮询不触发。重复任务不可重新计费。",
       "boundary": "仅允许步骤序号、两轮状态、原因分类和匿名计数。禁止地址、密钥、会话、包列表、原件、原始报错和用户输入。模型无动作权限，输出不改变验收和设备锁。",
       "interface": "workbench.clone.deputy.dispatch(folder) and verify(folder) returning int 0 or 2. workbench.clone.assessment.facts(folder) -> dict, prompt(facts) -> str, validate(facts, answer:dict) -> dict {focus, diagnosis, counterexample, check}, raises ValueError on invalid. workbench.clone.deepseek.call(prompt:str) -> dict {model, content, usage, http_status, route}; request goes via approved local integration only.",
       "artifacts": "deputy.json {status:pending|running|completed|blocked|unknown|invalid, assignment, model, route, started, ended, elapsed_ms, http_status, input_sha256, output_sha256, usage, exit_code, error?, result?:{focus, diagnosis, counterexample, check}}. Persist whitelisted input and raw model text separately under deputy/ locally. Bind task, revision and hashes offline. No hidden retry. Distinguish terminal score and review.",

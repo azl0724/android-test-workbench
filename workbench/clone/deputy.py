@@ -30,10 +30,12 @@ def _source(folder):
     submission(task, folder)
     consent = folder/'deputy-consent.json'
     require(not consent.is_symlink() and read(consent) == dict(
-        key=task['key'], submission_sha256=task['submission_sha256'], review=SCHEMA),
+        key=task['key'], submission_sha256=task['submission_sha256'], review=SCHEMA, explicit=True),
         '任务未启用自动委派')
     for name in ('task.json', 'submission.json', 'cases.json', 'progress.json'):
         require(not (folder/name).is_symlink(), '记录类型异常')
+    if task['status'] == 'verified':
+        require('cases.json' in task['artifacts'], '缺少用例摘要')
     if 'cases.json' in task['artifacts']:
         require(sha((folder/'cases.json').read_bytes()) == task['artifacts']['cases.json'],
                 '用例文件不一致')

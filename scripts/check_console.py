@@ -50,7 +50,7 @@ def check_page(tmp):
     ], timeout=45)
     page = Page()
     page.feed(result.decode())
-    required = {"consent", "start", "history", "steps", "detail", "retry"}
+    required = {"consent", "deputyConsent", "reviewStatus", "start", "history", "steps", "detail", "retry"}
     if not page.ready or page.rows != 11 or not required <= page.ids:
         raise SystemExit(f"Console ready={page.ready}, steps={page.rows}, missing={required - page.ids}")
     print("Chrome rendered the empty queue and 11 steps")
@@ -98,11 +98,17 @@ def click_through(tmp, root):
             call(base+'/url', {'url':'http://127.0.0.1:18765/'})
             wait(lambda: test('document.body.dataset.ready === "true"'))
             assert test('document.querySelector("#start").disabled')
+            assert test('!document.querySelector("#deputyConsent").checked')
+            assert test('!document.querySelector("#deputyConsent").disabled')
+            click('#deputyConsent')
+            assert test('document.querySelector("#start").disabled')
             click('#consent')
             click('#start')
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#exports a").length >= 4')
+            wait(lambda: test('document.querySelector("#reviewStatus").innerText.includes("复核受阻")'))
+            assert test('!document.querySelector("#deputyConsent").checked')
             call(base+'/refresh', {})
             wait(lambda: test('!!document.querySelector("#exports a[target]")'))
             click('#exports a[target]')
@@ -116,6 +122,11 @@ def click_through(tmp, root):
             assert record['origin'] == 'console'
             assert record['exit_code'] == 2 and not (task.parent/'first').exists()
             assert all((task.parent/f).is_file() for f in ('features.xlsx','report.html','cases.json'))
+            assert json.loads((task.parent/'deputy-consent.json').read_bytes())['explicit'] is True
+            review = json.loads((task.parent/'deputy.json').read_bytes())
+            assert review['status'] == 'blocked' and review['http_status'] is None
+            assert review['error'] == '本机未能使用既有模型配置，未发送请求'
+            print("Chrome opted in per task. No provider configuration or outgoing request.")
             print("Chrome clicked start, observed one blocked task, refreshed, opened all 11 report rows.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
@@ -150,7 +161,7 @@ def smoke(tmp):
                    cwd=app, env=env, check=True, timeout=15)
     with subprocess.Popen([
         "python3", "-B", "-m", "workbench", "console", "--root", str(root),
-        "--no-open", "--port", "18765",
+        "--no-open", "--deepseek", "--port", "18765",
     ], cwd=app, env=env, stdout=subprocess.PIPE) as server:
         try:
             with selectors.DefaultSelector() as selector:

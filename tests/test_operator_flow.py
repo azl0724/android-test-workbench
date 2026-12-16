@@ -299,8 +299,16 @@ class TestOperatorFlow(unittest.TestCase):
                 self.assertFalse(record['replay']['passed'])
                 self.assertEqual(read(isolated/'clone-v1'/bad/'progress.json')['counts']['replay'], 10)
             from workbench.console import Console
-            with Console(root) as console:
-                key = console.submit(None)
+            from workbench.clone import deepseek, deputy
+            import json
+            opinion = dict(focus='L10', diagnosis='需要复查重开前后的进程差异',
+                           counterexample='若进程没有变化，可能读到旧界面',
+                           check='对照停止前后的两次进程记录')
+            response = dict(http_status=200, model='deepseek-flash', route=deepseek.ROUTE,
+                            usage={}, response_sha256='a'*64, content=json.dumps(opinion))
+            with Console(root, deepseek=True) as console, \
+                    patch.object(deepseek, 'call', return_value=response) as review:
+                key = console.submit(None, consent=True)
                 console.worker.join(timeout=30)
                 self.assertFalse(console.worker.is_alive())
                 folder = root/'clone-v1'/key
@@ -326,6 +334,17 @@ class TestOperatorFlow(unittest.TestCase):
         self.assertNotEqual(first['token'], replay['token'])
         self.assertEqual(len(read(folder / 'evidence.json')['bindings']), 22)
         self.assertEqual(pair_verify.verify(folder, console=True), 0)
+        review.assert_called_once()
+        self.assertEqual(deputy.verify(folder), 0)
+        self.assertEqual(read(folder/'deputy.json')['result'], opinion)
+        progress = folder/'progress.json'
+        original = progress.read_bytes()
+        changed_progress = read(progress)
+        changed_progress['steps']['first']['L03'] = 'blocked'
+        put(progress, changed_progress)
+        self.assertEqual(deputy.verify(folder), 2)
+        progress.write_bytes(original)
+        self.assertEqual(deputy.verify(folder), 0)
 
         # Rehash a conflicting deletion message through every index. An unrelated
         # confirmation must fail even where every file digest now agrees.

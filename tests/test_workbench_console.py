@@ -25,10 +25,10 @@ class ConsoleTests(unittest.TestCase):
         self.write_headers = {'Origin': 'http://' + self.server.host,
                               'X-Console-Token': self.server.token}
 
-    def request(self, path, expected=200, method='GET', **headers):
+    def request(self, path, expected=200, method='GET', body=None, **headers):
         client = HTTPConnection(self.server.host, timeout=3)
         try:
-            client.request(method, path, headers=headers)
+            client.request(method, path, body=body, headers=headers)
             response = client.getresponse()
             self.assertEqual(response.status, expected, path)
             self.headers = response.headers
@@ -36,8 +36,13 @@ class ConsoleTests(unittest.TestCase):
         finally:
             client.close()
 
-    def post(self, path, expected=202):
-        return json.loads(self.request(path, expected, 'POST', **self.write_headers))
+    def post(self, path, expected=202, consent=None):
+        headers = dict(self.write_headers)
+        body = None
+        if consent is not None:
+            headers['Content-Type'] = 'application/json'
+            body = json.dumps(dict(deputyConsent=consent))
+        return json.loads(self.request(path, expected, 'POST', body=body, **headers))
 
     def enqueue(self, root, key, profile, origin='cli'):
         folder = root / 'clone-v1' / key
@@ -143,8 +148,8 @@ class ConsoleTests(unittest.TestCase):
         path.write_text(json.dumps(task))
         return task
 
-    def submit_and_wait(self, path='/api/start'):
-        key = self.post(path)['key']
+    def submit_and_wait(self, path='/api/start', consent=None):
+        key = self.post(path, consent=consent)['key']
         self.server.worker.join(3)
         self.assertFalse(self.server.worker.is_alive())
         return self.server.folder / key
@@ -154,17 +159,25 @@ class ConsoleTests(unittest.TestCase):
         self.assertFalse(json.loads(self.request('/api/tasks'))['deepseek'])
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=self.finish):
+            self.post('/api/start', 403, True)
             folder = self.submit_and_wait()
             self.assertFalse((folder / console.CONSENT).exists())
             key = 'ui-' + '1' * 16
             self.enqueue(self.root, key, 'paired', 'console')
             self.server.deepseek = True
+            self.post('/api/start', 400, 1)
+            self.post('/api/start', 400, 'true')
+            self.post('/api/retry/' + key, 400, True)
+            for consent in (None, False):
+                folder = self.submit_and_wait(consent=consent)
+                self.assertFalse((folder / console.CONSENT).exists())
             self.submit_and_wait('/api/retry/' + key)
             self.request('/api/tasks')
             dispatch.assert_not_called()
 
     @patch('workbench.clone.deputy.dispatch')
-    def test_receipt_only_after_terminal_return(self, dispatch):
+    @patch('workbench.clone.deputy.verify', return_value=0)
+    def test_receipt_only_after_terminal_return(self, verify, dispatch):
         self.server.deepseek = True
         receipt = dict(status='completed', assignment='gap', elapsed_ms=230, model='stub',
                        usage={'total_tokens': 42}, input_sha256='1' * 64, output_sha256='2' * 64,
@@ -181,7 +194,7 @@ class ConsoleTests(unittest.TestCase):
         dispatch.side_effect = review
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=BlockingIOError) as work:
-            folder = self.submit_and_wait()
+            folder = self.submit_and_wait(consent=True)
             self.assertTrue(json.loads(self.request('/api/tasks'))['tasks'][0]['review_consent'])
             dispatch.assert_not_called()
             work.side_effect = self.finish
@@ -199,6 +212,16 @@ class ConsoleTests(unittest.TestCase):
         for name in ('deputy/input.json', 'deputy/output.txt', console.CONSENT):
             self.request(base + name, 404)
         self.request('/files/' + folder.name + '/deputy.json', 404)
+        verify.assert_called_with(folder)
+        verify.return_value = 2
+        row, = json.loads(self.request('/api/tasks'))['tasks']
+        self.assertEqual(row['deputy'], dict(status='invalid'))
+        self.request(base + 'deputy.json', 404)
+        for status in ('running', 'pending'):
+            (folder / 'deputy.json').write_text(json.dumps(dict(receipt, status=status)))
+            row, = json.loads(self.request('/api/tasks'))['tasks']
+            self.assertEqual(row['deputy'], dict(status='unknown'))
+            self.request(base + 'deputy.json', 404)
         dispatch.assert_called_once_with(folder)
 
     @patch('workbench.clone.deputy.dispatch', side_effect=RuntimeError('private'))
@@ -206,7 +229,7 @@ class ConsoleTests(unittest.TestCase):
         self.server.deepseek = True
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=self.finish):
-            folder = self.submit_and_wait()
+            folder = self.submit_and_wait(consent=True)
         for _ in range(2):
             row, = json.loads(self.request('/api/tasks'))['tasks']
             self.assertEqual(row['status'], 'failed')
