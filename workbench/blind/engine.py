@@ -81,6 +81,9 @@ class Engine:
         pending = self.folder / 'pending.xml'
         try:
             screen, xml, png, front = self.phone.observe(launching)
+            if getattr(self.phone, 'scoped', False) and (
+                    front != self.phone.package or screen.barrier or not screen.page or not screen.state):
+                raise OutsideTarget()
         except BaseException:
             if pending.is_file():
                 partial = self.folder / (name+'-partial.xml')
@@ -275,9 +278,10 @@ class Engine:
             self.save()
             if failure:
                 raise failure
-        replayed = [r['replay'] for r in by_id.values() if 'replay' in r]
-        if (getattr(self.phone, 'scoped', False) and replayed
-                and all(r['status'] == 'passed' for r in replayed)):
+        # A known in-app difference is still a completed observation. Keep that
+        # verdict and its partial path; only restore after the normal loop exit.
+        # Stops, unsafe captures and ambiguous commands all propagate above.
+        if getattr(self.phone, 'scoped', False) and any('replay' in r for r in by_id.values()):
             self._return_to_start()
 
     def _return_to_start(self):

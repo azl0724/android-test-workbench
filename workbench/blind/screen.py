@@ -84,6 +84,59 @@ def _restricted(node, package):
     return any(pattern.search(tokens) for pattern in (AUTH, _RISK, RISK, PRIVATE))
 
 
+
+def _edge_fragments(visible, parents):
+    """Recognize a sliver of an unlabelled row icon, never a control or row.
+
+    An Android scroll may expose the first few pixels of an offscreen image.
+    Require two complete examples in the very same column and a surviving row
+    label. No pixel or app-specific threshold. Keep the raw tree for all actions.
+    """
+    def rect(node):
+        m = re.fullmatch(r'\[([0-9]{1,6}),([0-9]{1,6})\]\[([0-9]{1,6}),([0-9]{1,6})\]',
+                         node.get('bounds', ''))
+        if m:
+            x, y, r, b = map(int, m.groups())
+            if x < r and y < b:
+                return x, y, r, b
+
+    passive = ('clickable', 'long-clickable', 'checkable', 'checked', 'selected',
+               'scrollable', 'focusable', 'focused', 'password')
+    live = set(visible)
+    complete, edges = Counter(), {}
+    for icon in visible:
+        if (icon.get('class') != 'android.widget.ImageView' or len(icon)
+                or icon.get('enabled') != 'true' or icon.get('displayed') != 'true'
+                or any(icon.get(k) != 'false' for k in passive)
+                or any(icon.get(k) for k in ('text', 'content-desc', 'resource-id', 'hint',
+                                               'tooltip-text', 'state-description', 'error'))):
+            continue
+        row = parents.get(icon)
+        if row not in live or row[0] is not icon or not any(
+                n in live and n.get('class') == 'android.widget.TextView' and label_of(n)
+                for n in row):
+            continue
+        container = parents.get(row)
+        while container in live and container.get('scrollable') != 'true':
+            container = parents.get(container)
+        if container not in live or not container.get('class', '').endswith(
+                ('ScrollView', 'RecyclerView', 'ListView')):
+            continue
+        a, b, c = rect(container), rect(row), rect(icon)
+        if not a or not b or not c or not (
+                a[0] <= b[0] <= c[0] < c[2] <= b[2] <= a[2] and
+                a[1] <= b[1] <= c[1] < c[3] <= b[3] <= a[3]):
+            continue
+        width, height = c[2]-c[0], c[3]-c[1]
+        key = (container, row.get('class'), c[0], c[2])
+        if width == height and a[1] < b[1] and b[3] < a[3]:
+            complete[key] += 1
+        elif (height*4 <= width and height < b[3]-b[1] and
+              (a[1] == b[1] == c[1] or a[3] == b[3] == c[3])):
+            edges[icon] = key
+    return {icon for icon, key in edges.items() if complete[key] >= 2}
+
+
 def navigation_view(xml, package, front):
     """Only the console's generic explorer uses this policy, including live rechecks."""
     return interpret(xml, package, front, navigation=True)
@@ -124,11 +177,15 @@ def interpret(xml, package, front, *, navigation=False):
     if navigation:
         # Preserve parentage, node ownership of labels and control state. Never
         # rewrite the XML or the raw selector used to locate a live element.
-        positions = {n: i for i, n in enumerate(visible)}
-        shape = [(*s, positions.get(parents.get(n))) for n, s in zip(visible, shape)]
-        flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(visible, flags)]
+        fragments = _edge_fragments(visible, parents)
+        shape = [s for n, s in zip(visible, shape) if n not in fragments]
+        flags = [f for n, f in zip(visible, flags) if n not in fragments]
+        identity = [n for n in visible if n not in fragments]
+        positions = {n: i for i, n in enumerate(identity)}
+        shape = [(*s, positions.get(parents.get(n))) for n, s in zip(identity, shape)]
+        flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(identity, flags)]
         names = [tuple(normalize(n.get(k, '').strip()) for k in ('text', 'content-desc'))
-                 if n.get('password') != 'true' else () for n in visible]
+                 if n.get('password') != 'true' else () for n in identity]
     page = signature([shape, [normalize(h) for h in headings[:1]]])
     state = signature([page, flags, names])
     combined = ' '.join(labels)

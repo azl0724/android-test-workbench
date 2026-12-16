@@ -48,7 +48,8 @@ def _check_frames(folder, task, run):
         require(sha(xml) == frame['xml'] and sha(png) == frame['png'] and
                 png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '现场证据未匹配')
         view = navigation_view(xml.decode('utf-8'), task['package'], frame['front'])
-        require(all(getattr(view, field) == frame[field]
+        require(not view.barrier and view.page and view.state and
+                all(getattr(view, field) == frame[field]
                     for field in ('page', 'state', 'title', 'barrier', 'notice')), 'XML 与状态不符')
         views[key] = view
 
@@ -95,7 +96,7 @@ def _check_replay(row, events, views):
                    s['entry'] in views[e['before']].choices and not s['entry']['reason']
                    for e, s in zip(events[1:], row['path'])))
     require((matches and replay['status'] == 'passed' and not replay['reason']) or
-            (not matches and replay['status'] in ('failed', 'blocked') and replay['reason']),
+            (not matches and replay['status'] == 'failed' and replay['reason']),
             '复测结果与实际路径不符')
 
 
@@ -143,8 +144,8 @@ def _check_navigation(folder, task, run, cases, rows):
         else:
             require('replay' not in row and row['reason'], '未覆盖原因缺失或违规复测')
     repeated = [r['replay'] for r in rows if 'replay' in r]
-    if task['status'] == 'completed' or (repeated and all(r['status'] == 'passed' for r in repeated)):
-        require(len(replay) == 1 and repeated and discovery[0].get('session_start') is True
+    if repeated:
+        require(len(replay) == 1 and discovery[0].get('session_start') is True
                 and discovery[0]['after'] == run['frames'][0]['name'], '缺少独立的恢复首屏记录')
         event = replay.pop()
         start = discovery[0]['after']

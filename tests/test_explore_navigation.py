@@ -66,6 +66,38 @@ class ScreenPolicy(unittest.TestCase):
         self.assertTrue(denied['reason'])
         self.assertFalse(scroll['reason'] or safe['reason'])
 
+    def test_only_a_clipped_passive_icon_with_column_witnesses_is_ignored(self):
+        def icon(top, height, **changes):
+            attrs = {k: 'false' for k in ('checked', 'checkable', 'clickable', 'long-clickable',
+                     'scrollable', 'focusable', 'focused', 'password', 'selected')}
+            attrs.update({'class': 'android.widget.ImageView', 'displayed': 'true',
+                          'bounds': f'[40,{top}][80,{top+height}]'})
+            attrs.update(changes)
+            return node('', ' '.join(f'{k}="{v}"' for k,v in attrs.items()))
+
+        def screen(edge='', shift=0, references=3, label='帮助'):
+            def row(top, bottom, prefix, text):
+                return node('', f'class="Row" bounds="[10,{top}][710,{bottom}]" clickable="true"',
+                            prefix + node(text, 'class="android.widget.TextView"'))
+            rows = row(154, 189+shift, edge, label)
+            for i in range(references):
+                y = 200+120*i+shift
+                rows += row(y, y+108, icon(y+34, 40), str(i))
+            rows += row(1152+shift, 1260+shift, icon(1186+shift, 40), '关于')
+            return view(node('', 'class="ScrollView" scrollable="true" bounds="[0,154][720,1280]"', rows))
+
+        baseline, shifted = screen(), screen(icon(154, 8), 11)
+        self.assertEqual((baseline.page, baseline.state, baseline.choices),
+                         (shifted.page, shifted.state, shifted.choices))
+        self.assertNotEqual(screen(icon(154, 8), 11, 0).page, screen(references=0).page)
+        self.assertNotEqual(screen(icon(154, 8), 11, label='帮助中心').state, baseline.state)
+        for edge in (icon(154, 11), icon(155, 8), icon(154, 8, selected='true'),
+                     icon(154, 8, **{'content-desc': '发送'}), icon(154, 8, clickable='true'),
+                     icon(154, 8, **{'resource-id': 'warn'}), icon(154, 8, checkable='true')):
+            self.assertNotEqual(screen(edge, 11).state, baseline.state)
+        danger = screen(icon(154, 8, **{'content-desc':'发送'}), 11)
+        self.assertTrue(danger.choices[1]['reason'])
+
     def test_live_recheck_uses_same_policy(self):
         with tempfile.TemporaryDirectory() as temp:
             phone = Phone(temp, interpreter=navigation_view)

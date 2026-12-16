@@ -8,7 +8,8 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from workbench.blind.common import manifest, put, read, sha
-from workbench.blind.engine import Engine, blank, seal
+from workbench.blind.device import OutsideTarget
+from workbench.blind.engine import Engine, Stopped, UnknownAction, blank, seal
 from workbench.blind.report import HEADER, report
 from workbench.blind.screen import navigation_view
 from workbench.blind.verify import verify
@@ -21,6 +22,7 @@ PNG = base64.b64decode(
 
 class Fixture:
     scoped = True
+    package = PKG
 
     def __init__(self, labels, receipts):
         self.labels, self.receipts = labels, receipts
@@ -44,7 +46,8 @@ class Evidence(unittest.TestCase):
         self.folder = Path(tmp.name) / ('ex-' + '1'*16)
         self.folder.mkdir()
 
-    def build(self, labels=('菜单', '帮助', '支付'), second=None, result=('completed', 0)):
+    def build(self, labels=('菜单', '帮助', '支付'), second=None, result=('completed', 0),
+              phone=Fixture):
         root = self.folder
         config = manifest()
         self.task = dict(id=root.name, key=root.name, origin='console', profile='explore',
@@ -56,11 +59,11 @@ class Evidence(unittest.TestCase):
                          cleanup='confirmed', submission_sha256=sha((root/'submission.json').read_bytes()))
         run = self.run_data = blank()
         receipts = []
-        Engine(root, run, Fixture(labels, receipts), lambda: None).discover()
+        Engine(root, run, phone(labels, receipts), lambda: None).discover()
         run['sessions'].append(dict(phase='自主探索', alias='one', cleanup='confirmed'))
         plan = seal(root, run, TARGET)
         if any(c['runnable'] for c in plan['cases']):
-            Engine(root, run, Fixture(second or labels, receipts), lambda: None).replay(plan)
+            Engine(root, run, phone(second or labels, receipts), lambda: None).replay(plan)
             run['sessions'].append(dict(phase='独立复测', alias='two', cleanup='confirmed'))
         run['phase'] = '完成'
         put(root/'session.private.json', dict(closed=True))
@@ -107,7 +110,73 @@ class Evidence(unittest.TestCase):
         self.assertFalse(summary['minimum_met'])
         self.assertEqual(summary['failed'], 1)
         self.assertEqual(read(self.folder/'cases.json')['results']['F0002']['status'], 'different')
-        self.assertNotIn('恢复首屏', [e['stage'] for e in self.run_data['events']])
+        self.assertTrue(self.run_data['events'][-1]['matched'])
+        self.assertEqual(self.run_data['events'][-1]['stage'], '恢复首屏')
+        self.task.update(status='completed', exit_code=0)
+        self.export(self.run_data)
+        with self.assertRaisesRegex(RuntimeError, '终态与导航复测结果不一致'):
+            verify(self.folder)
+
+    def test_changed_scroll_stops_before_tap_and_return_does_not_repair_failure(self):
+        class ListPhone(Fixture):
+            def observe(self, launching=False):
+                if self.page != 1:
+                    return super().observe(launching)
+                xml = (f'<hierarchy><node package="{PKG}" class="ListView" '
+                       'scrollable="true" enabled="true"/></hierarchy>')
+                return navigation_view(xml, PKG, PKG), xml.encode(), PNG, PKG
+
+        summary = self.build(('菜单', '', '帮助', '支付'), ('菜单', '', '关于', '支付'),
+                             ('failed', 1), ListPhone)
+        self.assertEqual((summary['failed'], summary['minimum_met']), (1, False))
+        run = self.run_data
+        last_case = [e['kind'] for e in run['events'] if e['stage'] == 'C0003']
+        self.assertEqual(last_case, ['launch', 'tap', 'scroll'])
+        self.assertTrue(run['events'][-1]['matched'])
+        self.assertEqual(run['events'][-1]['stage'], '恢复首屏')
+        result = read(self.folder/'cases.json')['results']['F0003']
+        self.assertEqual(result['status'], 'different')
+        self.assertNotIn(run['events'][-1]['after'], result['proof'])
+        self.assertNotEqual(result['actual'], result['expected'])
+        run['events'][-1]['matched'] = False
+        self.export(run)
+        with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
+            verify(self.folder)
+
+    def test_no_extra_command_after_stop_unsafe_capture_or_unknown_action(self):
+        labels = ('菜单', '帮助', '支付')
+        original = blank()
+        Engine(self.folder, original, Fixture(labels, []), lambda: None).discover()
+        plan = seal(self.folder, original, TARGET)
+        for cause, error in [('stop', Stopped), ('foreign', OutsideTarget),
+                             ('barrier', OutsideTarget), ('uncertain', UnknownAction)]:
+            with self.subTest(cause=cause):
+                run, receipts = deepcopy(original), []
+
+                class BlockedPhone(Fixture):
+                    def observe(self, launching=False):
+                        screen, xml, png, front = super().observe(launching)
+                        if run['phase'] == '恢复首屏':
+                            if cause == 'foreign':
+                                front = 'other.app'
+                            if cause == 'barrier':
+                                screen.barrier = '需要授权'
+                        return screen, xml, png, front
+
+                    def operate(self, operation, current):
+                        super().operate(operation, current)
+                        if cause == 'uncertain' and self.page == 2:
+                            raise TimeoutError()
+
+                def guard():
+                    if cause == 'stop' and run['phase'] == '恢复首屏':
+                        raise Stopped()
+
+                second = BlockedPhone(('菜单', '帮助', '关于'), receipts)
+                with self.assertRaises(error):
+                    Engine(self.folder, run, second, guard).replay(plan)
+                self.assertEqual([r['action'] for r in receipts], ['launch', 'tap', 'launch', 'tap', 'tap'])
+                self.assertFalse(any(e['stage'] == '恢复首屏' for e in run['events']))
 
     def test_home_return_is_separate_from_navigation_and_cases(self):
         summary = self.build()

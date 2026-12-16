@@ -15,7 +15,7 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.2'
+EXPLORER_VERSION = '0.3.0-preview.3'
 PRIOR_EXPLORER = '0.3.0-preview.1'
 IDLE_EVIDENCE_SHA256 = '35b6185900adbb30ff59ef66b9deafd12d6188f19f09ea8547bea8d3305ff64b'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
@@ -402,7 +402,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
