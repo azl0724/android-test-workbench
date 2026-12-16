@@ -27,12 +27,53 @@ def refs(value, prefix):
     return ids
 
 
+def visible(text):
+    """Only plain Markdown is authoritative. Preserve gaps at block boundaries."""
+    lines, fence, comment = [], None, False
+    for line in text.splitlines():
+        if fence:
+            if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
+                fence = None
+        elif comment or '<!--' in line:
+            comment = line.rfind('<!--') > line.rfind('-->')
+            if '<!--' not in line and '-->' not in line:
+                comment = True
+        elif match := re.match(r' {0,3}(`{3,}|~{3,})', line):
+            fence = match[1]
+        elif not line.startswith(('    ', '\t', '>')):
+            lines.append(line)
+            continue
+        lines.append('')
+    check(not fence and not comment, '代码块或注释未闭合')
+    return '\n'.join(lines)
+
+
+TABLES = {
+    'T': ('## 任务卡', '| 任务 | 主题 | R | ADR | defect | 负责人 | 动作 | 验收 |'),
+    'R': ('## 研究记录', '| 编号 | 主题 | 来源 | 提出 | CTO 批准 | 完成研究 | 实验开始 | 有结论 | 采纳 ADR |'),
+}
+
+
+def records(text):
+    lines = visible(text).splitlines()
+    for kind, (title, header) in TABLES.items():
+        check(lines.count(title) == lines.count(header) == 1, f'缺少或重复表头 {title}')
+        i = lines.index(header)
+        check(next((h for h in reversed(lines[:i]) if h.startswith('#')), '') == title
+              and i + 1 < len(lines) and lines[i+1] == '| --- ' * (header.count('|') - 1) + '|',
+              f'表格不在对应小节或缺少分隔行 {title}')
+        for line in lines[i+2:]:
+            if not line.strip():
+                break
+            check(line.startswith('|') and line[1:].lstrip().startswith(kind),
+                  f'记录类型或首列分隔符错误 {title}')
+            yield line
+
+
 def analyze(text, today):
     research, tasks, weeks, archive = {}, {}, {}, {}
-    for line in text.splitlines():
-        if not re.match(r'^\s*\|\s*[RrTt](?=[^|]*\|)', line):
-            continue
-        row = [s.strip() for s in line.strip().strip('|').split('|')]
+    for line in records(text):
+        row = [s.strip() for s in line.rstrip()[1:-1].split('|')]
         key = row[0]
         check(line.rstrip().endswith('|') and re.fullmatch('[RT][0-9]{3,}', key)
               and all(row) and len(row) > 1 and row[1] in TOPICS, f'行格式错误 {key}')
@@ -76,7 +117,7 @@ def validate(docs, report):
     def read(folder, key):
         p = docs / folder / (key + '.md')
         check(p.is_file() and not p.is_symlink(), f'引用文件缺失 {key}')
-        return p.read_text(encoding='utf-8')
+        return visible(p.read_text(encoding='utf-8'))
 
     pages = {p.stem for p in (docs / 'research').glob('R*.md') if p.stem != 'README'}
     check(pages == set(report['research']), '研究页与索引编号不一致')
@@ -96,8 +137,11 @@ def validate(docs, report):
                   f'实验缺证据 {key}')
         for decision in entry['adr']:
             record = read('decisions', decision)
-            check(f'采纳 {key}' in record.splitlines() and '## 异议记录' in record,
-                  f'缺明确采纳记录 {key}')
+            rulings = re.findall(r'^## CTO 裁定\n(.*?)(?=^#|\Z)', record, re.M | re.S)
+            votes = [v for r in rulings for v in r.splitlines() if v.strip()]
+            check(len(rulings) == 1 and '## 异议记录' in record.splitlines()
+                  and all(re.fullmatch(r'采纳 R[0-9]{3,}', v) for v in votes)
+                  and votes.count(f'采纳 {key}') == 1, f'缺明确采纳记录 {key}')
     for task in report['tasks'].values():
         for key in task['adr']:
             check('## 异议记录' in read('decisions', key), f'缺异议记录 {key}')
