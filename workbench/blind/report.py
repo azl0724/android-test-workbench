@@ -180,7 +180,13 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
     html.append('<h2 id="timeline">动作与现场</h2>')
     for i,e in enumerate(run['events'],1):
         before = '会话启动前未采集其他应用' if e.get('session_start') else links([e['before']])
-        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}　{before} → '
+        detail = ''
+        if explore and e['kind'] == 'scroll':
+            detail = ' · 继续滚动' if e.get('continuation') else ''
+            detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
+        elif explore and e['stage'] == '恢复首屏':
+            detail = ' · 已匹配首次状态' if e.get('matched') is True else ' · 未确认归位'
+        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}{detail}　{before} → '
                     + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')
     html.append('<h2>原始证据</h2>')

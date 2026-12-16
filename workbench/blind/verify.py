@@ -6,7 +6,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
-from .common import read, require, sha, manifest
+from .common import canonical, read, require, sha, manifest
 from .device import target_tree
 from .engine import feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html
@@ -61,6 +61,17 @@ def _check_frames(folder, task, run):
         require(event['kind'] == receipt['action'] and not event.get('error') and
                 receipt.get('acknowledged') is True and receipt.get('sent_at') and
                 receipt.get('ended_at'), '缺少已确认的设备动作')
+        require('continuation' not in receipt and ('continuation' not in event or
+                (event['continuation'] is True and event['kind'] == 'scroll'
+                 and i >= run['actions'] and re.fullmatch(r'C[0-9]{4}', event['stage']))),
+                '补滚只能出现在独立复测的同一用例中')
+        if event['kind'] == 'scroll':
+            require(type(event.get('can_scroll_more')) is bool and
+                    event['can_scroll_more'] is receipt.get('can_scroll_more'),
+                    '滚动余量缺失、类型错误或与设备回执不符')
+        else:
+            require('can_scroll_more' not in event and 'can_scroll_more' not in receipt,
+                    '非滚动动作含滚动余量')
         if event.get('session_start'):
             require(i in (0, run['actions']) and event['before'] is None and event['source'] is None
                     and event['kind'] == 'launch' and cursor < len(names)
@@ -77,9 +88,91 @@ def _check_frames(folder, task, run):
         before, after = views[event['before']], views[event['after']]
         require((event['source'], event['target'], event['barrier']) ==
                 (before.state, after.state, after.barrier), '动作状态与原始帧不符')
+        if event['kind'] == 'scroll':
+            choices = [c for c in before.choices if c['kind'] == 'scroll'
+                       and c['key'] == event.get('entry_key')]
+            require(len(choices) == 1 and not choices[0]['reason'] and
+                    choices[0]['label'] == event['label'], '滚动容器不唯一、不可用或有风险')
         cursor += 1
     require(cursor == len(names), '存在无动作证据')
     return views
+
+
+def _check_scroll_paths(run, discovery, views):
+    """Bind every occurrence of a scroll edge to its original DFS action."""
+    original = {}
+    for i, event in enumerate(discovery):
+        if event['kind'] != 'scroll':
+            continue
+        key = (event['source'], event['entry_key'])
+        if event['stage'] == '探索':
+            require(key not in original, '探索中重复滚动同一来源和容器')
+            original[key] = event
+        else:
+            require(event['stage'] == '重访' and key in original, '重访滚动缺少探索依据')
+            prior = original[key]
+            if (event['can_scroll_more'] is not prior['can_scroll_more'] or
+                    event['target'] != prior['target']):
+                require(i+1 == len(discovery) or discovery[i+1]['kind'] in ('back', 'launch'),
+                        '重访滚动不符后仍沿原路径执行')
+    linked = set()
+    for row in run['entries']:
+        path = row['path']
+        for i, step in enumerate(path):
+            entry = step['entry']
+            require('continuation' not in step, '补滚不能改写冻结路径')
+            if i+1 < len(path):
+                require(step['target'] and path[i+1]['source'] == step['target'], '探索路径断开')
+            if entry['kind'] != 'scroll' or step['target'] is None:
+                require('can_scroll_more' not in step, '非滚动或未执行步骤含滚动余量')
+                continue
+            key = (step['source'], entry['key'])
+            event = original.get(key)
+            require(event and step.get('can_scroll_more') is event['can_scroll_more'] and
+                    step['target'] == event['target'] and entry in views[event['before']].choices,
+                    '冻结滚动步骤与探索动作不符')
+            if i == len(path)-1:
+                require(key not in linked and row['entry'] == entry and row['from'] == step['source']
+                        and row.get('to') == step['target'] and
+                        row['proof'] == [event['before'], event['after']], '滚动探索证据不符')
+                linked.add(key)
+    require(linked == set(original), '探索滚动缺少对应路径')
+
+
+def _path_matches(path, events, views):
+    """Align physical events to logical steps, permitting one bounded continuation."""
+    cursor = 1  # The launch is already checked by the caller.
+    for step in path:
+        entry = step['entry']
+        view = views[events[cursor-1]['after']]
+        if view.state != step['source'] or entry['reason'] or view.choices.count(entry) != 1:
+            require(cursor == len(events), '来源或安全条件变化后仍执行动作')
+            return False
+        require(cursor < len(events), '缺少复测动作')
+        event = events[cursor]
+        cursor += 1
+        require('continuation' not in event and event['source'] == step['source'] and
+                event['kind'] == entry['kind'] and event['label'] == entry['label'],
+                '复测动作与冻结步骤不符')
+        if entry['kind'] == 'scroll':
+            require(event['entry_key'] == entry['key'], '复测滚动容器变化')
+            if cursor < len(events) and 'continuation' in events[cursor]:
+                extra = events[cursor]
+                middle = views[event['after']]
+                require(step['can_scroll_more'] is False and event['can_scroll_more'] is True
+                        and middle.choices.count(entry) == 1 and extra['entry_key'] == entry['key']
+                        and extra['before'] == event['after'] and extra['stage'] == event['stage'],
+                        '补滚条件或容器不符')
+                event = extra
+                cursor += 1
+            if event['can_scroll_more'] is not step['can_scroll_more']:
+                require(cursor == len(events), '滚动余量不符后仍执行动作')
+                return False
+        if event['target'] != step['target']:
+            require(cursor == len(events), '目标状态不符后仍执行动作')
+            return False
+    require(cursor == len(events), '存在额外的复测动作')
+    return True
 
 
 def _check_replay(row, events, views):
@@ -88,13 +181,7 @@ def _check_replay(row, events, views):
             replay['proof'] == [k for e in events for k in (e['before'], e['after']) if k is not None] and
             replay['expected'] == row['to'] and replay['actual'] == events[-1]['target'] and
             replay['observed'] == views[events[-1]['after']].title, '复测断言或证据未绑定')
-    matches = (len(events) == 1 + len(row['path']) and
-               replay['actual'] == replay['expected'] and
-               all(not e.get('error') and not e['barrier'] for e in events) and
-               all((e['source'], e['target'], e['kind'], e['label']) ==
-                   (s['source'], s['target'], s['entry']['kind'], s['entry']['label']) and
-                   s['entry'] in views[e['before']].choices and not s['entry']['reason']
-                   for e, s in zip(events[1:], row['path'])))
+    matches = _path_matches(row['path'], events, views) and replay['actual'] == replay['expected']
     require((matches and replay['status'] == 'passed' and not replay['reason']) or
             (not matches and replay['status'] == 'failed' and replay['reason']),
             '复测结果与实际路径不符')
@@ -119,6 +206,7 @@ def _check_navigation(folder, task, run, cases, rows):
     discovery, replay = run['events'][:run['actions']], run['events'][run['actions']:]
     require(discovery and discovery[0]['kind'] == 'launch' and len(discovery) == run['actions']
             and all(e['stage'] in ('探索', '重访', '返回') for e in discovery), '探索动作不符')
+    _check_scroll_paths(run, discovery, views)
     taps = {e['before']: e for e in discovery if e['stage'] == '探索' and e['kind'] == 'tap'}
     for row in rows:
         proof, entry = row['proof'], row['entry']
@@ -203,6 +291,9 @@ def verify(folder):
         require(sheet==[HEADER]+[row_values(r,task['target'],explore) for r in rows],
                 '功能需求表字段不一致')
     if explore:
+        # JSON booleans must not compare equal to integer 0 or 1.
+        require(canonical(cases['cases']) == canonical(plan['cases']) == canonical(cases_from(rows)),
+                '冻结用例字段类型不一致')
         require('workbench.blind.engine' in inputs['modules'] and
                 not any(m.startswith('workbench.clone') for m in inputs['modules']), '导入了专项流程')
         return _check_navigation(folder, task, run, cases, rows)

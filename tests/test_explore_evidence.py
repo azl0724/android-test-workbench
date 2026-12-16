@@ -37,6 +37,9 @@ class Fixture:
         kind = operation if isinstance(operation, str) else operation['kind']
         self.receipts.append(dict(action=kind, sent_at='fixture', ended_at='fixture', acknowledged=True))
         self.page = 0 if kind == 'launch' else self.page + 1
+        if kind == 'scroll':
+            self.receipts[-1]['can_scroll_more'] = False
+            return False
 
 
 class Evidence(unittest.TestCase):
@@ -142,6 +145,92 @@ class Evidence(unittest.TestCase):
         self.export(run)
         with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
             verify(self.folder)
+
+    def scroll_fixture(self, *, still_more=False, changed=False, moved=False):
+        class ScrollPhone(Fixture):
+            def observe(self, launching=False):
+                if self.page not in (1, 9):
+                    return super().observe(launching)
+                suffix = 'second' if moved and self.page == 9 else 'list'
+                xml = (f'<hierarchy><node package="{PKG}" class="ListView" resource-id="{suffix}" '
+                       'scrollable="true" enabled="true"/>'
+                       f'<node package="{PKG}" class="TextView" text="{self.page}"/></hierarchy>')
+                return navigation_view(xml, PKG, PKG), xml.encode(), PNG, PKG
+
+            def operate(self, operation, current):
+                prior = self.page
+                result = super().operate(operation, current)
+                if result is not None and self.labels[1] == 'replay':
+                    self.page = 9 if prior == 1 else 2
+                    more = self.page == 9 or still_more
+                    self.receipts[-1]['can_scroll_more'] = more
+                    return more
+                return result
+
+        status = ('failed', 1) if still_more or changed or moved else ('completed', 0)
+        return self.build(('菜单', 'sample', '帮助', '支付'),
+                          ('菜单', 'replay', '关于' if changed else '帮助', '支付'), status, ScrollPhone)
+
+    def test_replay_can_finish_one_confirmed_short_scroll(self):
+        summary = self.scroll_fixture()
+        self.assertTrue(summary['minimum_met'])
+        run = self.run_data
+        tail = [e for e in run['events'] if e['stage']=='C0003']
+        self.assertEqual([e['kind'] for e in tail], ['launch','tap','scroll','scroll','tap'])
+        self.assertIs(tail[2]['can_scroll_more'], True)
+        self.assertIs(tail[3]['can_scroll_more'], False)
+        self.assertTrue(tail[3]['continuation'])
+        frozen = next(c for c in read(self.folder/'frozen.json')['cases'] if c['feature'] == 'F0003')
+        self.assertIn('继续滚动', (self.folder/'report.html').read_text())
+        self.assertIs(frozen['path'][1]['can_scroll_more'], False)
+        self.assertEqual(len(frozen['path']), 3)
+        report_case = read(self.folder/'cases.json')['results']['F0003']
+        self.assertIn(tail[3]['after'], report_case['proof'])
+        self.assertEqual(report_case['status'], 'matched')
+        for flag, value in (('continuation', False), ('can_scroll_more', 0), ('entry_key','altered')):
+            new = deepcopy(run)
+            extra = next(e for e in new['events'] if e.get('continuation'))
+            extra[flag] = value
+            self.export(new)
+            with self.assertRaises(RuntimeError):
+                verify(self.folder)
+        self.export(run)
+        actions = read(self.folder/'actions.json')
+        i = next(i for i,e in enumerate(run['events']) if e.get('continuation'))
+        actions[i]['can_scroll_more'] = True
+        put(self.folder/'actions.json', actions)
+        with self.assertRaises(RuntimeError):
+            verify(self.folder)
+
+    def test_different_container_never_gets_second_gesture(self):
+        self.assertEqual(self.scroll_fixture(moved=True)['failed'], 1)
+        case = [e['kind'] for e in self.run_data['events'] if e['stage']=='C0003']
+        self.assertEqual(case, ['launch','tap','scroll'])
+
+    def test_still_not_at_end_must_stop_without_tap(self):
+        self.assertEqual(self.scroll_fixture(still_more=True)['failed'], 1)
+        case = [e['kind'] for e in self.run_data['events'] if e['stage']=='C0003']
+        self.assertEqual(case, ['launch','tap','scroll','scroll'])
+
+    def test_reaching_end_with_wrong_state_never_releases_tap(self):
+        self.assertEqual(self.scroll_fixture(changed=True)['failed'], 1)
+        case = [e['kind'] for e in self.run_data['events'] if e['stage']=='C0003']
+        self.assertEqual(case, ['launch','tap','scroll','scroll'])
+
+    def test_malformed_driver_scroll_receipt_is_not_a_confirmation(self):
+        from unittest.mock import patch
+        from workbench.blind.device import Phone
+        phone = Phone(self.folder, interpreter=navigation_view)
+        for value in (None, 0, 'false', {}, True, False):
+            with patch.object(phone, 'cmd', return_value=value):
+                if type(value) is bool:
+                    self.assertIs(phone.action('scroll', '/execute/sync', {}), value)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        phone.action('scroll', '/execute/sync', {})
+            latest = read(self.folder/'actions.json')[-1]
+            self.assertEqual('acknowledged' in latest, type(value) is bool)
+            self.assertEqual('can_scroll_more' in latest, type(value) is bool)
 
     def test_no_extra_command_after_stop_unsafe_capture_or_unknown_action(self):
         labels = ('菜单', '帮助', '支付')

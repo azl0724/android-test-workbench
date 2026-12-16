@@ -61,6 +61,7 @@ class Engine:
         self.start = time.monotonic()
         self.times = {}
         self.scrolled = set()
+        self.unconfirmed_scroll = False
         self.exploring = False
 
     def save(self):
@@ -100,7 +101,7 @@ class Engine:
         self.run['frames'].append(f)
         self.current, self.frame = screen, name
 
-    def move(self, op, stage, refresh=False):
+    def move(self, op, stage, refresh=False, *, continuation=False):
         self.budget()
         # The first launch of each new session can start on another app's screen.
         # Only the launch receipt and the first in-scope frame belong in the evidence.
@@ -113,13 +114,18 @@ class Engine:
                      at=now(), label=op if isinstance(op,str) else op['label'])
         if initial:
             event['session_start'] = True
+        if continuation:
+            event['continuation'] = True
         self.run['events'].append(event)
         self.save()
         if self.exploring:
             self.run['actions'] += 1
         outside = False
         try:
-            self.phone.operate(op, self.current)
+            result = self.phone.operate(op, self.current)
+            if kind == 'scroll' and getattr(self.phone, 'scoped', False):
+                require(type(result) is bool, '缺少滚动终点回执')
+                event.update(can_scroll_more=result, entry_key=op['key'])
         except OutsideTarget:
             outside = True
             event['error'] = '已离开采集范围'
@@ -137,6 +143,8 @@ class Engine:
                                  barrier=self.current.barrier, notice=self.current.notice)
             finally:
                 self.save()
+        if kind == 'launch':
+            self.unconfirmed_scroll = False
         if kind == 'scroll' and event['source'] != event['target']:
             self.scrolled.add(event['target'])
         return event
@@ -151,14 +159,29 @@ class Engine:
             matches = [e for e in self.current.choices if e == step['entry'] and not e['reason']]
             if len(matches) != 1:
                 return '定位失败或安全条件已改变'
-            self.move(matches[0], stage)
+            action = matches[0]
+            event = self.move(action, stage)
             if self.current.barrier:
                 break
+            if action['kind'] == 'scroll' and getattr(self.phone, 'scoped', False):
+                # A physical swipe can stop short. Only a recorded end of list
+                # permits one more scroll, never a retry after an unknown action.
+                expected = step['can_scroll_more']
+                if (not self.exploring and expected is False and event['can_scroll_more'] is True
+                        and self.current.choices.count(action) == 1):
+                    event = self.move(action, stage, continuation=True)
+                if self.current.barrier or event['can_scroll_more'] is not expected:
+                    self.unconfirmed_scroll = True
+                    return '滚动终点与首次观察不符'
             if self.current.state != step['target']:
+                self.unconfirmed_scroll = action['kind'] == 'scroll'
                 return '实际状态与冻结预期不符'
         return self.current.barrier
 
     def restore(self, state, path):
+        # A repeated-looking viewport is not a verified position.
+        if self.unconfirmed_scroll:
+            return self.follow(path, '重访') or ('' if self.current.state == state else '无法重访来源状态')
         if self.current.state == state and not self.current.barrier:
             return ''
         # Back is not an inverse scroll. Relaunch and check every known edge.
@@ -220,6 +243,8 @@ class Engine:
             dest = self.current
             row.update(proof=[event['before'], event['after']], to=dest.state, observed=dest.title)
             row['path'][-1]['target'] = dest.state
+            if 'can_scroll_more' in event:
+                row['path'][-1]['can_scroll_more'] = event['can_scroll_more']
             if dest.barrier:
                 row.update(status='blocked', reason=dest.barrier)
             elif src.state == dest.state:
@@ -268,7 +293,8 @@ class Engine:
             except UnknownAction as exc:
                 failure, why = exc, str(exc)
             matches = bool(not why and self.current.state == test['target'] and
-                           len(self.run['events']) == start+1+len(test['path']))
+                           sum(not e.get('continuation') for e in self.run['events'][start:])
+                           == 1+len(test['path']))
             blocked = failure or self.current.barrier
             row['replay'] = dict(status='passed' if matches else 'blocked' if blocked else 'failed',
                                  expected=test['target'], actual=self.current.state,

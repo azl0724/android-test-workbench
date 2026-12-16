@@ -179,6 +179,9 @@ class Phone:
         event["sent_at"] = now()
         try:
             result = self.cmd("POST", suffix, body)
+            if self.scoped and action == 'scroll':
+                require(type(result) is bool, '驱动未确认滚动结果')
+                event['can_scroll_more'] = result
             event["acknowledged"] = True
             return result
         finally:
@@ -282,4 +285,4 @@ class Phone:
         if operation['kind'] == 'tap':
             return self.action('tap', '/element/' + quote(element, safe='') + '/click', {})
         return self.action('scroll', '/execute/sync', {'script': 'mobile: scrollGesture', 'args': [
-            {'elementId': element, 'direction': 'down', 'percent': 0.72}]})
+            {'elementId': element, 'direction': 'down', 'percent': 0.8 if self.scoped else 0.72}]})
