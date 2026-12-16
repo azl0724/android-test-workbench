@@ -167,3 +167,63 @@ class Navigation(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.engine(trace).replay(plan)
         self.assertEqual(trace.log, [])
+
+
+class CaptureScope(unittest.TestCase):
+    def test_unattributed_children_and_time_selection(self):
+        group = node('', 'clickable="true" text2="Help"', '<node text="删除"/>')
+        self.assertTrue(view(group.replace('text=""', 'text="Help"')).choices[0]['reason'])
+        self.assertNotEqual(view(button('09:00')).state, view(button('10:00')).state)
+
+    def test_first_observation_follows_launch_and_stops_on_package_change(self):
+        from workbench.blind.device import OutsideTarget
+        with tempfile.TemporaryDirectory() as temp:
+            phone = Phone(temp, interpreter=navigation_view)
+            phone.package = PKG
+            run = blank()
+            folder = Path(temp)
+            with (patch.object(phone, 'front', return_value='org.other'),
+                  patch.object(phone, 'source', wraps=phone.source) as source, patch.object(phone, 'cmd') as cmd,
+                  patch.object(phone, 'start') as launch, patch('workbench.blind.device.time.sleep')):
+                with self.assertRaises(OutsideTarget):
+                    Engine(folder, run, phone, lambda: None).discover()
+                launch.assert_called_once()
+                source.assert_called_once()
+                cmd.assert_not_called()
+                self.assertIsNone(run['events'][0]['before'])
+                self.assertFalse(run['frames'])
+                self.assertFalse(list(folder.glob('*.xml')) or list(folder.glob('*.png')))
+
+    def test_drop_mixed_xml_and_late_foreground_change(self):
+        from workbench.blind.device import OutsideTarget
+        for mixed in (True, False):
+            with self.subTest(mixed=mixed), tempfile.TemporaryDirectory() as temp:
+                phone = Phone(temp, interpreter=navigation_view)
+                phone.package = PKG
+                calls = []
+                def remote(method, suffix):
+                    calls.append(suffix)
+                    if suffix.endswith('/current_package'):
+                        return 'org.other' if '/screenshot' in calls else PKG
+                    if suffix == '/source':
+                        extra = '<node package="org.other" text="private"/>' if mixed else ''
+                        return '<hierarchy>' + button('Help') + extra + '</hierarchy>'
+                    if suffix == '/screenshot':
+                        return base64.b64encode(b'private')
+                    self.fail(suffix)
+                with patch.object(phone, 'cmd', side_effect=remote), patch('workbench.blind.device.time.sleep'):
+                    with self.assertRaises(OutsideTarget):
+                        phone.observe()
+                    self.assertEqual('/screenshot' in calls, not mixed)
+                    self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_unknown_session_creation_does_not_clear_marker(self):
+        from workbench.blind import device
+        target = dict(package=PKG, activity=PKG+'/.Start')
+        with tempfile.TemporaryDirectory() as temp:
+            phone = Phone(temp, interpreter=navigation_view)
+            with patch.object(device, 'identify', return_value=('test', target)), \
+                    patch.object(device, 'rpc', side_effect=[{'ready': True}, device.RemoteError('500')]):
+                with self.assertRaises(device.RemoteError):
+                    phone.connect(target)
+            self.assertEqual(device.release(temp), 'unknown')

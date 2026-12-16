@@ -14,7 +14,6 @@ NAV = _NAV | set('帮助中心 关于我们 常见问题 更多信息 个人中�
     'open navigation drawer', 'more options', 'my profile', 'about us', 'navigation menu',
     'open menu', 'my account', 'view more', 'view all', 'all categories', 'release notes'}
 TIMER = re.compile(r'(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\b\d{10,}\b')
-CLOCK = re.compile(r'^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$')
 COUNTDOWN = re.compile(r'((?:倒计时|倒数|剩余|\bcountdown|\bremaining)\s*[:：]?\s*)'
                        r'\d+(?=\s*(?:秒|s\b|seconds?\b))', re.I)
 PRIVATE = re.compile(r'[账帐][户号]|个人中心|个人信息|个人资料|用户中心|会员|钱包|收款|'
@@ -72,7 +71,7 @@ def label_of(node):
 
 def _dynamic(text):
     # A bare long number can be an item identity. Preserve it in the state.
-    return '#' if CLOCK.fullmatch(text) else COUNTDOWN.sub(r'\1#', text)
+    return COUNTDOWN.sub(r'\1#', text)
 
 
 def _restricted(node, package):
@@ -141,7 +140,8 @@ def interpret(xml, package, front, *, navigation=False):
         return View(page, state, title, [], '登录、验证码或授权界面', notice)
 
     items = []
-    restricted = {n for n in live | set(parents.values()) if _restricted(n, package)} if navigation else set()
+    restricted = {n for n in parents if n.get('displayed') != 'false' and
+                  (n not in live or _restricted(n, package))} if navigation else set()
     for n in visible:
         tap = n.get('clickable') == 'true'
         scroll = n.get('scrollable') == 'true'
@@ -172,7 +172,7 @@ def interpret(xml, package, front, *, navigation=False):
         # A sibling in the same list must not suppress safe navigation elsewhere.
         # Within a single clickable region, child labels cannot waive a veto.
         unsafe_parent = any(c in restricted for c in ancestors)
-        if navigation and (unsafe_parent or any(c in restricted for c in kids) or
+        if navigation and (unsafe_parent or any(c in restricted for c in n.iter()) or
                            any(a.get('clickable') == 'true' and any(c in restricted for c in a.iter())
                                for a in ancestors)):
             blocked = blocked or '控件或关联区域可能涉及账号、授权或数据变更'

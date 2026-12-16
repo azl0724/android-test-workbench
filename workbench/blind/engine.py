@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import now
+from .device import OutsideTarget, now
 
 
 class Limit(Exception):
@@ -99,18 +99,28 @@ class Engine:
 
     def move(self, op, stage, refresh=False):
         self.budget()
-        if refresh or self.current is None:
+        # The first launch of each new session can start on another app's screen.
+        # Only the launch receipt and the first in-scope frame belong in the evidence.
+        initial = op == 'launch' and self.current is None and getattr(self.phone, 'scoped', False)
+        if not initial and (refresh or self.current is None):
             self.capture()
         self.budget()
         kind = op if isinstance(op, str) else op['kind']
-        event = dict(stage=stage, kind=kind, before=self.frame, source=self.current.state,
+        event = dict(stage=stage, kind=kind, before=self.frame, source=None if initial else self.current.state,
                      at=now(), label=op if isinstance(op,str) else op['label'])
+        if initial:
+            event['session_start'] = True
         self.run['events'].append(event)
         self.save()
         if self.exploring:
             self.run['actions'] += 1
+        outside = False
         try:
             self.phone.operate(op, self.current)
+        except OutsideTarget:
+            outside = True
+            event['error'] = '已离开采集范围'
+            raise
         except Exception:
             # Even a timeout with an empty error string must stop discovery AND
             # replay. A later frame cannot substitute for an action receipt.
@@ -118,9 +128,10 @@ class Engine:
             raise UnknownAction(event['error']) from None
         finally:
             try:
-                self.capture(kind == 'launch')
-                event.update(after=self.frame, target=self.current.state,
-                             barrier=self.current.barrier, notice=self.current.notice)
+                if not outside:
+                    self.capture(kind == 'launch')
+                    event.update(after=self.frame, target=self.current.state,
+                                 barrier=self.current.barrier, notice=self.current.notice)
             finally:
                 self.save()
         if kind == 'scroll' and event['source'] != event['target']:
@@ -260,7 +271,7 @@ class Engine:
                                  expected=test['target'], actual=self.current.state,
                                  observed=self.current.title, reason=why or '',
                                  proof=[k for e in self.run['events'][start:] for k in
-                                        (e['before'], e['after'])])
+                                        (e['before'], e['after']) if k is not None])
             self.save()
             if failure:
                 raise failure

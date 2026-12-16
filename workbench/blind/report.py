@@ -179,7 +179,8 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
             html.append(f'<aside>{r["id"]} · {h(r["entry"]["label"])}　{h(reason(r))}　{links(r["proof"])}</aside>')
     html.append('<h2 id="timeline">动作与现场</h2>')
     for i,e in enumerate(run['events'],1):
-        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}　{links([e["before"]])} → '
+        before = '会话启动前未采集其他应用' if e.get('session_start') else links([e['before']])
+        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}　{before} → '
                     + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')
     html.append('<h2>原始证据</h2>')

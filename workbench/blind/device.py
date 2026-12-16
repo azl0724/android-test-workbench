@@ -12,7 +12,16 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .common import put as dump, read as load, sha as digest, require
-from .screen import interpret
+from .screen import interpret, navigation_view
+
+
+class OutsideTarget(RuntimeError):
+    """A read-only navigation sample is not scoped to the selected target."""
+
+
+def target_tree(xml, package):
+    packages = {n.get('package') for n in ET.fromstring(xml).iter() if n.get('package')}
+    return packages == {package}
 
 W3C = "element-6066-11e4-a52e-4f735466cecf"
 MAIN = "android.intent.action.MAIN"
@@ -105,6 +114,7 @@ class Phone:
         self.folder = Path(folder)
         self.guard = guard
         self.interpret = interpreter
+        self.scoped = interpreter is navigation_view
         self.route = None
         self.details = {}
         self.serial = ""
@@ -133,8 +143,10 @@ class Phone:
         dump(marker, {"creating": now()})
         try:
             value = rpc("POST", "/session", {"capabilities": {"alwaysMatch": caps}}, timeout=90)
-        except (ConnectionRefusedError, RemoteError):
-            marker.unlink(missing_ok=True)
+        except (ConnectionRefusedError, RemoteError) as exc:
+            # An error response after a POST cannot rule out a live session.
+            if not self.scoped or isinstance(exc, ConnectionRefusedError):
+                marker.unlink(missing_ok=True)
             raise
         sid = value["sessionId"]
         require(isinstance(sid, str) and sid, "建会话未取得有效回执")
@@ -182,9 +194,20 @@ class Phone:
              "stop": True, "wait": True}]})
 
     def source(self):
+        if self.scoped:
+            self.require_foreground()
         xml = self.cmd("GET", "/source")
-        ET.fromstring(xml)
+        if self.scoped:
+            if not target_tree(xml, self.package):
+                raise OutsideTarget()
+            self.require_foreground()
+        else:
+            ET.fromstring(xml)
         return xml
+
+    def require_foreground(self):
+        if self.front() != self.package:
+            raise OutsideTarget()
 
     def observe(self, launching=False):
         # A transport timeout never causes a second tap. Only retry observations.
@@ -197,7 +220,8 @@ class Phone:
                     raise
                 log = self.folder / 'observation-retries.json'
                 retries = load(log) if log.exists() else []
-                retries.append(dict(at=now(), error=type(error).__name__, message=str(error)[:180]))
+                retries.append(dict(at=now(), error=type(error).__name__,
+                                    message='' if self.scoped else str(error)[:180]))
                 dump(log, retries)
                 self.guard()
                 time.sleep(1.1)
@@ -209,20 +233,34 @@ class Phone:
         last = None
         for i in range(6):
             xml = self.source()
-            dump(pending, xml.encode())
+            if not self.scoped:
+                dump(pending, xml.encode())
             front = self.front()
             view = self.interpret(xml, self.package, front)
+            if self.scoped and (front != self.package or view.barrier or
+                                not target_tree(xml, self.package)):
+                raise OutsideTarget()
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
             last = (view.state, view.barrier)
             time.sleep(.34)
+        if self.scoped:
+            self.require_foreground()
         png = base64.b64decode(self.cmd('GET', '/screenshot'), validate=True)
+        if self.scoped:
+            self.require_foreground()
+            # Never write an unpaired or out-of-scope observation, even as a temporary XML.
+            fresh = self.interpret(self.source(), self.package, self.package)
+            if fresh.barrier or fresh.state != view.state:
+                raise OutsideTarget()
         require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
         return view, xml.encode(), png, front
 
     def operate(self, operation, current):
         if operation == 'launch':
             return self.start()
+        if self.scoped:
+            self.require_foreground()
         if operation == 'back':
             require(self.front() == self.package, '跨应用，禁止返回动作')
             return self.action('back', '/back', {})

@@ -7,6 +7,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import read, require, sha, manifest
+from .device import target_tree
 from .engine import feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html
 from .screen import navigation_view
@@ -41,6 +42,8 @@ def _check_frames(folder, task, run):
     for frame in run['frames']:
         key = frame['name']
         xml = (folder/(key+'.xml')).read_bytes()
+        require(frame['front'] == task['package'] and target_tree(xml, task['package']),
+                '证据超出目标应用范围')
         png = (folder/(key+'.png')).read_bytes()
         require(sha(xml) == frame['xml'] and sha(png) == frame['png'] and
                 png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '现场证据未匹配')
@@ -53,10 +56,19 @@ def _check_frames(folder, task, run):
     cursor = 0
     receipts = read(folder/'actions.json')
     require(len(receipts) == len(run['events']), '动作回执数量不符')
-    for event, receipt in zip(run['events'], receipts):
+    for i, (event, receipt) in enumerate(zip(run['events'], receipts)):
         require(event['kind'] == receipt['action'] and not event.get('error') and
                 receipt.get('acknowledged') is True and receipt.get('sent_at') and
                 receipt.get('ended_at'), '缺少已确认的设备动作')
+        if event.get('session_start'):
+            require(i in (0, run['actions']) and event['before'] is None and event['source'] is None
+                    and event['kind'] == 'launch' and cursor < len(names)
+                    and event.get('after') == names[cursor], '首次启动记录不符')
+            after = views[event['after']]
+            require((event['target'], event['barrier']) == (after.state, after.barrier),
+                    '首次启动与目标帧不符')
+            cursor += 1
+            continue
         if event['kind'] == 'launch':
             cursor += 1
         require(0 < cursor < len(names) and event['before'] == names[cursor-1] and
@@ -72,7 +84,7 @@ def _check_frames(folder, task, run):
 def _check_replay(row, events, views):
     replay = row.get('replay')
     require(replay and events and events[0]['kind'] == 'launch' and
-            replay['proof'] == [k for e in events for k in (e['before'], e['after'])] and
+            replay['proof'] == [k for e in events for k in (e['before'], e['after']) if k is not None] and
             replay['expected'] == row['to'] and replay['actual'] == events[-1]['target'] and
             replay['observed'] == views[events[-1]['after']].title, '复测断言或证据未绑定')
     matches = (len(events) == 1 + len(row['path']) and

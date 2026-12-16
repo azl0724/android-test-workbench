@@ -113,6 +113,8 @@ def _result(folder, task, run):
     if (folder/'stop').exists():
         return 'stopped', 2, STOP
     if task['worker_exit'] or run.get('error'):
+        if run.get('error') == '未确认目标前台、界面归属或状态稳定，已停止采集':
+            return 'blocked', 2, run['error']
         return 'blocked', 2, '探索进程中断，请核对设备和本机自动化服务'
     if (task['cleanup'] != 'confirmed' or not run['sessions'] or not run['frames']
             or not run['actions'] or not run['states'] or not run.get('plan_sha256')):
