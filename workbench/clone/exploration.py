@@ -174,7 +174,8 @@ def execute_exploration(folder, task, lease):
     task.update(status=status, exit_code=code, error=error, ended=now(),
                 phase={'blocked':'受阻', 'stopped':'已停止'}.get(status, run['phase']))
     task.setdefault('target', dict(package=task['package'], model='未连接', app_version='未读取'))
-    if not run['end']:
+    # Do not rewrite a partial trace produced by an interrupted worker.
+    if not os.path.lexists(folder/'run.json'):
         run['end'] = error
         put(folder/'run.json', run)
     try:

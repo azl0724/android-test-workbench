@@ -189,6 +189,44 @@ class ExploreQueueTests(unittest.TestCase):
         self.assertFalse(task['summary']['minimum_met'])
         self.assertFalse(task.get('checking'))
 
+    def test_no_session_when_worker_cannot_start(self):
+        self.enroll()
+        self.submit()
+        self.worker.side_effect = FileNotFoundError('private path')
+        task = self.work()
+        self.assertEqual((task['status'], task['cleanup']), ('blocked', 'not_created'))
+        self.assertNotIn('private path', str(task))
+
+    def test_missing_cleanup_proof_is_not_inferred_from_session_list(self):
+        self.enroll()
+        self.submit()
+
+        def run(folder, serial, lease):
+            data = blank()
+            data['sessions'].append(dict(alias='one', cleanup='confirmed'))
+            put(folder/'run.json', data)
+            return 0
+
+        self.worker.side_effect = run
+        task = self.work()
+        self.assertEqual((task['status'], task['cleanup']), ('blocked', 'unknown'))
+
+    def test_invalid_worker_trace_is_preserved_and_blocks_following_tasks(self):
+        self.enroll()
+        self.submit()
+
+        def run(folder, serial, lease):
+            put(folder/'run.json', dict(phase='interrupted'))
+            return 1
+
+        self.worker.side_effect = run
+        task = self.work()
+        self.assertEqual(task['cleanup'], 'unknown')
+        self.assertEqual(read(self.folder/'run.json'), dict(phase='interrupted'))
+        self.submit(NEXT)
+        with self.assertRaises(RuntimeError):
+            queue.work(self.root, only=NEXT)
+
     def test_worker_inherits_device_lease_without_model_or_python_settings(self):
         self.submit()
         with queue.exclusive(self.lock) as lease, patch.dict(os.environ, {
