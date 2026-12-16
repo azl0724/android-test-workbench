@@ -1,0 +1,51 @@
+name: Clone App console candidate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run all offline tests and build the permission-free fixture
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sdk="$RUNNER_TEMP/fixture-sdk"
+          mkdir -p "$sdk/platforms" "$sdk/build-tools"
+          platform="$ANDROID_HOME/platforms/android-34"
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -f "$platform/android.jar"
+          test -x "$tools/apksigner"
+          ln -s "$platform" "$sdk/platforms/android-34"
+          ln -s "$tools" "$sdk/build-tools/34.0.0"
+          export ANDROID_SDK_ROOT="$sdk"
+          python3 -B -m unittest discover -s tests -v
+          python3 -B fixtures/clone_probe/build.py
+          apk=fixtures/clone_probe/clone-probe.apk
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/probe.txt"
+          grep -F "package: name='dev.workbench.fixture.cloneprobe'" "$RUNNER_TEMP/probe.txt"
+          grep -Fx "application-label:'ATW Probe'" "$RUNNER_TEMP/probe.txt"
+          if grep -F 'uses-permission' "$RUNNER_TEMP/probe.txt"; then
+            exit 1
+          fi
+      - name: Package and check the extracted console in Chrome
+        run: |
+          python3 -B scripts/package_console.py
+          python3 -B scripts/check_console.py
+      - name: Upload the tested ZIP with launcher permissions preserved
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clone-console-0.2.0-preview.1-${{ github.event.pull_request.head.sha }}
+          path: dist/workbench-console-0.2.0-preview.1.zip
+          if-no-files-found: error
+          retention-days: 30

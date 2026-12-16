@@ -1,0 +1,246 @@
+"""Loopback-only operator console for paired Clone App tasks."""
+import argparse
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import re
+import secrets
+import stat
+import threading
+import webbrowser
+
+from .clone import queue
+
+KEY = r'[A-Za-z0-9_-]{1,64}'
+OWN = r'ui-[0-9a-f]{16}'
+FRAME = r'frame-[0-9]{5}'
+EXPORTS = {
+    'report.html': 'text/html; charset=utf-8',
+    'features.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    **{name + '.json': 'application/json' for name in ('cases', 'frames', 'sessions', 'evidence')},
+}
+FIELDS = ('phase', 'status', 'queued', 'started', 'ended', 'restored', 'cleanup',
+          'build', 'apk_sha256', 'revision', 'profile', 'exit_code')
+
+
+def read_file(folder, name):
+    # Open each component without following links, including during rotation.
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    parent = os.open(folder.parent, flags | os.O_DIRECTORY)
+    try:
+        directory = os.open(folder.name, flags | os.O_DIRECTORY, dir_fd=parent)
+        try:
+            fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=directory)
+        finally:
+            os.close(directory)
+    finally:
+        os.close(parent)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError('非法文件')
+        return stream.read()
+
+
+def record(folder, name):
+    try:
+        data = json.loads(read_file(folder, name))
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def snapshot(folder):
+    key = folder.name
+    if not re.fullmatch(KEY, key) or folder.parent.is_symlink() or folder.is_symlink():
+        return None
+    task = record(folder, 'task.json')
+    if task.get('profile') != 'paired' or task.get('key') != key:
+        return None
+    result = {k: task.get(k) for k in FIELDS}
+    progress = record(folder, 'progress.json')
+    counts = progress.get('counts')
+    if not isinstance(counts, dict):
+        counts = {}
+    steps = progress.get('steps')
+    progress = {k: progress.get(k) for k in ('stage', 'step', 'state', 'frames')}
+    if isinstance(steps, dict):
+        progress['steps'] = steps
+    progress['counts'] = {k: counts.get(k, 0) for k in ('first', 'replay')}
+    error = str(task.get('error') or '')
+    if error and not re.fullmatch(r'[\u3400-\u9fff，。、 ]{1,96}|Appium 未就绪|未选定唯一在线设备，请核对现有 ADB 连接|[A-Za-z]{1,48}(?:Error|Exception)', error):
+        error = '执行异常，详情请在本机核对'
+    names = set(os.listdir(folder)) if not folder.is_symlink() else set()
+    frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
+                    and n[:-4] + '.xml' in names)
+    return dict(result, key=key, progress=progress, error=error, frames=frames,
+                artifacts=[n for n in EXPORTS if n in names])
+
+
+class Console(ThreadingHTTPServer):
+    def __init__(self, root, port=0):
+        self.root = Path(root).resolve(strict=True)
+        lock = self.root / 'device.lock'
+        self.folder = self.root / 'clone-v1'
+        if lock.is_symlink() or not lock.is_file() or self.folder.is_symlink():
+            raise ValueError('请指定保留原 device.lock 的工作台目录')
+        self.token = secrets.token_hex(32)
+        self.guard = threading.Lock()
+        self.active = None
+        self.messages = {}
+        self.worker = None
+        super().__init__(('127.0.0.1', port), Handler)
+        self.host = '127.0.0.1:%d' % self.server_port
+
+    def tasks(self):
+        with self.guard:
+            active = self.active
+            messages = dict(self.messages)
+        rows = []
+        if self.folder.is_dir() and not self.folder.is_symlink():
+            for folder in self.folder.iterdir():
+                if folder.is_symlink() or not folder.is_dir():
+                    continue
+                row = snapshot(folder)
+                if row:
+                    key = row['key']
+                    row.update(active=key == active, message=messages.get(key, ''),
+                               retryable=not active and row['status'] == 'queued'
+                               and bool(re.fullmatch(OWN, key)))
+                    rows.append(row)
+        rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
+        return dict(tasks=rows, active=active)
+
+    def submit(self, retry):
+        with self.guard:
+            if self.active or self.folder.is_symlink():
+                return None
+            if retry:
+                if not re.fullmatch(OWN, retry):
+                    return None
+                key = retry
+                row = snapshot(self.folder / key)
+                if not row or row['status'] != 'queued':
+                    return None
+            else:
+                key = 'ui-' + secrets.token_hex(8)
+                if (self.folder / key).exists():
+                    return None
+                queue.enqueue(self.root, key, profile='paired')
+            self.active = key
+            self.messages.pop(key, None)
+            self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
+            self.worker.start()
+            return key
+
+    def run_task(self, key):
+        message = ''
+        try:
+            queue.work(self.root, only=key)
+        except BlockingIOError:
+            message = '工作台锁被占用。确认设备空闲后手动重试。'
+        except Exception:
+            message = '未能执行，请核对前序任务、清理状态与工作台构建。'
+        finally:
+            with self.guard:
+                self.active = None
+                if message:
+                    self.messages[key] = message
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data, mime='application/json', download=None, page=False):
+        if not isinstance(data, bytes):
+            data = json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; "
+        if page:
+            policy += "connect-src 'self'; script-src 'nonce-%s'" % self.server.token
+        else:
+            policy += "sandbox allow-downloads allow-same-origin"
+        self.send_header('Content-Security-Policy', policy)
+        if download:
+            self.send_header('Content-Disposition', 'attachment; filename="%s"' % download)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self, write=False):
+        origin = self.headers.get_all('Origin', [])
+        return (self.headers.get_all('Host') == [self.server.host]
+                and (origin == ['http://' + self.server.host] or (not write and not origin))
+                and self.headers.get('Sec-Fetch-Site', 'none') in ('none', 'same-origin')
+                and (not write or self.headers.get_all('X-Console-Token') == [self.server.token]))
+
+    def do_POST(self):
+        if not self.authorized(True):
+            return self.reply(403, {})
+        retry = re.fullmatch('/api/retry/(' + OWN + ')', self.path)
+        if not retry and self.path != '/api/start':
+            return self.reply(404, {})
+        try:
+            key = self.server.submit(retry.group(1) if retry else None)
+        except Exception:
+            return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
+        if not key:
+            return self.reply(409, dict(error='已有任务执行中或排队状态已变化。'))
+        self.reply(202, dict(key=key))
+
+    def do_GET(self):
+        if not self.authorized():
+            return self.reply(403, {})
+        if self.path == '/':
+            page = Path(__file__).with_suffix('.html').read_bytes()
+            return self.reply(200, page.replace(b'__TOKEN__', self.server.token.encode()),
+                              'text/html; charset=utf-8', page=True)
+        if self.path == '/api/tasks':
+            return self.reply(200, self.server.tasks())
+        match = re.fullmatch(r'/(files|download)/(' + KEY + r')/([a-z0-9.-]+)', self.path)
+        if match:
+            mode, key, name = match.groups()
+            folder = self.server.folder / key
+            try:
+                row = snapshot(folder)
+                mime = EXPORTS.get(name)
+                if row and re.fullmatch(FRAME + r'\.(png|xml)', name) and name[:-4] in row['frames']:
+                    mime = 'image/png' if name.endswith('.png') else 'text/plain; charset=utf-8'
+                if row and mime:
+                    data = read_file(folder, name)
+                    return self.reply(200, data, mime, name if mode == 'download' else None)
+            except (ValueError, OSError):
+                pass
+        self.reply(404, {})
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Clone App 本机控制台')
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--port', type=int, default=0)
+    parser.add_argument('--no-open', action='store_true')
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    try:
+        server = Console(args.root, args.port)
+    except (OSError, ValueError, OverflowError):
+        parser.error('请检查原工作台目录、device.lock 与端口')
+    with server:
+        url = 'http://' + server.host + '/'
+        print(url, flush=True)
+        if not args.no_open:
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0

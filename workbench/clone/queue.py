@@ -280,10 +280,11 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def enqueue(root, key):
+def enqueue(root, key, profile='legacy'):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
-    ref = source(root)
-    rows = baseline.load(ref)
+    require(profile in ('legacy', 'paired'), '未知任务类型')
+    if profile == 'paired':
+        require((root/'device.lock').is_file() and not (root/'device.lock').is_symlink(), '非原工作台')
     queue = root / 'clone-v1'
     queue.mkdir(mode=0o700, exist_ok=True)
     require(not queue.is_symlink(), '队列目录无效')
@@ -291,15 +292,23 @@ def enqueue(root, key):
     with exclusive(queue/'queue.lock'):
         if folder.exists():
             require(not folder.is_symlink(), '任务目录无效')
-            return read(folder/'task.json')
-        folder.mkdir(mode=0o700)
+            prior = read(folder/'task.json')
+            require(prior.get('profile', 'legacy') == profile, '任务类型冲突')
+            return prior
         task = dict(key=key, build=build(), queued=time.time_ns(), status='queued', exit_code=2)
-        put(folder/'uncovered.json', baseline.uncovered(rows))
+        if profile == 'paired':
+            from .paired import prepare
+            task.update(prepare())
+        else:
+            rows = baseline.load(source(root))
+        folder.mkdir(mode=0o700)
+        if profile == 'legacy':
+            put(folder/'uncovered.json', baseline.uncovered(rows))
         put(folder/'task.json',task)
         return task
 
 
-def work(root):
+def work(root, *, only=None):
     queue = root/'clone-v1'
     require((root/'device.lock').is_file() and queue.is_dir() and not queue.is_symlink(), '非原工作台')
     with exclusive(root/'device.lock'):
@@ -315,16 +324,30 @@ def work(root):
                         tasks.append((t['queued'],p,t))
             require(tasks, '没有待执行任务')
             _, path, task = min(tasks)
-            ref = source(root)
-            rows = baseline.load(ref)
-            require(build() == task['build'], '排队后构建变化')
+            require(path.parent.name == task['key'] and not path.parent.is_symlink()
+                    and not path.is_symlink(), '任务路径不符')
+            paired = task.get('profile') == 'paired'
+            if only is not None:
+                require(paired and task['key'] == only, '有更早的待执行任务')
+            if not paired:
+                ref = source(root)
+                rows = baseline.load(ref)
+                require(build() == task['build'], '排队后构建变化')
             task.update(status='running',started=now(),restored=True)
             put(path, task)
         try:
-            code = execute(path.parent,ref,rows,task)
+            if paired:
+                from .paired import execute_pair
+                code = execute_pair(path.parent, task)
+            else:
+                code = execute(path.parent,ref,rows,task)
         except Exception as exc:
             code = 2
-            task['error'] = type(exc).__name__
+            if paired:
+                from .paired import explain
+                task['error'] = explain(exc)
+            else:
+                task['error'] = type(exc).__name__
             if type(exc) is RuntimeError and str(exc) in (
                 '设备或版本与原任务不符','清理或还原未确认','未选定唯一在线设备，请核对现有 ADB 连接',
                 '两轮数据基线不一致','复测计划已变更','设备或独立会话核对失败','运行文件已更改'):
@@ -343,6 +366,7 @@ def main(argv=None):
     parser.add_argument('operation',choices=('audit','enqueue','work','status'))
     parser.add_argument('--root',type=Path,required=True)
     parser.add_argument('--key',default='clone-v1-01')
+    parser.add_argument('--profile', choices=('legacy', 'paired'), default='legacy')
     args = parser.parse_args(argv)
     root = args.root.resolve()
     try:
@@ -352,9 +376,9 @@ def main(argv=None):
             print(json.dumps(baseline.uncovered(rows),ensure_ascii=False,indent=2))
             return 0
         if args.operation == 'enqueue':
-            task = enqueue(root,args.key)
+            task = enqueue(root,args.key,profile=args.profile)
         elif args.operation == 'work':
-            task = work(root)
+            task = work(root, only=args.key if args.profile == 'paired' else None)
         else:
             task = read(root/'clone-v1'/args.key/'task.json')
         print(json.dumps(task,ensure_ascii=False,indent=2))

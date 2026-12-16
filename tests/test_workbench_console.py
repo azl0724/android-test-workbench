@@ -1,0 +1,144 @@
+"""Exercise the loopback protocol without touching a device."""
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from workbench import console
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / 'device.lock').touch()
+        self.server = console.Console(self.root)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.02,))
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(self.server.shutdown)
+        self.write_headers = {'Origin': 'http://' + self.server.host,
+                              'X-Console-Token': self.server.token}
+
+    def request(self, path, expected=200, method='GET', **headers):
+        client = HTTPConnection(self.server.host, timeout=3)
+        try:
+            client.request(method, path, headers=headers)
+            response = client.getresponse()
+            self.assertEqual(response.status, expected, path)
+            self.headers = response.headers
+            return response.read()
+        finally:
+            client.close()
+
+    def post(self, path, expected=202):
+        return json.loads(self.request(path, expected, 'POST', **self.write_headers))
+
+    def enqueue(self, root, key, profile):
+        folder = root / 'clone-v1' / key
+        folder.mkdir(parents=True)
+        task = dict(key=key, profile=profile, status='queued', queued=123)
+        (folder / 'task.json').write_text(json.dumps(task))
+        return task
+
+    def test_loopback(self):
+        self.assertEqual(self.server.server_address[0], '127.0.0.1')
+        page = self.request('/').decode()
+        self.assertIn(self.server.token, page)
+        self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
+        self.assertIn('0.2.0-preview.1', page)
+        self.assertNotIn('__TOKEN__', page)
+        self.assertEqual(json.loads(self.request('/api/tasks'))['tasks'], [])
+        self.request('/', 403, Host='other.example')
+        self.request('/api/tasks', 403, Origin='null')
+        self.request('/api/start', 404)
+        with patch.object(console.queue, 'enqueue') as enqueue:
+            for headers in ({}, {'Origin': self.write_headers['Origin']},
+                            {'X-Console-Token': self.server.token},
+                            dict(self.write_headers, Origin='https://other.example'),
+                            dict(self.write_headers, Host='other.example'),
+                            {**self.write_headers, 'Sec-Fetch-Site': 'cross-site'}):
+                self.request('/api/start', 403, 'POST', **headers)
+            self.post('/api/start?profile=other', 404)
+            self.post('/api/retry/other', 404)
+            enqueue.assert_not_called()
+
+    def test_locked_then_explicit_retry(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def worker(root, only):
+            entered.set()
+            release.wait(3)
+            raise BlockingIOError()
+
+        with patch.object(console.queue, 'enqueue', side_effect=self.enqueue) as enqueue, \
+                patch.object(console.queue, 'work', side_effect=worker) as work:
+            key = self.post('/api/start')['key']
+            retry = '/api/retry/' + key
+            try:
+                self.assertTrue(entered.wait(2))
+                self.post('/api/start', 409)
+                self.post(retry, 409)
+                self.assertEqual(json.loads(self.request('/api/tasks'))['active'], key)
+            finally:
+                release.set()
+                self.server.worker.join(3)
+            work.assert_called_once_with(self.root, only=key)
+            row, = json.loads(self.request('/api/tasks'))['tasks']
+            self.assertTrue(row['retryable'])
+            self.assertIn('锁', row['message'])
+            self.assertEqual(self.post(retry)['key'], key)
+            self.server.worker.join(3)
+            self.assertEqual(work.call_count, 2)
+            work.assert_called_with(self.root, only=key)
+            enqueue.assert_called_once_with(self.root, key, profile='paired')
+            for status in ('running', 'verified', 'blocked', 'failed'):
+                (self.server.folder / key / 'task.json').write_text(json.dumps(
+                    dict(key=key, profile='paired', status=status)))
+                self.post(retry, 409)
+            self.assertEqual(work.call_count, 2)
+
+    def test_history_and_evidence(self):
+        key = 'run-1'
+        task = self.enqueue(self.root, key, 'paired')
+        self.enqueue(self.root, 'old', 'legacy')
+        folder = self.server.folder / key
+        task.update(status='blocked', error='/private/data', exit_code=2,
+                    restored=False, cleanup='unknown')
+        (folder / 'task.json').write_text(json.dumps(task))
+        progress = dict(stage='first', step='L02', state='blocked',
+                        counts=dict(first=1, replay=0), frames=1)
+        (folder / 'progress.json').write_text(json.dumps(progress))
+        for name in ('frame-00001.xml', 'frame-00001.png', 'report.html', 'features.xlsx'):
+            (folder / name).write_bytes(b'example')
+        row, = json.loads(self.request('/api/tasks'))['tasks']
+        self.assertEqual(row['progress'], progress)
+        self.assertFalse(row['restored'])
+        self.assertEqual(row['exit_code'], 2)
+        self.assertNotIn('/private', row['error'])
+        self.assertEqual(row['frames'], ['frame-00001'])
+        self.assertEqual(self.request('/files/run-1/report.html'), b'example')
+        self.assertIn('sandbox', self.headers['Content-Security-Policy'])
+        self.request('/files/run-1/frame-00001.xml')
+        self.assertEqual(self.headers.get_content_type(), 'text/plain')
+        self.request('/download/run-1/features.xlsx')
+        self.assertIn('attachment', self.headers['Content-Disposition'])
+        (folder / 'cases.json').symlink_to(folder / 'task.json')
+        (self.server.folder / 'linked').symlink_to(folder)
+        (self.server.folder / 'old' / 'report.html').write_bytes(b'legacy')
+        for path in ('run-1/cases.json', 'run-1/task.json', 'linked/report.html',
+                     'old/report.html', '../report.html', 'run-1/%2e%2e/report.html'):
+            self.request('/files/' + path, 404)
+
+    def test_requires_original_root(self):
+        with self.assertRaises(ValueError):
+            console.Console(self.root / 'device.lock')
+
+
+if __name__ == '__main__':
+    unittest.main()

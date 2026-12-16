@@ -1,0 +1,183 @@
+"""Re-read this task's receipts and raw pairs. No device commands, no history import."""
+from datetime import datetime
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+from ..blind.common import read, require, sha
+from . import lifecycle, queue, report, verify as legacy
+from .audit import _get, _png
+from .paired import STAGES, VERSION, program
+from .paired_port import DEFAULTS, _options, _probe, home, tasks
+from .port import HOST, PROBE, LABEL, NAME, nodes, picker
+
+
+def _frames(folder, sessions):
+    frames = read(folder/'frames.json')
+    lookup, inodes = {}, set()
+    aliases = [s['alias'] for s in sessions]
+    last = 0
+    for i, frame in enumerate(frames, 1):
+        stem = f'frame-{i:05d}'
+        order = aliases.index(frame['session'])
+        require(order >= last and frame['name'] == stem and frame['front'] in (HOST, PROBE),
+                '帧序列或前台不符')
+        last = order
+        for ext in ('xml', 'png'):
+            name = stem+'.'+ext
+            data = _get(folder, name)
+            stat = (folder/name).stat()
+            identity = (stat.st_dev, stat.st_ino)
+            require(identity not in inodes and sha(data) == frame[ext], '原件复用或摘要不符')
+            inodes.add(identity)
+            if ext == 'png':
+                _png(data)
+            else:
+                require(b'<!DOCTYPE' not in data and ET.fromstring(data).tag == 'hierarchy', '无效界面结构')
+        lookup[stem] = frame
+    for ext in ('xml', 'png'):
+        require({p.stem for p in folder.glob('*.'+ext)} == set(lookup), '帧数量异常')
+    return lookup
+
+
+def _proofs(folder, session, lookup, rows):
+    stage, token, alias = session['stage'], session['token'], session['alias']
+    phase = folder / stage
+    trace = read(phase/'observations.json')
+    require([event['op'] for event in trace] == list(lifecycle.OPS), '观察回执不完整')
+
+    class Recorded:
+        session = alias
+
+        def perform(self, op, value):
+            require(value == token, '标记不一致')
+            return trace[lifecycle.OPS.index(op)]
+
+    checked = lifecycle.run(Recorded(), token)
+    require(checked == read(phase/'chain.json'), '重算断言不符')
+    points = read(phase/'witnesses.json')
+    name = session['clone_name']
+    require(name in (*DEFAULTS, token), '新增项名称无效')
+
+    def xml(proof, front=HOST):
+        frame = lookup[proof['name']]
+        require(frame['session'] == alias and frame['front'] == front and proof.items() <= frame.items(),
+                '跨会话或夹具前台冲突')
+        return nodes(_get(folder, proof['name']+'.xml').decode())
+
+    previous = ''
+    for case, row in zip(checked, rows):
+        obs = case['first']
+        require(obs and obs['passed'] and row[stage] == obs and row['status'] == 'verified'
+                and row['id'] == case['id'], '步骤证据或断言不一致')
+        require(previous <= obs['before']['name'] < obs['after']['name'], '步骤证据顺序不符')
+        previous = obs['after']['name']
+        xml(obs['before'], PROBE if row['id']=='L10' else HOST)
+        xml(obs['after'], PROBE if row['id']=='L09' else HOST)
+
+    def after(i, package=HOST):
+        return xml(rows[i-1][stage]['after'], package)
+
+    def witness(key):
+        return xml(points[key], PROBE if key in ('original', 'isolated', 'final_original') else HOST)
+
+    order = ('baseline', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
+             'saved', 'isolated', 'running', 'stopped', 'reopened', 'cleared', 'delete_row',
+             'delete_dialog', 'removed', 'final_tasks', 'final_original', 'final_home')
+    names = [points[key]['name'] for key in order]
+    require(names == sorted(set(names)), '业务中间帧顺序不符')
+    for key in order:
+        witness(key)
+    for step, key in ((3,'selected'), (4,'created'), (6,'opened'), (7,'saved'), (9,'isolated'),
+                      (10,'reopened'), (11,'final_home')):
+        require(points[key] == rows[step-1][stage]['after'], '关键证据未绑定到步骤')
+    original = home(witness('baseline'))
+    require(name not in original and home(after(1)) == original == home(witness('removed'))
+            == home(after(11)), '首页清单未还原')
+    picker(after(2))
+    prior = witness('preselect')
+    picker(prior)
+    require(sum(n.get('resource-id') == NAME and n.get('text') == LABEL for n in prior) == 1,
+            '选择前缺少唯一目标行')
+    _options(after(3), token)
+    _options(witness('options'), token)
+    for ns in (after(4), after(5), after(8), witness('delete_row')):
+        require(home(ns) == sorted(original+[name]), '不是唯一新增项')
+
+    opened, empty = _probe(after(6))
+    saved, value = _probe(after(7), 'SAVED', token)
+    reopened, persisted = _probe(after(10))
+    require(empty == 'EMPTY' and opened == saved != reopened and value == persisted == token
+            and _probe(witness('cleared'), 'CLEARED') == (reopened, 'EMPTY'), '写入、重开或清除不符')
+    originals = [_probe(witness(k)) for k in ('original', 'isolated', 'final_original')]
+    require(all(m == 'EMPTY' and pid not in (opened, reopened) for pid, m in originals),
+            '原应用与分身未隔离')
+    running = tasks(witness('running'))
+    stopped = tasks(witness('stopped'))
+    require(name in running and stopped == [s for s in running if s != name]
+            and tasks(witness('final_tasks')) == stopped, '任务停止或最终任务清单变化')
+
+    actions = read(phase/'actions.json')
+    require(actions and all(a.get('acknowledged') is True for a in actions), '动作未确认')
+    for label, a, b in (('select','preselect','selected'), ('create','options','created'),
+                         ('stop','running','stopped'), ('clear_marker','reopened','cleared'),
+                         ('confirm_delete','delete_dialog','removed')):
+        hits = [event for event in actions if event['action'] == label]
+        require(len(hits) == 1, '关键动作缺失或重复')
+        left, right = [lookup[points[k]['name']]['at'] for k in (a,b)]
+        require(datetime.fromisoformat(left) <= datetime.fromisoformat(hits[0]['sent_at'])
+                <= datetime.fromisoformat(hits[0]['ended_at']) <= datetime.fromisoformat(right),
+                '动作时间与证据不匹配')
+    return original, {opened, reopened}, {points[k]['png'] for k in ('opened','saved','reopened')}
+
+
+def check(folder, *, running=False):
+    task = read(folder/'task.json')
+    sessions = read(folder/'sessions.json')
+    index = read(folder/'evidence.json')
+    require(task['key'] == folder.name and task['profile'] == 'paired' and task['version'] == VERSION
+            and task['cleanup'] == 'confirmed' and task['restored'] is True
+            and task['phase'] == 'replay' and task['build'] == queue.build(), '任务版本或清理不符')
+    payload = report.verify_exports(folder)
+    rows = payload['cases']
+    require(payload['target'] == HOST and legacy.plan(rows) == program() == read(folder/'frozen.json')
+            and sha(_get(folder,'frozen.json')) == task['plan_sha256'], '任务计划不符')
+    (legacy._running if running else legacy._finished)(folder, task, rows)
+    require(all(task[k] == index[k] for k in ('key','profile','build','plan_sha256','apk_sha256'))
+            and index['bindings'] == [b for s in STAGES for b in queue.bindings(rows,s)]
+            and index['files'] == {str(p.relative_to(folder)):sha(_get(p.parent,p.name))
+                                   for s in STAGES for p in (folder/s).glob('*.json')}
+            and index['frames'] == sha(_get(folder,'frames.json'))
+            and index['sessions'] == sha(_get(folder,'sessions.json')), '证据索引不符')
+    require([s['stage'] for s in sessions] == list(STAGES) and len({s['token'] for s in sessions}) == 2
+            and len({s['alias'] for s in sessions}) == 2, '缺少两个独立会话')
+    lookup = _frames(folder, sessions)
+    results = []
+    for s in sessions:
+        phase = folder/s['stage']
+        rec = s['fixture']
+        require(s['cleanup'] == 'confirmed' and s['restored'] is True
+                and read(phase/'session.private.json').get('closed') is True
+                and all(s[k] == task[k] for k in ('key','build','plan_sha256','device_key'))
+                and re.fullmatch('[a-f0-9]{18}', s['alias'])
+                and rec == read(phase/'fixture.json') and rec['sha256'] == task['apk_sha256']
+                and type(rec['uid']) is int and 10000 <= rec['uid'] < 20000
+                and all(rec[k] is True for k in ('absent_before','installed','removed','absent_after')),
+                '设备、测试包或会话清理未确认')
+        results.append(_proofs(folder, s, lookup, rows))
+    a, b = results
+    require(a[0] == b[0] and a[1].isdisjoint(b[1]) and a[2].isdisjoint(b[2])
+            and len(a[2]) == len(b[2]) == 3, '两轮基线不符或复用了进程和原件')
+
+
+def verify(folder):
+    try:
+        check(Path(folder))
+        return 0
+    except Exception:
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(verify(sys.argv[1]) if len(sys.argv) == 2 else 2)

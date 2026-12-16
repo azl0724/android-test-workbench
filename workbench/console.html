@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="token" content="__TOKEN__">
+<title>分身测试工作台 · Clone App</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f8;color:#18263b;font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+header{background:#14263e;color:white}
+header div,main{width:min(1170px,94%);margin:auto}
+header div,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header div{height:68px}header b{font-size:17px}header small{color:#bdd1e5}
+.logo{border:2px solid #63e2cd;width:21px;height:21px;border-radius:6px;box-shadow:4px 4px #14263e,6px 6px #63e2cd;margin:-6px 5px 0 0}
+#live{margin-left:auto;color:#83e8cf}
+main{padding:24px 0 56px;display:grid;grid-template-columns:310px minmax(0,1fr);gap:20px}
+section{background:white;border:1px solid #dce2ea;box-shadow:0 3px 8px #22365704;border-radius:15px;padding:21px;margin-bottom:18px}
+h1,h2,h3,p{margin:0 0 10px}h1{font-size:23px;letter-spacing:-.4px}h2{font-size:17px}h3{font-size:15px;margin-top:20px}
+p,small,summary,#meta{color:#5b6c81}small{font-size:12px}
+button,a{font:inherit;cursor:pointer;color:#066858}
+button{border:0;border-radius:9px;background:#057664;color:white;padding:10px 15px;font-weight:600}
+button:hover{filter:brightness(.92)}button:disabled{background:#dbe3ea;color:#617389;cursor:default}
+#start,#retry{width:100%;margin-top:12px}input{accent-color:#057664}
+label{display:flex;align-items:baseline;gap:6px;margin-top:12px}
+.tag,#state{font:600 12px/24px system-ui;color:#196153;background:#e1f5ee;border-radius:6px;padding:1px 8px;display:inline-block}
+#history{overflow:auto;max-height:510px}
+#history button{display:block;text-align:left;width:100%;color:inherit;background:white;padding:11px 9px;font-weight:500;border:1px solid transparent}
+#history button[aria-current=true]{background:#effaf6;border-color:#90d8c8}
+#history small{display:block}#history span{float:right}
+#notice,#issue{color:#a3411b;background:#fff3e6;padding:10px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+:empty:is(#notice,#issue){display:none}
+#state{margin-left:auto}#summary{color:#475873;overflow-wrap:anywhere}
+.meters{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:20px 0}
+.meters div{background:#f5f8fa;border-radius:10px;padding:12px 16px}
+.meters b{float:right}progress{width:100%;height:9px;accent-color:#078878}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #e9edf2;padding:8px 10px}
+th{font-size:12px;color:#5a6b82;background:#f5f7fa}td:first-child,code{font:13px ui-monospace,monospace;color:#5a6b82}
+td:nth-last-child(-n+2){width:16%;white-space:nowrap}
+[data-s=passed]{color:#057664}[data-s=running]{color:#195cb6;font-weight:bold;background:#eef6ff}
+[data-s=blocked],[data-s=failed],#state[data-s=failed],#state[data-s=blocked]{color:#a3411b;background:#fff3e6}
+summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
+#exports{display:flex;gap:10px;flex-wrap:wrap}
+#exports a{background:#eaf6f3;border-radius:7px;padding:6px 10px;text-decoration:none}
+#frames{max-height:230px;overflow:auto}#frames a{margin-left:15px}
+@media(max-width:800px){main{display:block}header small{display:none}section{padding:15px}th,td{padding:7px 4px}#history{max-height:150px}.meters{gap:8px}.meters div{padding:8px}body{font-size:13px}}
+</style>
+<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.1　研发候选</small><span id="live">正在连接</span></div></header>
+<main>
+<aside>
+<section>
+<span class="tag">配对测试 · 仅本机</span>
+<h2 style="margin-top:10px">Clone App 4.1.0</h2>
+<p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
+<p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
+<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作与采集范围</label>
+<button id="start" disabled>开始配对测试</button>
+<button id="retry" hidden disabled>重试当前排队任务</button>
+<div id="notice" role="alert"></div>
+</section>
+<section><h2>任务历史</h2><p>仅展示本机配对任务，成绩按单次任务计算。</p><div id="history"></div></section>
+</aside>
+<div id="detail">
+<section>
+<div class="row"><h1>链路进度</h1><span id="state"></span></div>
+<div id="summary"></div>
+<div id="issue" role="status"></div>
+<div class="meters">
+<div>首轮 <b id="firstCount"></b><progress id="first" max="11" value="0"></progress></div>
+<div>独立复测 <b id="replayCount"></b><progress id="replay" max="11" value="0"></progress></div>
+</div>
+<table><thead><tr><th>ID</th><th>核验步骤</th><th>首轮</th><th>复测</th></tr></thead><tbody id="steps"></tbody></table>
+<details><summary>任务与构建信息</summary><div id="meta"></div></details>
+</section>
+<section><h2>报告与证据</h2><div id="exports"></div>
+<details><summary id="frameTitle"></summary><div id="frames"></div></details>
+</section>
+</div>
+</main>
+<script nonce="__TOKEN__">
+const $=id=>document.getElementById(id)
+const chain=["首页及基线","添加克隆","选择测试应用","创建测试分身","精确识别新增分身","启动本次分身","写入并回读测试标记","返回首页","原应用基线不变且没有分身标记","终止后确认停止，重开同一分身检查标记","仅删除本次分身并还原核对"]
+const labels={queued:'排队中',running:'执行中',verified:'已验证',passed:'通过',failed:'失败',blocked:'受阻',confirmed:'已确认',unknown:'未确认',not_created:'未创建',first:'首轮',replay:'独立复测',waiting:'待执行'}
+const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
+const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
+let tasks=[],selected='',busy=false,posting=false,online=false,epoch=0,last=''
+function controls(){
+ const t=tasks.find(t=>t.key===selected)
+ $('retry').hidden=!t?.retryable
+ $('start').disabled=$('retry').disabled=busy||posting||!online||!$('consent').checked
+}
+function render(){
+ controls()
+ const signature=JSON.stringify([tasks,selected])
+ if(last===signature)return
+ const t=tasks.find(t=>t.key===selected)||{}
+ $('history').replaceChildren(...tasks.map(item=>{
+   const button=node('button',item.key)
+   button.prepend(node('span',label(item.status)))
+   button.append(node('small',item.queued?new Date(item.queued/1e6).toLocaleString('zh-CN'):''))
+   button.setAttribute('aria-current',item===t)
+   button.onclick=()=>{selected=item.key;$('notice').textContent='';render()}
+   return button
+ }))
+ if(!tasks.length)$('history').textContent='暂无任务'
+ const p=t.progress||{},counts=p.counts||{}
+ $('state').textContent=label(t.status||'waiting')
+ $('state').dataset.s=t.status||''
+ $('summary').textContent=t.key?[t.key,label(t.phase||p.stage),p.step||'',(p.frames??t.frames.length)+' 帧',
+   '还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.restored===false?'否':'待确认'),'清理 '+label(t.cleanup),
+   '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):'确认左侧操作范围后即可开始测试'
+ $('issue').textContent=[t.message,t.error,t.retryable?'请先确认前序任务已完成，再手动重试。':'',
+   !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?'尚未确认安全还原，请人工核查。':''].filter(Boolean).join(' ')
+ const stages=['first','replay']
+ for(const stage of stages){
+   $(stage).value=counts[stage]||0
+   $(stage+'Count').textContent=$(stage).value+' / 11'
+ }
+ $('steps').replaceChildren(...chain.map((title,i)=>{
+   const id='L'+String(i+1).padStart(2,'0')
+   const tr=document.createElement('tr')
+   tr.append(node('td',id),node('td',title))
+   for(const stage of stages){
+     const s=p.steps?p.steps[stage]?.[id]:(p.step===id&&p.stage===stage?p.state:i<counts[stage]?'passed':null)
+     const cell=node('td',label(s))
+     cell.dataset.s=s||''
+     tr.append(cell)
+   }
+   return tr
+ }))
+ $('meta').replaceChildren(...[['任务',t.key],['开始',t.started],['结束',t.ended],['提交',t.revision],['构建',t.build],['APK SHA-256',t.apk_sha256]].map(([k,v])=>node('div',k+'　'+(v||'—'))))
+ function link(name,title,download=false){
+   const a=node('a',title)
+   a.href=(download?'/download/':'/files/')+t.key+'/'+name
+   if(download)a.download=name
+   else{a.target='_blank';a.rel='noopener'}
+   return a
+ }
+ const files=t.artifacts||[]
+ $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+name,true)))
+ if(files.includes('report.html'))$('exports').prepend(link('report.html','查看报告 ↗'))
+ if(!files.length)$('exports').textContent='任务生成报告后可在此查看和下载。'
+ $('frameTitle').textContent='配套截图与界面结构（'+(t.frames||[]).length+'）'
+ $('frames').replaceChildren(...(t.frames||[]).map(stem=>{
+   const row=node('div',stem)
+   for(const ext of ['png','xml']){
+     const file=stem+'.'+ext
+     row.append(link(file,ext.toUpperCase()),link(file,'下载',true))
+   }
+   return row
+ }))
+ last=signature
+}
+async function refresh(){
+ const request=++epoch
+ try{
+   const response=await fetch('/api/tasks')
+   if(!response.ok)throw Error()
+   const data=await response.json()
+   if(request!==epoch)return
+   tasks=data.tasks;busy=!!data.active;online=true
+   if(!tasks.some(t=>t.key===selected))selected=tasks[0]?.key||''
+   render()
+   $('live').textContent='● 本机在线'
+   document.body.dataset.ready='true'
+ }catch{
+   if(request!==epoch)return
+   online=false;controls();$('live').textContent='连接中断 · 数据可能过期'
+ }
+}
+async function submit(path){
+ posting=true;controls();$('notice').textContent=''
+ try{
+   const res=await fetch(path,{method:'POST',headers:{'X-Console-Token':document.querySelector('meta[name=token]').content}})
+   const data=await res.json()
+   if(res.ok){selected=data.key;$('consent').checked=false}
+   else $('notice').textContent=data.error||'提交被拒绝，请刷新页面。'
+ }catch{$('notice').textContent='连接中断，请核对历史记录后再操作。'}
+ await refresh()
+ posting=false;controls()
+}
+$('consent').onchange=controls
+$('start').onclick=()=>submit('/api/start')
+$('retry').onclick=()=>submit('/api/retry/'+selected)
+async function poll(){if(!posting)await refresh();setTimeout(poll,1500)}
+poll()
+</script>
+</html>

@@ -303,15 +303,23 @@ def _html(payload):
     metrics = [("链路已验证", f"{chain_ok}/{len(CHAIN)}"),
                ("入口已执行", f"{stats['executed']}/{known}" if known else "无记录")]
     metrics += [(f"入口{label}", stats[key]) for key, label in STATUS.items()]
+    paired = not known and len(groups["chain"]) == len(CHAIN)
+    if paired:
+        metrics = [metrics[0]] + [(label + "通过", str(sum(
+            bool(c[phase] and c[phase]["passed"]) for c in cases)) + "/11") for phase, label in PHASES]
     cards = "".join(f"<div>{label}<strong>{value}</strong></div>" for label, value in metrics)
     sections = [("chain", "业务链路", len(CHAIN)),
                 ("pending", "原未验证入口", BASE["unverified"]["total"]),
                 ("prior", "原复测通过入口", len(BASE["verified"])),
                 ("new", "新增入口", None)]
+    if paired:
+        sections = sections[:1]
     nav = "".join(f'<a href="#{key}">{title}</a>' for key, title, _ in sections)
     baseline = (f'本轮原入口执行 {stats["baseline_executed"]}/{total}，已验证 {stats["baseline_verified"]}/{total}。'
                 if stats["baseline_known"] == total else
                 f'仅取得原入口 {stats["baseline_known"]}/{total} 项，缺少原始映射，无法判断覆盖是否提升。')
+    if paired:
+        baseline = '本报告只验证当前任务的 11 个业务步骤。入口覆盖另行统计，历史成绩不计入本轮。'
     page = [f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">

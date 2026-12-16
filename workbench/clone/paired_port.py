@@ -1,0 +1,444 @@
+"""Single-use paired Clone App 4.1.0 adapter. No standalone device entry point."""
+from hashlib import sha256
+import re
+from unicodedata import normalize
+from urllib.parse import quote
+import xml.etree.ElementTree as ET
+
+from ..blind.device import W3C, xpath_value
+from ..blind.screen import AUTH
+from . import controls, picker_scan
+from .lifecycle import Blocked, OPS
+from .port import (ADD, HOST, LABEL, NAME, PROBE, Port, by_id, check, one,
+                   picker, probe)
+
+H = HOST + ':id/'
+P = PROBE + ':id/'
+DEFAULTS = (LABEL, LABEL + '(1)')
+
+
+def _key(value):
+    return normalize('NFKC', value).strip().casefold()
+
+
+def _texts(ns):
+    return {n.get(k) for n in ns for k in ('text', 'content-desc') if n.get(k)}
+
+
+def _inventory(ns):
+    check(all(n.get('package') == HOST and n.get('scrollable') != 'true'
+              for n in ns), '清单存在外部窗口或离屏风险')
+    labels = [n for n in ns if n.get('resource-id') == NAME]
+    names = [n.get('text', '') for n in labels]
+    check(all(s.isprintable() and s.strip() == s and s and '…' not in s for s in names)
+          and len({_key(s) for s in names}) == len(names), '清单名称缺失或冲突')
+    for container in ns:
+        if container.get('class', '').endswith(('RecyclerView', 'ListView', 'GridView')):
+            for row in container:
+                check(row in ns and sum(n in labels for n in row.iter()) == 1,
+                      '清单存在无法识别的行')
+    return sorted(names)
+
+
+def home(ns):
+    check(by_id(ns, ADD).get('enabled') == 'true' and
+          by_id(ns, H + 'btn_menu').get('enabled') == 'true' and
+          not any(n.get('resource-id') in (H + 'et_search_keyword', H + 'll_task',
+                  H + 'tv_btn_ok', H + 'tv_btn_no') for n in ns), '未确认首页')
+    names = _inventory(ns)
+    check(names or any(n.get('class', '').endswith(('RecyclerView', 'GridView'))
+                       for n in ns) or _texts(n for n in ns if n.get('resource-id') != ADD) & {'暂无分身', '还没有分身', '暂无克隆', '还没有克隆应用',
+                               '添加克隆', '添加克隆应用', '创建分身'}, '未确认首页空清单')
+    return names
+
+
+def tasks(ns):
+    check('任务管理' in _texts(ns) and not any(n.get('resource-id') in
+          (ADD, H + 'll_task', H + 'tv_btn_ok') for n in ns), '未确认任务管理页')
+    names = _inventory(ns)
+    check(names or any(n.get('class', '').endswith(('RecyclerView', 'ListView'))
+                       for n in ns) or _texts(ns) & {'暂无任务', '暂无运行中的应用', '暂无运行任务',
+                       '没有正在运行的应用', '暂无运行中的分身'}, '缺少任务清单证据')
+    return names
+
+
+def _row(ns, name):
+    label = one(n for n in ns if n.get('resource-id') == NAME and n.get('text') == name)
+    row = one(n for n in ns if label in list(n))
+    check(not row.get('class', '').endswith(('RecyclerView', 'ListView', 'GridView'))
+          and by_id(list(row.iter()), NAME) is label and all(n in ns for n in row.iter()),
+          '无法核实分身行')
+    return row
+
+
+def _options(ns, token):
+    check(all(n.get('package') == HOST and n.get('resource-id') not in
+              (ADD, H + 'tv_btn_ok', H + 'tv_btn_no') for n in ns), '配置窗口不明确')
+    labels = _texts(ns)
+    check(labels.intersection((*DEFAULTS, token)) and '选择应用程序' not in labels,
+          '未确认本次测试应用配置')
+    check(all(n.get('text') in (*DEFAULTS, token) for n in ns
+              if n.get('resource-id') == NAME or n.get('class', '').endswith('EditText')),
+          '分身名称不明确')
+    return one(n for n in ns if '克隆' in _texts([n]) and n.get('clickable') == 'true')
+
+
+def _probe(ns, status='READY', entered=''):
+    pid, marker = probe(ns)
+    fields = {key: by_id(ns, P + key) for key in
+              ('process_id', 'marker', 'status', 'input', 'save', 'clear_marker')}
+    check(len({n.get('package') for n in fields.values()}) == 1 and
+          any(all(n in list(parent) for n in fields.values()) for parent in ns)
+          and fields['status'].get('text') == status
+          and fields['input'].get('text') == entered
+          and fields['save'].get('enabled') == str(marker == 'EMPTY').lower()
+          and fields['clear_marker'].get('enabled') ==
+          str(marker != 'EMPTY' and status == 'READY').lower(), '夹具回执或状态不符')
+    return pid, marker
+
+
+class PairedPort(Port):
+    def __init__(self, phone, capture, fixture):
+        super().__init__(phone, capture)
+        self.fixture = fixture
+        self.witnesses = {}
+        self.inventory = self.original = self.clone_name = None
+        self._next = 'home'
+        self._cleanup_started = False
+        self._owned = self._saved = False
+        self._processes = set()
+        self._reopened = None
+
+    def _mark(self, key):
+        self.witnesses[key] = self.proof.copy()
+
+    def _sample(self, package=HOST):
+        ns = super()._sample(package)
+        tree = ET.fromstring(self.view.xml)
+        check(tree.tag == 'hierarchy' and all(
+            n.get('package') in (None, '', HOST, PROBE) and n.get('password') != 'true'
+            for n in tree.iter() if n.get('displayed') != 'false'), '外部窗口或密码提示')
+        if package == PROBE:
+            check(all(n.get('package') == PROBE for n in ns), '原应用窗口不独立')
+        elif not any(n.get('resource-id', '').startswith(P) for n in ns):
+            check(not self.view.barrier and all(n.get('package') == HOST for n in ns),
+                  '页面存在风险或其他窗口')
+        return ns
+
+    def _fresh(self):
+        check(self.view.front == self.phone.front() and self.phone.source() == self.view.xml
+              and self.phone.front() == self.view.front, '动作前页面变化')
+
+    def _activate(self, package):
+        self._fresh()
+        return super()._activate(package)
+
+    def _return(self):
+        check(self.view.front == HOST, '返回前台错误')
+        self._fresh()
+        self.phone.action('back', '/back', {})
+        self._sample()
+
+    def _click(self, node, action, row=None, long=False):
+        """Bind the exact live element, optionally to a named card, never coordinates."""
+        prop = 'long-clickable' if long else 'clickable'
+        check(self.view.front == HOST and self.phone.front() == HOST and node in self.ns
+              and node.get(prop) == node.get('enabled') == 'true'
+              and not node.get('class', '').endswith(('EditText', 'Switch', 'CheckBox')),
+              '操作控件不可用')
+        context = row if row is not None else node
+        words = ' '.join(controls._words(n) for n in context.iter())
+        check(all(n.get('enabled') != 'false' and n.get('displayed') != 'false'
+                  for n in self.ns if node in list(n.iter())), '控件所在区域不可用')
+        if action in ('create', 'open_clone', 'select', 'long_press'):
+            check(not controls.DESTRUCTIVE.search(words), '控件含额外删除或停止动作')
+        check(not AUTH.search(words) and not controls.DENY.search(words), '操作区域含受限目标')
+        check(node.get('resource-id') or _texts([node]) or row is node, '缺少语义定位')
+        terms = [f'@{k}={xpath_value(node.get(k))}' for k in controls.FIELDS
+                 if node.get(k)]
+        terms.extend([f"@{prop}='true'", "@enabled='true'", "not(@displayed='false')"])
+        if row is not None:
+            check(node in list(row.iter()) and row in self.ns, '不是已核实行')
+            label = by_id(list(row.iter()), NAME).get('text')
+            witness = f"./*[@resource-id='{NAME}' and @text={xpath_value(label)}]"
+            if row is node:
+                terms.append(witness)
+            else:
+                distance = 0
+                current = node
+                while current is not row:
+                    current = one(n for n in self.ns if current in list(n))
+                    distance += 1
+                terms.append(f'ancestor::*[{distance}][{witness}]')
+        result = self.phone.cmd('POST', '/elements',
+                                {'using': 'xpath', 'value': '//*[' + ' and '.join(terms) + ']'})
+        element = one(result).get(W3C)
+        check(isinstance(element, str) and element, '缺少元素回执')
+        self._fresh()
+        if action == 'create':
+            self.dirty = True
+        if long:
+            self.phone.action(action, '/execute/sync', {'script': 'mobile: longClickGesture',
+                              'args': [{'elementId': element, 'duration': 900}]})
+        else:
+            self.phone.action(action, '/element/' + quote(element, safe='') + '/click', {})
+        self._sample()
+
+    def _read_original(self, key):
+        self.fixture.check()
+        pid, marker = _probe(self._activate(PROBE))
+        check(pid not in self._processes, '原应用进程身份冲突')
+        self.original_process = pid
+        self._mark(key)
+        return sha256(marker.encode()).hexdigest(), marker
+
+    def _add(self):
+        check(home(self.ns) == self.inventory, '首页清单变化')
+        self._act(by_id(self.ns, ADD))
+        picker(self.ns)
+
+    def _baseline(self):
+        self.inventory = home(self.ns)
+        self._mark('baseline')
+        check(not any(_key(s).startswith(_key(LABEL)) or _key(s) == _key(self.token)
+                      for s in self.inventory), '已有同名或近似测试分身')
+        self._add()
+        self.before_install = picker_scan.scan(self)
+        check(not any(_key(name) == _key(LABEL) for name in self.before_install),
+              '安装前存在同名候选')
+        picker(self.ns)
+        self._return()
+        check(home(self.ns) == self.inventory, '安装前首页变化')
+        self.fixture.install()
+        self.original, marker = self._read_original('original')
+        check(marker == 'EMPTY', '原应用非空')
+        check(home(self._activate(HOST)) == self.inventory, '安装后首页变化')
+        check(self.required_baseline in (None, (self.inventory, self.original)),
+              '两次基线不同')
+        return dict(home=True, inventory=self.inventory, offline=True,
+                    fixture=PROBE, original=self.original)
+
+    def _select(self):
+        picker(self.ns)
+        after = picker_scan.scan(self)
+        picker(self.ns)
+        self._return()
+        self._add()
+        target = picker_scan.choose(self, self.before_install, after)
+        self.fixture.check()
+        picker(self.ns)
+        row = one(row for container in self.ns
+                  if container.get('class', '').endswith('RecyclerView')
+                  for row in container if target in list(row.iter()))
+        check(by_id(list(row.iter()), NAME).get('text') == LABEL and
+              (target is row or target is by_id(list(row.iter()), H + 'iv_btn')),
+              '候选行不符')
+        self._mark('preselect')
+        self._click(target, 'select', row)
+        _options(self.ns, self.token)
+        self._mark('selected')
+        return dict(fixture=PROBE, selected=True)
+
+    def _delta(self):
+        names = home(self.ns)
+        name = one(n for n in names if n not in self.inventory)
+        check(name in (*DEFAULTS, self.token) and self.clone_name in (None, name)
+              and names == sorted(self.inventory + [name]), '不是唯一新增测试分身')
+        self.clone_name = name
+        return _row(self.ns, name)
+
+    def _open(self):
+        row = self._delta()
+        self._click(row, 'open_clone', row)
+        pid, marker = _probe(self.ns)
+        check(pid != self.original_process, '分身进程与原应用冲突')
+        self._processes.add(pid)
+        return pid, marker
+
+    def _enter(self, process, marker):
+        check(process in self._processes and self.view.front == HOST and
+              _probe(self.ns) == (process, marker), '输入对象不符')
+        self.input_dirty = True
+        self._input(P + 'input', 'marker', self.token)
+        check(_probe(self.ns, entered=self.token) == (process, marker), '输入回读失败')
+
+    def _tasks(self):
+        if self._owned:
+            self._delta()
+        else:
+            check(home(self.ns) == self.inventory, '任务检查前清单变化')
+        self._act(by_id(self.ns, H + 'btn_menu'))
+        task = by_id(self.ns, H + 'll_task')
+        check('任务管理' in _texts(task.iter()), '任务管理入口不明确')
+        self._act(task)
+        return tasks(self.ns)
+
+    def _leave_tasks(self):
+        tasks(self.ns)
+        self._return()
+        if any(n.get('resource-id') == H + 'll_task' for n in self.ns):
+            by_id(self.ns, H + 'll_task')
+            self._return()
+        return home(self.ns)
+
+    def _restart(self):
+        check(_probe(self.ns)[1] == 'EMPTY', '原应用标记变化')
+        self._activate(HOST)
+        running = self._tasks()
+        self._mark('running')
+        row = self._delta_task(running)
+        stop = one(n for n in row.iter() if n.get('clickable') == 'true' and
+                   (_texts([n]) & {'停止', '结束', '停止运行', '结束任务', '关闭'}
+                    or not _texts([n]) and n.get('resource-id') in (H + 'iv_stop', H + 'iv_kill', H + 'iv_close',
+                                               H + 'iv_btn_stop', H + 'iv_btn_close')))
+        self._click(stop, 'stop', row)
+        check(tasks(self.ns) == [s for s in running if s != self.clone_name], '任务未精确停止')
+        self._mark('stopped')
+        self._leave_tasks()
+        pid, marker = self._open()
+        self._mark('reopened')
+        if pid != self.process and marker == self.token:
+            self._reopened = pid
+        return dict(clone=self.token, stopped=True, process_changed=pid != self.process,
+                    opened=True, marker=marker)
+
+    def _delta_task(self, running):
+        check(self.clone_name in running and all(s in self.inventory or s == self.clone_name
+              for s in running), '任务列表与首页不符')
+        return _row(self.ns, self.clone_name)
+
+    def _delete(self):
+        row = self._delta()
+        self._mark('delete_row')
+        self._click(row, 'long_press', row, long=True)
+        if not any(n.get('resource-id') == H + 'tv_btn_ok' for n in self.ns):
+            check(self.clone_name in _texts(self.ns) and not _texts(self.ns).intersection(
+                  self.inventory), '删除菜单未关联测试分身')
+            delete = one(n for n in self.ns if n.get('text') in ('删除', '删除分身', '删除克隆')
+                         and n.get('clickable') == 'true')
+            self._click(delete, 'delete')
+        ok = by_id(self.ns, H + 'tv_btn_ok')
+        cancel = by_id(self.ns, H + 'tv_btn_no')
+        labels = _texts(self.ns)
+        check(ok.get('text') in ('确认', '确定', '删除', '确认删除')
+              and cancel.get('text') == '取消'
+              and all(n is ok or n is cancel or n.get('clickable') != 'true' for n in self.ns)
+              and all(n.get('package') == HOST for n in self.ns)
+              and not any(n.get('resource-id') in (ADD, NAME) for n in self.ns)
+              and not labels.intersection(self.inventory), '不是独立删除确认框')
+        message = labels - _texts([ok, cancel]) - {'提示', '删除', '删除分身', '删除克隆'}
+        named = {f'{verb}删除{obj}{left}{self.clone_name}{right}{end}'
+                 for verb in ('确定', '确认', '是否') for obj in ('', '分身', '克隆', '应用')
+                 for left, right in (('', ''), ('“', '”'), (' ', ''))
+                 for end in ('？', '吗？', '?', '吗?')}
+        check(len(message) == 1 and all(s in named or s in {
+              '确定删除该分身吗？', '确定删除该克隆吗？', '是否删除该分身？',
+              '确定删除此分身吗？', '确定删除该应用吗？'} for s in message)
+              and not any(controls.DENY.search(s) or AUTH.search(s)
+                          or re.search('全部|所有|同时|其他', s) for s in labels),
+              '确认框未唯一指向该分身')
+        self._mark('delete_dialog')
+        self._click(ok, 'confirm_delete')
+        check(home(self.ns) == self.inventory, '删除后首页未恢复')
+        self._mark('removed')
+        self._owned = False
+
+    def _cleanup(self):
+        check(self._owned, '缺少新增项归属')
+        if self._saved:
+            check(self._reopened is not None, '没有换进程重开和写入证明，禁止清除')
+            self._enter(self._reopened, self.token)
+            clear = by_id(self.ns, P + 'clear_marker')
+            check(clear.get('text') == 'Clear matching test marker', '清除控件不明确')
+            self._click(clear, 'clear_marker')
+            check(_probe(self.ns, 'CLEARED') == (self._reopened, 'EMPTY'), '标记清除未确认')
+            self._mark('cleared')
+            self.input_dirty = False
+        check(not self.input_dirty, '测试输入状态不明')
+        if any(n.get('resource-id') == P + 'process_id' for n in self.ns):
+            check(probe(self.ns)[0] in self._processes, '不属于本轮进程')
+            self._return()
+        self._delete()
+        check(self.clone_name not in self._tasks(), '测试任务仍在运行')
+        self._mark('final_tasks')
+        check(self._leave_tasks() == self.inventory, '任务复查后首页变化')
+        digest, marker = self._read_original('final_original')
+        final = home(self._activate(HOST))
+        self._mark('final_home')
+        self.dirty = final != self.inventory or digest != self.original or marker != 'EMPTY'
+        return dict(clone=self.token, inventory=final, original=digest, restored=not self.dirty)
+
+    def _perform(self, op):
+        token = self.token
+        if op == 'home':
+            return self._baseline()
+        self.fixture.check()
+        if op == 'add':
+            self._add()
+            return dict(picker=True)
+        if op == 'select':
+            return self._select()
+        if op == 'create':
+            create = _options(self.ns, token)
+            self._mark('options')
+            try:
+                self._click(create, 'create')
+                self._delta()
+            except Exception as exc:
+                if not self.dirty:
+                    raise Blocked('未派发创建操作') from None
+                raise RuntimeError('创建未确认，仅允许只读复查') from exc
+            self._mark('created')
+            return dict(clone=token, created=True)
+        if op == 'visible':
+            check(self.dirty, '没有创建派发记录')
+            self._delta()
+            self._sample()
+            self._delta()
+            self._owned = True
+            return dict(clone=token, inventory=sorted(self.inventory + [token]))
+        if op == 'launch':
+            self.process, marker = self._open()
+            self._mark('opened')
+            return dict(clone=token, opened=marker == 'EMPTY')
+        if op == 'write':
+            self._enter(self.process, 'EMPTY')
+            self._act(by_id(self.ns, P + 'save'))
+            pid, marker = _probe(self.ns, 'SAVED', token)
+            check(pid == self.process, '保存进程变化')
+            self._saved = marker == token
+            self._mark('saved')
+            return dict(clone=token, marker=marker)
+        if op == 'back':
+            check(self._saved and _probe(self.ns, 'SAVED', token) == (self.process, token),
+                  '返回前分身状态变化')
+            self._return()
+            self._delta()
+            return dict(home=True, inventory=sorted(self.inventory + [token]))
+        if op == 'isolation':
+            self._delta()
+            digest, marker = self._read_original('isolated')
+            return dict(original=digest, marker_absent=marker == 'EMPTY')
+        if op == 'restart':
+            return self._restart()
+        if op == 'cleanup':
+            return self._cleanup()
+        raise Blocked('不支持此操作')
+
+    def perform(self, op, token):
+        check(isinstance(token, str) and re.fullmatch('ATW[0-9a-f]{16}', token)
+              and token == getattr(self, 'token', token)
+              and not self._cleanup_started and op in OPS and (op == self._next or (op == 'cleanup' and self._owned)),
+              '动作顺序或本轮标识无效')
+        self._next = None
+        if op == 'cleanup':
+            self._cleanup_started = True
+        try:
+            receipt = super().perform(op, token)
+        except Exception:
+            if op == 'create' and self.dirty:
+                self._next = 'visible'
+            raise
+        if not receipt['facts'].get('blocked') and op != 'cleanup':
+            self._next = OPS[OPS.index(op) + 1]
+        return receipt

@@ -156,7 +156,7 @@ def _case(index):
                 runnable=False, status='blocked', reason='未执行', first=None, replay=None)
 
 
-def run(port, token: str) -> list[dict]:
+def run(port, token: str, *, progress=None) -> list[dict]:
     """One pass only. A passed first observation is pending independent replay."""
     session = getattr(port, 'session', None)
     cases = {op: _case(i) for i, op in enumerate(OPS)}
@@ -164,6 +164,15 @@ def run(port, token: str) -> list[dict]:
     creation_unknown = False
 
     def step(op):
+        row = cases[op]
+        if progress:
+            progress(row['id'], 'running')
+        passed = observe(op)
+        if progress:
+            progress(row['id'], 'passed' if passed else row['status'])
+        return passed
+
+    def observe(op):
         nonlocal creation_unknown
         row = cases[op]
         observation = None
