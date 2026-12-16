@@ -1,6 +1,6 @@
 # Clone App 双轮工作台 · 0.2.0-preview.1
 
-本版供本机体验。仅针对 Clone App 4.1.0（763）与仓库的 ATW Probe。上一版两次通过分属不同任务，不能用于本版验收。旧报告中的同包重建读到旧标记问题仍单列保留。
+本版供本机体验。仅针对 Clone App 4.1.0（763）与仓库的 ATW Probe。上一版两次通过分属不同任务，不能用于本版验收。本版尚待原机完成同任务双轮，页面识别与清理仍有实机兼容风险。旧报告中的同包重建读到旧标记问题仍单列保留。
 
 ## 在 Mac 上开始
 
@@ -22,7 +22,7 @@
 
 ```bash
 python3 -B -m workbench console --root "$ROOT"
-python3 -B -m workbench.clone.pair_verify "$ROOT/clone-v1/$KEY"
+python3 -B -m workbench.clone.pair_verify --console "$ROOT/clone-v1/$KEY"
 ```
 
 从全新检出构建需要本地 JDK 与 Android SDK，详见 `.github/workflows/clone-console.yml`。CI 在临时目录中解压，用 Chrome 与匹配的 ChromeDriver 操作启动按钮，验证无设备登记时安全阻断、刷新及打开报告。离线测试使用合成数据，不能代替实体手机。

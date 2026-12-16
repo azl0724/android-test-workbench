@@ -157,6 +157,7 @@ class PairedTests(unittest.TestCase):
     def test_old_marker_is_failure_without_clear(self):
         port, cases = self.execute(stale=True)
         self.assertEqual(cases[5]['status'], 'failed')
+        self.assertIn('旧数据', cases[5]['reason'])
         self.assertNotIn(pp.P + 'input', port.events)
         self.assertNotIn('clear_marker', port.events)
 

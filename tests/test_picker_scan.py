@@ -61,6 +61,16 @@ class Fake:
 
 
 class PickerScanTest(unittest.TestCase):
+    def test_inventory_label_never_opens_a_payment_prompt(self):
+        raw = page('Alpha', '支付宝')
+        self.assertTrue(nodes(raw, picker_inventory=True))
+        with self.assertRaises(Blocked):
+            nodes(raw)
+        with self.assertRaises(Blocked):
+            nodes(raw.replace('支付宝', '确认支付'), picker_inventory=True)
+        with self.assertRaises(Blocked):
+            nodes(raw.replace('选择应用程序', '支付确认'), picker_inventory=True)
+
     def test_history_and_clipped_row(self):
         top = page('Alpha', LABEL, 'Beta', history=True, scroll=True, cut=True)
         end = page('Beta', 'Tail', section=None, scroll=True)

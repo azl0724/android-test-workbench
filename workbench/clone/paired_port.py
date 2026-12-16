@@ -437,7 +437,7 @@ class PairedPort(Port):
         if op == 'launch':
             self.process, marker = self._open()
             self._mark('opened')
-            return dict(clone=self.clone_name, opened=marker == 'EMPTY')
+            return dict(clone=self.clone_name, opened=True, initial_marker=marker)
         if op == 'write':
             self._enter(self.process, 'EMPTY')
             self._act(by_id(self.ns, P + 'save'))

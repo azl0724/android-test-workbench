@@ -127,6 +127,8 @@ def _assess(op, facts, token, base):
         _expect(facts, 'process_changed', True, '进程标识已变化')
     if op in ('launch', 'restart'):
         _expect(facts, 'opened', True, '已打开测试分身')
+    if op == 'launch' and base.get('paired'):
+        _expect(facts, 'initial_marker', 'EMPTY', '新建分身初始标记应为空，检测到旧数据')
     if op in ('write', 'restart'):
         _expect(facts, 'marker', token, '回读标记与写入值一致')
     if op in ('isolation', 'cleanup'):
@@ -137,7 +139,7 @@ def _assess(op, facts, token, base):
         if _inventory(facts) != base['inventory']:
             raise _Mismatch('删除后分身清单与基线不符')
         _expect(facts, 'restored', True, '测试前状态已恢复')
-    return EXPECTED[OPS.index(op)]
+    return (PAIRED_EXPECTED if base.get('paired') else EXPECTED)[OPS.index(op)]
 
 
 def _proof(value):
@@ -160,7 +162,9 @@ PAIRED_STEPS = (
 )
 PAIRED_EXPECTED = (
     '首页与任务基线可读，测试应用未预装，安装后原始标记为空',
-    *EXPECTED[1:10],
+    *EXPECTED[1:5],
+    '本次分身已打开，初始标记为空',
+    *EXPECTED[6:10],
     '本轮标记和分身已移除，原应用与清单已还原，临时包移除和会话关闭另核回执',
 )
 

@@ -66,7 +66,7 @@ def _proofs(folder, session, lookup, rows):
         frame = lookup[proof['name']]
         require(frame['session'] == alias and frame['front'] == front and proof.items() <= frame.items(),
                 '跨会话或夹具前台冲突')
-        return nodes(_get(folder, proof['name']+'.xml').decode())
+        return nodes(_get(folder, proof['name']+'.xml').decode(), picker_inventory=True)
 
     previous = ''
     for case, row in zip(checked, rows):
@@ -208,13 +208,28 @@ def check(folder, *, running=False):
             and len(a[2]) == len(b[2]) == 3, '两轮基线不符或复用了进程和原件')
 
 
-def verify(folder):
+def verify(folder, *, console=False):
     try:
-        check(Path(folder))
+        folder = Path(folder)
+        check(folder)
+        if console:
+            require(read(folder/'task.json')['origin'] == 'console', '缺少界面提交回执')
         return 0
     except Exception:
         return 2
 
 
 if __name__ == '__main__':
-    sys.exit(verify(sys.argv[1]) if len(sys.argv) == 2 else 2)
+    import argparse
+    parser = argparse.ArgumentParser(description='只读复核配对任务，不连接手机')
+    parser.add_argument('--console', action='store_true', help='额外要求从工作台界面提交')
+    parser.add_argument('folder', type=Path)
+    args = parser.parse_args()
+    result = verify(args.folder, console=args.console)
+    if not result:
+        task = read(args.folder/'task.json')
+        print(f"{task['version']}  {task['revision']}  {task['origin']}  "
+              f"11/11 + 11/11  {len(read(args.folder/'frames.json'))} 对原件  清理已确认")
+    else:
+        print('证据不足或校验未通过，未连接设备。', file=sys.stderr)
+    sys.exit(result)

@@ -27,7 +27,7 @@ def check(ok, msg):
         raise Blocked(msg)
 
 
-def nodes(xml):
+def nodes(xml, *, picker_inventory=False):
     root = ET.fromstring(xml)
     visible = []
     def visit(n):
@@ -38,8 +38,20 @@ def nodes(xml):
         for child in n:
             visit(child)
     visit(root)
-    check(visible and not any(n.get('password') == 'true' or HAZARD.search(
-          n.get('text','')+' '+n.get('content-desc','')) for n in visible),
+    # A non-actionable app name in a structurally verified picker is not a prompt.
+    # Restrict this exception to read-only inventory. The action locator still
+    # accepts only the independently attested ATW Probe row.
+    inventory_labels = set()
+    if picker_inventory and any(n.get('text') == '选择应用程序' for n in visible):
+        inventory_labels = {n for row in _complete_rows(visible) for n in row
+                            if n.get('resource-id') == NAME and n.get('text') == '支付宝'
+                            and not n.get('content-desc') and n.get('clickable') != 'true'
+                            and n.get('class') == 'android.widget.TextView'}
+        if inventory_labels:
+            picker(visible)
+    check(visible and not any(n.get('password') == 'true' or
+          (n not in inventory_labels and HAZARD.search(
+          n.get('text','')+' '+n.get('content-desc',''))) for n in visible),
           '提示要求权限、账号或其他未获准动作，未继续')
     return visible
 
@@ -211,7 +223,7 @@ class Port:
     def _sample(self, package=HOST):
         self.view, self.proof = self.capture()
         check(self.view.front == package and self.phone.front() == package, '前台不属于当前步骤')
-        self.ns = nodes(self.view.xml)
+        self.ns = nodes(self.view.xml, picker_inventory=getattr(self, 'paired', False) is True)
         if package == HOST and not any(n.get('resource-id','').startswith(PROBE+':id/') for n in self.ns):
             state = self._stable(self.view)
             for e in self.view.choices:

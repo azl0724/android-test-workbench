@@ -107,6 +107,8 @@ def _round(folder, task, capture, sessions, progress, baseline):
     deadline = time.monotonic() + queue.LIMITS['max_seconds']
 
     def guard():
+        # Phone.connect re-runs identify. Reject a serial switch before its session POST.
+        require(not phone.serial or phone.serial == serial, '设备或版本与原任务不符')
         require(not (folder/'stop').exists() and time.monotonic() < deadline, '任务停止或超时')
 
     def update(step, state):

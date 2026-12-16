@@ -297,7 +297,7 @@ class TestOperatorFlow(unittest.TestCase):
         self.assertNotEqual(first['alias'], replay['alias'])
         self.assertNotEqual(first['token'], replay['token'])
         self.assertEqual(len(read(folder / 'evidence.json')['bindings']), 22)
-        self.assertEqual(pair_verify.verify(folder), 0)
+        self.assertEqual(pair_verify.verify(folder, console=True), 0)
 
         # Rehash a conflicting deletion message through every index. An unrelated
         # confirmation must fail even where every file digest now agrees.
