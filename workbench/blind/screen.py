@@ -108,6 +108,8 @@ def _edge_fragments(visible, parents):
         if (icon.get('class') != 'android.widget.ImageView' or len(icon)
                 or icon.get('enabled') != 'true' or icon.get('displayed') != 'true'
                 or any(icon.get(k) != 'false' for k in passive)
+                or any(icon.get(k, 'false') != 'false' for k in
+                       ('context-clickable', 'accessibility-focused', 'editable', 'dismissable'))
                 or any(icon.get(k) for k in ('text', 'content-desc', 'resource-id', 'hint',
                                                'tooltip-text', 'state-description', 'error'))):
             continue
@@ -270,4 +272,15 @@ def interpret(xml, package, front, *, navigation=False):
         e['key'] = signature([e['kind'], e['selector']])
         if keys[e['key']] != 1 and not e['reason']:
             e['reason'] = '控件定位不唯一'
+    if navigation:
+        # Cropping must not merge states whose actions or safety decisions
+        # differ. Use every choice before deduplication, with the same narrow
+        # countdown normalization as the visible text.
+        policy = []
+        for item in items:
+            selector = item['selector']
+            attrs = {k: (_dynamic(v) if k in ('text', 'content-desc') else v)
+                     for k, v in selector['attrs'].items()}
+            policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')), item['reason']))
+        state = signature([state, policy])
     return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)

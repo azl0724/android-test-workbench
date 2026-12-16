@@ -75,10 +75,11 @@ class ScreenPolicy(unittest.TestCase):
             attrs.update(changes)
             return node('', ' '.join(f'{k}="{v}"' for k,v in attrs.items()))
 
-        def screen(edge='', shift=0, references=3, label='帮助'):
+        def screen(edge='', shift=0, references=3, label='帮助', disclosure=False):
             def row(top, bottom, prefix, text):
                 return node('', f'class="Row" bounds="[10,{top}][710,{bottom}]" clickable="true"',
-                            prefix + node(text, 'class="android.widget.TextView"'))
+                            prefix + node(text, 'class="android.widget.TextView"') +
+                            (icon(top+2, 20) if disclosure else ''))
             rows = row(154, 189+shift, edge, label)
             for i in range(references):
                 y = 200+120*i+shift
@@ -93,8 +94,19 @@ class ScreenPolicy(unittest.TestCase):
         self.assertNotEqual(screen(icon(154, 8), 11, label='帮助中心').state, baseline.state)
         for edge in (icon(154, 11), icon(155, 8), icon(154, 8, selected='true'),
                      icon(154, 8, **{'content-desc': '发送'}), icon(154, 8, clickable='true'),
+                     icon(154, 8, **{'context-clickable': 'true'}),
+                     icon(154, 8, **{'accessibility-focused': 'true'}),
                      icon(154, 8, **{'resource-id': 'warn'}), icon(154, 8, checkable='true')):
             self.assertNotEqual(screen(edge, 11).state, baseline.state)
+        # Same visual signature, but an extra child rules out an inferred
+        # disclosure row. A formerly unavailable action is not the same state.
+        options = dict(label='书籍列表', disclosure=True)
+        closed = screen(icon(154, 8) + icon(164, 18), 11, **options)
+        opened = screen(icon(164, 18), 0, **options)
+        self.assertEqual(closed.page, opened.page)
+        self.assertTrue(closed.choices[1]['reason'])
+        self.assertFalse(opened.choices[1]['reason'])
+        self.assertNotEqual(closed.state, opened.state)
         danger = screen(icon(154, 8, **{'content-desc':'发送'}), 11)
         self.assertTrue(danger.choices[1]['reason'])
 
