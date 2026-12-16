@@ -102,7 +102,8 @@ class HistoryTest(unittest.TestCase):
                         usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15),
                         content=json.dumps(opinion, ensure_ascii=False))
         replies = [dict(response, response_sha256=sha(event)) for event in (b'event A', b'event B')]
-        with (patch.multiple(paired, ROOT=root, APK=apk, Phone=Phone, Fixture=flow.SyntheticFixture,
+        with (pair.historical_operator(),
+              patch.multiple(paired, ROOT=root, APK=apk, Phone=Phone, Fixture=flow.SyntheticFixture,
                              release=release, identify=lambda p: ('synthetic', target),
                              enrollment=lambda r: (sha(b'synthetic'), target)),
               patch.object(flow, 'screenshot', screenshot),

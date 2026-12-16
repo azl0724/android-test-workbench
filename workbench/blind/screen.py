@@ -14,6 +14,11 @@ NAV = _NAV | set('帮助中心 关于我们 常见问题 更多信息 个人中�
     'open navigation drawer', 'more options', 'my profile', 'about us', 'navigation menu',
     'open menu', 'my account', 'view more', 'view all', 'all categories', 'release notes'}
 TIMER = re.compile(r'(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\b\d{10,}\b')
+COUNTDOWN = re.compile(r'((?:倒计时|倒数|剩余|\bcountdown|\bremaining)\s*[:：]?\s*)'
+                       r'\d+(?=\s*(?:秒|s\b|seconds?\b))', re.I)
+PRIVATE = re.compile(r'[账帐][户号]|个人中心|个人信息|个人资料|用户中心|会员|钱包|收款|'
+                     r'私信|发消息|短信|转发|\b(?:accounts?|profiles?|billing|wallet|'
+                     r'payments?|messages?|sms|chat|checkout|subscription)\b', re.I)
 NOTICE = re.compile(r'出错|加载失败|请求失败|服务异常|网络异常|加载错误|something went wrong|failed to load|unexpected error', re.I)
 MUTABLE = re.compile('EditText|CheckBox|Switch|Toggle|SeekBar|RadioButton|RatingBar|Spinner|NumberPicker')
 KIND = re.compile(r'^(?:iv|tv|img|btn|icon|image|button|container|item|ic|layout|navigation|nav|tab|ll|rl|fl|icon|action|toolbar|view|menu item) | (?:btn|button|view|layout|icon|item|image|tab)$')
@@ -64,7 +69,82 @@ def label_of(node):
     return [x for key in ('text', 'content-desc') if (x := node.get(key, '').strip())]
 
 
-def interpret(xml, package, front):
+def _dynamic(text):
+    # A bare long number can be an item identity. Preserve it in the state.
+    return COUNTDOWN.sub(r'\1#', text)
+
+
+def _restricted(node, package):
+    if (node.get('package') not in (None, '', package) or node.get('enabled') == 'false'
+            or any(node.get(k) == 'true' for k in ('checkable', 'password', 'long-clickable'))
+            or MUTABLE.search(node.get('class', ''))):
+        return True
+    fields = [node.get('resource-id', '').rsplit('/', 1)[-1], *label_of(node)]
+    tokens = ' '.join(map(_words, fields))
+    return any(pattern.search(tokens) for pattern in (AUTH, _RISK, RISK, PRIVATE))
+
+
+
+def _edge_fragments(visible, parents):
+    """Recognize a sliver of an unlabelled row icon, never a control or row.
+
+    An Android scroll may expose the first few pixels of an offscreen image.
+    Require two complete examples in the very same column and a surviving row
+    label. No pixel or app-specific threshold. Keep the raw tree for all actions.
+    """
+    def rect(node):
+        m = re.fullmatch(r'\[([0-9]{1,6}),([0-9]{1,6})\]\[([0-9]{1,6}),([0-9]{1,6})\]',
+                         node.get('bounds', ''))
+        if m:
+            x, y, r, b = map(int, m.groups())
+            if x < r and y < b:
+                return x, y, r, b
+
+    passive = ('clickable', 'long-clickable', 'checkable', 'checked', 'selected',
+               'scrollable', 'focusable', 'focused', 'password')
+    live = set(visible)
+    complete, edges = Counter(), {}
+    for icon in visible:
+        if (icon.get('class') != 'android.widget.ImageView' or len(icon)
+                or icon.get('enabled') != 'true' or icon.get('displayed') != 'true'
+                or any(icon.get(k) != 'false' for k in passive)
+                or any(icon.get(k, 'false') != 'false' for k in
+                       ('context-clickable', 'accessibility-focused', 'editable', 'dismissable'))
+                or any(icon.get(k) for k in ('text', 'content-desc', 'resource-id', 'hint',
+                                               'tooltip-text', 'state-description', 'error'))):
+            continue
+        row = parents.get(icon)
+        if row not in live or row[0] is not icon or not any(
+                n in live and n.get('class') == 'android.widget.TextView' and label_of(n)
+                for n in row):
+            continue
+        container = parents.get(row)
+        while container in live and container.get('scrollable') != 'true':
+            container = parents.get(container)
+        if container not in live or not container.get('class', '').endswith(
+                ('ScrollView', 'RecyclerView', 'ListView')):
+            continue
+        a, b, c = rect(container), rect(row), rect(icon)
+        if not a or not b or not c or not (
+                a[0] <= b[0] <= c[0] < c[2] <= b[2] <= a[2] and
+                a[1] <= b[1] <= c[1] < c[3] <= b[3] <= a[3]):
+            continue
+        width, height = c[2]-c[0], c[3]-c[1]
+        key = (container, row.get('class'), c[0], c[2])
+        if width == height and a[1] < b[1] and b[3] < a[3]:
+            complete[key] += 1
+        elif (height*4 <= width and height < b[3]-b[1] and
+              (a[1] == b[1] == c[1] or a[3] == b[3] == c[3])):
+            edges[icon] = key
+    return {icon for icon, key in edges.items() if complete[key] >= 2}
+
+
+def navigation_view(xml, package, front):
+    """Only the console's generic explorer uses this policy, including live rechecks."""
+    return interpret(xml, package, front, navigation=True)
+
+
+def interpret(xml, package, front, *, navigation=False):
     base = _screen(xml, package)
     reason = base.barrier or ('前台已离开目标应用' if front != package else '')
     if reason:
@@ -84,17 +164,31 @@ def interpret(xml, package, front):
     visit(root)
     live = set(visible)
     labels = [s for n in visible for s in label_of(n)]
-    names = [TIMER.sub('#', x) for x in labels]
+    # Keep the original reader for exact replay of archived B-01 observations.
+    normalize = _dynamic if navigation else lambda text: TIMER.sub('#', text)
+    names = [normalize(x) for x in labels]
     shape = [(n.get('class'), n.get('resource-id'), n.get('clickable'),
               n.get('scrollable')) for n in visible]
     flags = [(n.get('enabled'), n.get('checked'), n.get('selected')) for n in visible]
     headings = [v for n in visible if re.search(r'(?:^|[_/])(?:title|heading|header)$',
                 n.get('resource-id', '')) and n.get('clickable') != 'true' for v in label_of(n)]
-    static = [TIMER.sub('#',n.get('text')) for n in visible if n.get('text') and
+    static = [normalize(n.get('text')) for n in visible if n.get('text') and
               n.get('clickable') != 'true' and n.get('password') != 'true' and
               'TextView' in n.get('class','')]
     title = (headings or static or names or ['未命名界面'])[0][:80]
-    page = signature([shape, [TIMER.sub('#', h) for h in headings[:1]]])
+    if navigation:
+        # Preserve parentage, node ownership of labels and control state. Never
+        # rewrite the XML or the raw selector used to locate a live element.
+        fragments = _edge_fragments(visible, parents)
+        shape = [s for n, s in zip(visible, shape) if n not in fragments]
+        flags = [f for n, f in zip(visible, flags) if n not in fragments]
+        identity = [n for n in visible if n not in fragments]
+        positions = {n: i for i, n in enumerate(identity)}
+        shape = [(*s, positions.get(parents.get(n))) for n, s in zip(identity, shape)]
+        flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(identity, flags)]
+        names = [tuple(normalize(n.get(k, '').strip()) for k in ('text', 'content-desc'))
+                 if n.get('password') != 'true' else () for n in identity]
+    page = signature([shape, [normalize(h) for h in headings[:1]]])
     state = signature([page, flags, names])
     combined = ' '.join(labels)
     notice = next((s[:90] for s in labels if NOTICE.search(s)), '')
@@ -105,6 +199,8 @@ def interpret(xml, package, front):
         return View(page, state, title, [], '登录、验证码或授权界面', notice)
 
     items = []
+    restricted = {n for n in parents if n.get('displayed') != 'false' and
+                  (n not in live or _restricted(n, package))} if navigation else set()
     for n in visible:
         tap = n.get('clickable') == 'true'
         scroll = n.get('scrollable') == 'true'
@@ -132,6 +228,13 @@ def interpret(xml, package, front):
         elif any(MUTABLE.search(c.get('class', '')) or c.get('checkable') == 'true' or
                  c.get('password') == 'true' for c in kids + ancestors):
             blocked = '需输入或可能修改选项'
+        # A sibling in the same list must not suppress safe navigation elsewhere.
+        # Within a single clickable region, child labels cannot waive a veto.
+        unsafe_parent = any(c in restricted for c in ancestors)
+        if navigation and (unsafe_parent or any(c in restricted for c in n.iter()) or
+                           any(a.get('clickable') == 'true' and any(c in restricted for c in a.iter())
+                               for a in ancestors)):
+            blocked = blocked or '控件或关联区域可能涉及账号、授权或数据变更'
         if tap:
             nav = role(rid)
             if not local and nav in NAV:
@@ -159,12 +262,35 @@ def interpret(xml, package, front):
             items.append(dict(kind='back' if is_back else 'tap', label=label, selector=selector, reason=reason))
         if scroll:
             reason = '不可安全滚动' if n.get('enabled') != 'true' or MUTABLE.search(n.get('class','')) else ''
+            if unsafe_parent or n in restricted:
+                reason = '不可安全滚动'
             if not re.search('ScrollView|RecyclerView|ListView|GridView|LazyColumn', n.get('class','')):
                 reason = '滚动控件行为不明'
-            items.append(dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason))
+            item = dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason)
+            if navigation:
+                # Keep locator ambiguity separate. A lone scrollable match can
+                # move to an identically named list in a different panel.
+                item['container'] = signature([
+                    (c.get('package'), c.get('class'), c.get('resource-id'),
+                     c.get('content-desc'), c.get('index'), c.get('enabled'),
+                     list(parents[c]).index(c) if c in parents else -1)
+                    for c in [n, *ancestors]])
+            items.append(item)
     keys = Counter(signature([e['kind'], e['selector']]) for e in items)
     for e in items:
         e['key'] = signature([e['kind'], e['selector']])
         if keys[e['key']] != 1 and not e['reason']:
             e['reason'] = '控件定位不唯一'
+    if navigation:
+        # Cropping must not merge states whose actions or safety decisions
+        # differ. Use every choice before deduplication, with the same narrow
+        # countdown normalization as the visible text.
+        policy = []
+        for item in items:
+            selector = item['selector']
+            attrs = {k: (_dynamic(v) if k in ('text', 'content-desc') else v)
+                     for k, v in selector['attrs'].items()}
+            policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')),
+                           item.get('container'), item['reason']))
+        state = signature([state, policy])
     return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)

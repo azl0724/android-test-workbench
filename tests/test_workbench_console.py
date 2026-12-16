@@ -57,7 +57,7 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.2.0-preview.3', page)
+        self.assertIn('0.3.0-preview.6', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertEqual(json.loads(self.request('/api/tasks'))['tasks'], [])
         self.request('/', 403, Host='other.example')
@@ -240,6 +240,115 @@ class ConsoleTests(unittest.TestCase):
     def test_requires_original_root(self):
         with self.assertRaises(ValueError):
             console.Console(self.root / 'device.lock')
+
+    def explore(self, package='com.example.demo', expected=202, raw=None):
+        headers = dict(self.write_headers, **{'Content-Type': 'application/json'})
+        body = json.dumps(dict(package=package, consent=True)) if raw is None else raw
+        return json.loads(self.request('/api/explore', expected, 'POST', body, **headers))
+
+    def test_explore_requires_only_target_and_fresh_consent(self):
+        for body in ['{}', 'null', '[]', '{"package":"com.app","consent":1}',
+                     '{"consent":true,"package":"org.app","flow":"a"}',
+                     '{"package":"org.app","consent":true,"consent":false}',
+                     '{"package":"org.app","consent":true,"deputyConsent":true}',
+                     '{"package":"org.app","consent":false}', '{"package":"org.app"}']:
+            self.explore(expected=400, raw=body)
+        for invalid in ('', 'org', 'org..app', 'com.example/Name', 'org.app\n', 22, 'org.'+'x'*253):
+            self.explore(invalid, 400)
+        self.request('/api/explore', 403, 'POST', body=b'{}')
+        self.post('/api/stop/ui-'+'a'*16, 404)
+        self.assertFalse(self.server.folder.exists())
+
+    @patch('workbench.clone.deputy.dispatch')
+    def test_explore_not_enrolled_and_reports(self, dispatch):
+        self.server.deepseek = True
+        key = self.explore()['key']
+        self.server.worker.join(3)
+        row, = json.loads(self.request('/api/tasks'))['tasks']
+        self.assertEqual((row['profile'], row['status'], row['exit_code']), ('explore', 'blocked', 2))
+        self.assertIn('未连接设备', row['error'])
+        self.assertFalse(row['review_consent'])
+        self.assertFalse(row['retryable'])
+        self.assertEqual(set(row['artifacts']), set(console.DISCOVERY_EXPORTS))
+        self.post('/api/stop/'+key, 409)
+        self.post('/api/retry/'+key, 409)
+        for name in row['artifacts']:
+            self.assertTrue(self.request('/download/'+key+'/'+name))
+        for name in ('session.private.json', 'task.json', 'run.json', 'inputs.json',
+                     'deputy.json', 'frozen.json', 'actions.json', 'worker.log'):
+            self.request('/files/'+key+'/'+name, 404)
+        (self.server.folder/key/'report.html').write_text('changed')
+        self.request('/files/'+key+'/report.html', 409)
+        dispatch.assert_not_called()
+
+    def test_explore_cancellation_targets_only_active_worker(self):
+        entered, release = threading.Event(), threading.Event()
+        def run(root, only):
+            path = self.server.folder / only / 'task.json'
+            task = json.loads(path.read_bytes())
+            task['status'] = 'running'
+            path.write_text(json.dumps(task))
+            entered.set()
+            release.wait(3)
+        with patch.object(console.queue, 'work', side_effect=run):
+            key = self.explore()['key']
+            try:
+                self.assertTrue(entered.wait(2))
+                self.post('/api/start', 409)
+                self.explore(expected=409)
+                self.post('/api/stop/ex-'+'b'*16, 409)
+                self.assertEqual(self.post('/api/stop/'+key)['status'], 'stopping')
+                self.assertTrue((self.server.folder/key/'stop').is_file())
+            finally:
+                release.set()
+                self.server.worker.join(3)
+
+    def test_explore_queue_to_second_session_and_exports_offline(self):
+        # A local W3C double and a disposable fake adb, never a real phone.
+        import os
+        import test_blind_local as local
+        from workbench.blind.common import sha
+        from workbench.blind.verify import verify
+        from workbench.clone import exploration
+        phone = local.ThreadingHTTPServer(('127.0.0.1', 0), local.Fake)
+        phone.sessions = phone.closed = 0
+        self.addCleanup(phone.server_close)
+        self.addCleanup(phone.shutdown)
+        threading.Thread(target=phone.serve_forever, args=(.05,), daemon=True).start()
+        adb = self.root / 'offline-only'
+        adb.write_text("""#!/bin/sh
+case "$*" in
+  'devices -l') echo 'test device';;
+  *ro.product.model) echo Device;;
+  *ro.build.version.sdk) echo 33;;
+  *dumpsys*) echo 'versionName=1.0 versionCode=100';;
+  *resolve-activity*) echo com.example.demo/.Start;;
+  *) exit 1;;
+esac
+""")
+        adb.chmod(0o700)
+        env = dict(ANDROID_SERIAL='test', AT01_MODEL='Device', AT01_ADB=str(adb),
+                   AT01_APPIUM_PORT=str(phone.server_port))
+        binding = sha(b'test'), dict(model='Device', sdk='33')
+        with patch.dict(os.environ, env), patch.object(exploration, 'enrollment', return_value=binding):
+            key = self.explore()['key']
+            self.server.worker.join(60)
+            self.assertFalse(self.server.worker.is_alive())
+        folder = self.server.folder / key
+        row, = json.loads(self.request('/api/tasks'))['tasks']
+        self.assertEqual((phone.sessions, phone.closed), (2, 2), row)
+        self.assertTrue(verify(folder)['minimum_met'])
+        self.assertEqual((row['status'], row['exit_code']), ('completed', 0))
+        self.assertEqual([row['progress'][k] for k in ('entries','matched','uncovered','depth')], [3,2,1,2])
+        for name in console.DISCOVERY_EXPORTS:
+            self.assertEqual(self.request('/download/'+key+'/'+name), (folder/name).read_bytes())
+        self.assertEqual(json.loads(self.request('/files/'+key+'/cases.json'))['business'], 'unverified')
+        self.request('/files/'+key+'/report.html')
+        self.assertIn('img-src data:', self.headers['Content-Security-Policy'])
+        frame = row['frames'][0]
+        self.request('/files/'+key+'/'+frame+'.png')
+        (folder / (frame + '.xml')).write_text('changed')
+        self.request('/files/'+key+'/'+frame+'.xml', 409)
 
 
 if __name__ == '__main__':

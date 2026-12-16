@@ -11,6 +11,8 @@ HEADER = ['功能 ID','模块','功能','入口','前置条件','操作步骤','
           '证据（截图、XML）','验证状态','复测结果','未覆盖或失败原因']
 LABEL = {'passed':'通过','failed':'失败','blocked':'未覆盖','skipped':'未覆盖',
          'unchanged':'未覆盖','cycle':'未覆盖','new':'未覆盖','observed':'未覆盖'}
+NAVIGATION = {'passed': ('matched', '导航一致'), 'failed': ('different', '导航有差异'),
+              'blocked': ('blocked', '复测受阻'), 'uncovered': ('uncovered', '未复测')}
 
 
 def xlsx(rows):
@@ -71,7 +73,15 @@ def stats(run):
                 isolated=separate, minimum_met=bool(separate and enough))
 
 
-def row_values(r, target):
+def navigation_result(row):
+    """A replay compares observations, it has no oracle for business behavior."""
+    replay = row.get('replay', {})
+    status = NAVIGATION[replay.get('status', 'uncovered')][0]
+    return dict(replay, status=status, reason=reason(row),
+                scope='navigation', business='unverified')
+
+
+def row_values(r, target, explore=False):
     replay = r.get('replay', {})
     matched = result(r)=='通过'
     observed = ('观察到 ' + r['observed']+' · '+r['to'] if r.get('to') else '未确认')
@@ -79,11 +89,16 @@ def row_values(r, target):
         observed += ' / 复测 '+replay['observed']+' · '+replay['actual']
     steps = [s['entry']['label'] for s in r['path']]
     proof = list(dict.fromkeys(r['proof']+replay.get('proof',[])))
+    verdict = '已验证' if matched else '推断'
+    outcome = result(r)
+    if explore:
+        verdict = '业务未验证'
+        outcome = NAVIGATION[replay.get('status', 'uncovered')][1]
     return [r['id'], r['module'], '访问 '+r['entry']['label'], r['from']+' / '+steps[-1],
             target['package']+' '+target['app_version']+' · 起点 '+r['path'][0]['source'],
             '启动 → '+' → '.join(steps), observed,
             '、'.join(k+'.png / '+k+'.xml' for k in proof),
-            '已验证' if matched else '推断', result(r), reason(r)]
+            verdict, outcome, reason(r)]
 
 
 def h(v):
@@ -97,13 +112,41 @@ def links(keys):
 def report(folder, task, run):
     rows = feature_rows(run)
     metrics = stats(run)
+    explore = task.get('profile') == 'explore'
     if run.get('plan_sha256'):
         plan = load_sealed(folder,run['plan_sha256'])
     else:
         plan = {'target':task['target'],'cases':cases_from(rows)}
-    results = {r['id']: r.get('replay', {'status':'uncovered','reason':reason(r)}) for r in rows}
-    put(folder/'cases.json', dict(**plan, results=results, frozen_sha256=run.get('plan_sha256')))
-    put(folder/'features.xlsx', xlsx([row_values(r,task['target']) for r in rows]))
+    results = {r['id']: navigation_result(r) if explore else
+               r.get('replay', {'status':'uncovered','reason':reason(r)}) for r in rows}
+    cases = dict(**plan, results=results, frozen_sha256=run.get('plan_sha256'))
+    if explore:
+        cases.update(scope='navigation', business='unverified')
+        if task['status'] != 'completed':
+            metrics['minimum_met'] = False
+    put(folder/'cases.json', cases)
+    put(folder/'features.xlsx', xlsx([row_values(r,task['target'],explore) for r in rows]))
+    html, missing = render_html(folder, task, run, metrics)
+    put(folder/'report.html', html)
+    metrics['missing'] = missing
+    if missing or any('after' not in e for e in run['events']):
+        metrics['minimum_met'] = False
+    task['summary'] = metrics
+    task['artifacts'] = {f:sha((folder/f).read_bytes()) for f in
+                         ['features.xlsx','cases.json','report.html','run.json','inputs.json','frozen.json']
+                         if (folder/f).is_file()}
+
+
+def render_html(folder, task, run, metrics):
+    explore = task.get('profile') == 'explore'
+    scope = '通用探索' if explore else 'B-01'
+    match, diff = ('导航一致', '导航有差异') if explore else ('通过', '失败')
+    explanation = ('业务未验证。仅比对独立会话中重放的路径与首次观察到的状态。'
+                   if explore else '复测通过只证明本次可观察行为一致。')
+    sessions = run['sessions']
+    if explore:
+        sessions = '、'.join(s.get('phase', '会话') + ('已清理' if s['cleanup'] == 'confirmed' else '清理未确认')
+                            for s in sessions) or '未建立会话'
     title = h(task['target']['package'])+' · '+h(task['target']['app_version'])
     html = [f'''<!doctype html><html lang="zh"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -114,18 +157,18 @@ h1,h2{{line-height:1.3}}h2{{margin-top:2em}}small{{color:#52697b}}a{{color:#0069
 article,aside{{border-top:1px solid #cbdbdc;padding:14px 0;overflow-wrap:anywhere}}
 strong{{color:#006959}}.red{{color:#a03913}}.stats{{padding:15px;background:#e7f5f1}}
 img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}:target{{background:#eef7fd}}</style>
-<body id="top"><small>ANDROID / B-01　{h(task["id"])}　{h(task["target"]["model"])}　{h(task["status"])}</small>
+<body id="top"><small>ANDROID / {scope}　{h(task["id"])}　{h(task["target"]["model"])}　{h(task["status"])}</small>
 <h1>{title}</h1>
-<div class="stats">通过 {metrics["passed"]}　失败 {metrics["failed"]}　未覆盖 {metrics["uncovered"]}
+<div class="stats">{match} {metrics["passed"]}　{diff} {metrics["failed"]}　未覆盖 {metrics["uncovered"]}
 　已发现入口探索率 {h(metrics["discovery"])}<br>页面 {metrics["pages"]}　状态 {metrics["states"]}
 　最深 {metrics["depth"]}　探索动作 {metrics["actions"]}　探索耗时 {run["elapsed"]} 秒</div>
 <p>结束原因　{h(run["end"])}　{h(task.get("error",""))}</p>
 <p>分母按来源状态、控件和动作去重，受阻、跳过、预算未执行只计分母。滚动和返回不计功能。未知入口总量不可评估。
-复测通过只证明本次可观察行为一致。未触发的异常、隐藏或不可访问的页面与业务规则仍未验证。</p>
-<p>独立会话及清理　{h(run["sessions"])}<br>候选提交　{h(task["commit"])}<br>冻结用例　{h(run.get("plan_sha256","无"))}</p>
+{explanation}未触发的异常、隐藏或不可访问的页面与业务规则仍未验证。</p>
+<p>独立会话及清理　{h(sessions)}<br>候选提交　{h(task["commit"])}<br>冻结用例　{h(run.get("plan_sha256","无"))}</p>
 <a href="#timeline">前后证据</a>　<a href="#missing">未覆盖</a><h2>功能与复测断言</h2>''']
-    for r in rows:
-        vals = row_values(r, task['target'])
+    for r in feature_rows(run):
+        vals = row_values(r, task['target'], explore)
         rp = r.get('replay',{})
         color = '' if result(r)=='通过' else 'red'
         html.append(f'<article id="{r["id"]}"><strong class="{color}">{r["id"]}　{h(vals[2])} · {vals[8]} · {vals[9]}</strong>'
@@ -136,7 +179,14 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
             html.append(f'<aside>{r["id"]} · {h(r["entry"]["label"])}　{h(reason(r))}　{links(r["proof"])}</aside>')
     html.append('<h2 id="timeline">动作与现场</h2>')
     for i,e in enumerate(run['events'],1):
-        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}　{links([e["before"]])} → '
+        before = '会话启动前未采集其他应用' if e.get('session_start') else links([e['before']])
+        detail = ''
+        if explore and e['kind'] == 'scroll':
+            detail = ' · 继续滚动' if e.get('continuation') else ''
+            detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
+        elif explore and e['stage'] == '恢复首屏':
+            detail = ' · 已匹配首次状态' if e.get('matched') is True else ' · 未确认归位'
+        html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}{detail}　{before} → '
                     + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')
     html.append('<h2>原始证据</h2>')
@@ -165,11 +215,4 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
                 html.append(f'<a download="{k}.xml" href="{tag}">下载 XML</a>')
         html.append('</article>')
     html.append('</body></html>')
-    put(folder/'report.html',''.join(html).encode())
-    metrics['missing'] = missing
-    if missing or any('after' not in e for e in run['events']):
-        metrics['minimum_met'] = False
-    task['summary'] = metrics
-    task['artifacts'] = {f:sha((folder/f).read_bytes()) for f in
-                         ['features.xlsx','cases.json','report.html','run.json','inputs.json','frozen.json']
-                         if (folder/f).is_file()}
+    return ''.join(html).encode(), missing

@@ -11,6 +11,8 @@ from workbench.clone.lifecycle import Blocked, run
 
 TOKEN = 'ATW' + 'a' * 16
 NAME = pp.LABEL + '(1)'
+OLD_LABEL = 'ATW Probe'
+OLD_PACKAGE = 'dev.workbench.fixture.cloneprobe'
 
 
 def node(key='', text='', *children, role='TextView', enabled=True, package=pp.HOST):
@@ -81,15 +83,19 @@ def fixture(pid, marker='EMPTY', status='READY', entered='', package=pp.HOST):
 class Replay(pp.PairedPort):
     """Feed deterministic frames through the real lifecycle and state machine."""
 
-    def __init__(self, folder, *, stale=False, changed=False, lost=False):
+    def __init__(self, folder, *, stale=False, changed=False, lost=False,
+                 existing=('other',), running=()):
         phone = Mock(folder=folder, details={'session_alias': 'test'})
         super().__init__(phone, None, Mock())
         phone.front.side_effect = lambda: self.view.front
         self.events = []
+        self.targets = []
+        self.existing = existing
+        self.running = running
         self.marker = 'ATW' + 'b' * 16 if stale else 'EMPTY'
         self.changed, self.lost = changed, lost
         self.frames = 0
-        self.page = home('other')
+        self.page = home(*existing)
 
     def _sample(self, package=pp.HOST):
         self.view = SimpleNamespace(front=package)
@@ -100,11 +106,11 @@ class Replay(pp.PairedPort):
 
     def _activate(self, package):
         self.page = (fixture('1', package=pp.PROBE) if package == pp.PROBE
-                     else home('other', NAME) if self._owned else home('other'))
+                     else home(*self.existing, NAME) if self._owned else home(*self.existing))
         return self._sample(package)
 
     def _return(self):
-        self.page = home('other', NAME) if self._owned else home('other')
+        self.page = home(*self.existing, NAME) if self._owned else home(*self.existing)
         self._sample()
 
     def _act(self, n, mode='tap', value=None):
@@ -122,24 +128,33 @@ class Replay(pp.PairedPort):
         elif key == pp.H + 'btn_menu':
             self.page = screen(node(pp.H + 'll_task', '任务管理'))
         elif key == pp.H + 'll_task':
-            self.page = screen(node('', '任务管理'), card(NAME, True) if self._owned else node('', '暂无任务'))
+            active = self.running + ((NAME,) if self._owned else ())
+            self.page = self.task_page(active)
         else:
             raise AssertionError(key)
         self._sample()
 
+    @staticmethod
+    def task_page(active):
+        rows = [card(name, True) for name in active] or [node('', '暂无任务')]
+        return screen(node('', '任务管理'), *rows)
+
     def _click(self, n, action, row=None, long=False):
         self.events.append(action)
+        if action in ('select', 'open_clone', 'stop', 'long_press'):
+            owner = pp.by_id(list(row.iter()), pp.NAME).get('text')
+            self.targets.append((action, owner, n in row.iter() and row in self.ns))
         if action == 'select':
             self.page = config()
         elif action == 'create':
             self.dirty = True
-            self.page = home('other', NAME)
+            self.page = home(*self.existing, NAME)
             if self.lost:
                 raise TimeoutError()
         elif action == 'open_clone':
             self.page = fixture('3' if self._saved else '2', self.marker)
         elif action == 'stop':
-            self.page = screen(node('', '任务管理'), node('', '暂无任务'))
+            self.page = self.task_page(self.running)
         elif action == 'clear_marker':
             self.page = fixture('3', status='CLEARED')
         elif action == 'long_press':
@@ -147,7 +162,7 @@ class Replay(pp.PairedPort):
         elif action == 'delete':
             self.page = dialog(self.changed)
         elif action == 'confirm_delete':
-            self.page = home('other')
+            self.page = home(*self.existing)
         else:
             raise AssertionError(action)
         self._sample()
@@ -174,6 +189,109 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(frames, sorted(set(frames)))
         with self.assertRaises(Blocked):
             port.perform('cleanup', TOKEN)
+
+    def test_old_probe_card_and_task_remain_untouched_for_entire_run(self):
+        self.assertEqual((pp.PROBE, pp.LABEL), ('dev.workbench.fixture.probev03', 'ATW V03 Probe'))
+        prior = (OLD_LABEL, OLD_LABEL+'(1)', 'other')
+        port, cases = self.execute(existing=prior, running=(OLD_LABEL,))
+        self.assertEqual(sum(bool((c['first'] or {}).get('passed')) for c in cases), 11)
+        self.assertEqual(port.targets, [('select', pp.LABEL, True), ('open_clone', NAME, True),
+                                        ('stop', NAME, True), ('open_clone', NAME, True),
+                                        ('long_press', NAME, True)])
+        self.assertEqual(port.events.count('delete'), 1)
+        self.assertEqual(port.events.count('confirm_delete'), 1)
+        self.assertEqual(port.inventory, sorted(prior))
+        self.assertEqual(port.initial_tasks, [OLD_LABEL])
+        self.assertEqual(pp.home(port.ns), sorted(prior))
+        self.assertFalse(port.dirty or port.input_dirty)
+
+    def test_current_probe_collision_blocks_before_any_action(self):
+        for occupied in ('ATW V03 Probe', 'ATW V03 Probe(1)', 'atw v03 probe(2)',
+                         'ＡＴＷ Ｖ０３ Ｐｒｏｂｅ（１）', 'ATW V03 Probe copy', 'ATW  V03 Probe'):
+            with self.subTest(occupied=occupied):
+                port, cases = self.execute(existing=(OLD_LABEL, occupied))
+                self.assertEqual(cases[0]['status'], 'blocked')
+                self.assertIn('同名或近似', cases[0]['reason'])
+                self.assertEqual(port.events, [])
+                port.fixture.install.assert_not_called()
+                self.assertTrue(all(c['first'] is None for c in cases[1:]))
+                self.assertFalse(port.dirty or port.input_dirty)
+
+    def test_open_and_delete_require_all_prior_cards_and_only_one_new_card(self):
+        for names in ((OLD_LABEL, 'other'), ('other', NAME), (OLD_LABEL, 'other', 'ATW Probe(1)'),
+                      (OLD_LABEL, 'other', NAME, 'extra'), (OLD_LABEL, 'other', NAME, NAME)):
+            with self.subTest(names=names):
+                port = pp.PairedPort(Mock(details={'session_alias': 'test'}), None, Mock())
+                port.inventory = sorted((OLD_LABEL, 'other'))
+                port.config_name = port.clone_name = NAME
+                port._owned = True
+                port.ns = home(*names)
+                port._click = Mock()
+                self.assertRaises(Blocked, port._open)
+                self.assertRaises(Blocked, port._delete)
+                port._click.assert_not_called()
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), OLD_LABEL, [OLD_LABEL], menu=menu())
+
+    def test_legacy_package_and_resource_ids_cannot_authorize_current_fixture(self):
+        for key in ('text', 'content-desc'):
+            ns = config()
+            pp.by_id(ns, pp.H+'iv_icon').set(key, OLD_PACKAGE)
+            self.assertRaises(Blocked, pp._options, ns, TOKEN)
+        for package in (pp.HOST, OLD_PACKAGE):
+            ns = fixture('1', package=package)
+            for n in ns:
+                n.set('resource-id', n.get('resource-id').replace(pp.P, OLD_PACKAGE+':id/'))
+            self.assertRaises(Blocked, pp._probe, ns)
+        port = pp.PairedPort(Mock(details={'session_alias': 'test'}), None, Mock())
+        self.assertRaises(Blocked, pp.Port._activate, port, OLD_PACKAGE)
+        port.phone.action.assert_not_called()
+
+    def test_picker_cannot_dispatch_even_if_lookup_returns_legacy_button(self):
+        def row(label):
+            return node('', '', node(pp.NAME, label), node(pp.H+'iv_icon'),
+                        node(pp.H+'iv_btn', role='Button'))
+
+        old = row(OLD_LABEL)
+        button = pp.by_id(list(old.iter()), pp.H+'iv_btn')
+        port = pp.PairedPort(Mock(details={'session_alias': 'test'}), None, Mock())
+        port.before_install = (OLD_LABEL,)
+        port.ns = screen(node('', '选择应用程序'), node('', '', old, row(pp.LABEL), role='RecyclerView'))
+        port._return, port._add, port._click = Mock(), Mock(), Mock()
+        with patch.object(pp.picker_scan, 'scan', return_value=(OLD_LABEL, pp.LABEL)), \
+                patch.object(pp.picker_scan, 'choose', return_value=button) as choose:
+            self.assertRaisesRegex(Blocked, '候选行不符', port._select)
+        choose.assert_called_once()
+        port._click.assert_not_called()
+        port.phone.action.assert_not_called()
+
+    def test_conflicting_identity_vetoes_the_card_task_and_delete_menu(self):
+        for attr in ('content-desc', 'text', 'hint', 'tooltip-text', 'state-description'):
+            for other in (OLD_LABEL, OLD_PACKAGE, 'existing', '打开 existing'):
+                with self.subTest(attr=attr, other=other):
+                    prior = [OLD_LABEL, 'existing']
+                    cards = home(*prior, NAME)
+                    pp._logo(pp._row(cards, NAME)).set(attr, other)
+                    self.assertRaises(Blocked, pp._row, cards, NAME)
+                    running = screen(card(NAME, True))
+                    running[0].set(attr, other)
+                    self.assertRaises(Blocked, pp._row, running, NAME, prior)
+                    items = menu()
+                    pp.by_id(items, pp.H+'iv_logo').set(attr, other)
+                    self.assertRaises(Blocked, pp._delete_menu, items, NAME, prior)
+                    self.assertRaises(Blocked, pp.deletion_confirmation,
+                                      dialog(), NAME, prior, menu=items)
+
+    def test_warning_on_a_different_target_prevents_final_confirmation(self):
+        for attr in ('hint', 'tooltip-text', 'state-description'):
+            warning = dialog()
+            pp.by_id(warning, pp.H+'tv_btn_del').set(attr, '删除 ' + OLD_LABEL)
+            self.assertRaises(Blocked, pp.deletion_confirmation,
+                              warning, NAME, [OLD_LABEL], menu=menu())
+
+    def test_unlabelled_extra_card_cannot_disappear_from_inventory(self):
+        ns = home(OLD_LABEL)
+        ns.extend(screen(node(pp.H+'ll_main', '', node(pp.H+'iv_logo'))))
+        self.assertRaises(Blocked, pp.home, ns)
 
     def test_lost_reply(self):
         port, cases = self.execute(lost=True)

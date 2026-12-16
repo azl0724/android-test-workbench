@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import now
+from .device import OutsideTarget, now
 
 
 class Limit(Exception):
@@ -10,6 +10,10 @@ class Limit(Exception):
 
 class Stopped(BaseException):
     pass
+
+
+class UnknownAction(RuntimeError):
+    """The driver cannot establish whether the last command took effect."""
 
 
 def blank():
@@ -56,6 +60,8 @@ class Engine:
         self.current = self.frame = None
         self.start = time.monotonic()
         self.times = {}
+        self.scrolled = set()
+        self.unconfirmed_scroll = False
         self.exploring = False
 
     def save(self):
@@ -76,6 +82,9 @@ class Engine:
         pending = self.folder / 'pending.xml'
         try:
             screen, xml, png, front = self.phone.observe(launching)
+            if getattr(self.phone, 'scoped', False) and (
+                    front != self.phone.package or screen.barrier or not screen.page or not screen.state):
+                raise OutsideTarget()
         except BaseException:
             if pending.is_file():
                 partial = self.folder / (name+'-partial.xml')
@@ -92,54 +101,93 @@ class Engine:
         self.run['frames'].append(f)
         self.current, self.frame = screen, name
 
-    def move(self, op, stage, refresh=False):
+    def move(self, op, stage, refresh=False, *, continuation=False):
         self.budget()
-        if refresh or self.current is None:
+        # The first launch of each new session can start on another app's screen.
+        # Only the launch receipt and the first in-scope frame belong in the evidence.
+        initial = op == 'launch' and self.current is None and getattr(self.phone, 'scoped', False)
+        if not initial and (refresh or self.current is None):
             self.capture()
         self.budget()
         kind = op if isinstance(op, str) else op['kind']
-        event = dict(stage=stage, kind=kind, before=self.frame, source=self.current.state,
+        event = dict(stage=stage, kind=kind, before=self.frame, source=None if initial else self.current.state,
                      at=now(), label=op if isinstance(op,str) else op['label'])
+        if initial:
+            event['session_start'] = True
+        if continuation:
+            event['continuation'] = True
         self.run['events'].append(event)
         self.save()
         if self.exploring:
             self.run['actions'] += 1
+        outside = False
         try:
-            self.phone.operate(op, self.current)
-        except Exception as exc:
-            event['error'] = str(exc)[:240]
+            result = self.phone.operate(op, self.current)
+            if kind == 'scroll' and getattr(self.phone, 'scoped', False):
+                require(type(result) is bool, '缺少滚动终点回执')
+                event.update(can_scroll_more=result, entry_key=op['key'], container=op['container'])
+        except OutsideTarget:
+            outside = True
+            event['error'] = '已离开采集范围'
+            raise
+        except Exception:
+            # Even a timeout with an empty error string must stop discovery AND
+            # replay. A later frame cannot substitute for an action receipt.
+            event['error'] = self.run['end'] = '动作结果未知，停止派发'
+            raise UnknownAction(event['error']) from None
         finally:
             try:
-                self.capture(kind == 'launch')
-                event.update(after=self.frame, target=self.current.state,
-                             barrier=self.current.barrier, notice=self.current.notice)
+                if not outside:
+                    self.capture(kind == 'launch')
+                    event.update(after=self.frame, target=self.current.state,
+                                 barrier=self.current.barrier, notice=self.current.notice)
             finally:
                 self.save()
+        if kind == 'launch':
+            self.unconfirmed_scroll = False
+        if kind == 'scroll' and event['source'] != event['target']:
+            self.scrolled.add(event['target'])
         return event
 
     def follow(self, path, stage):
-        event = self.move('launch', stage, refresh=True)
+        self.move('launch', stage, refresh=True)
         for step in path:
-            if event.get('error') or self.current.barrier:
+            if self.current.barrier:
                 break
             if self.current.state != step['source']:
                 return '来源状态与首次观察不符'
             matches = [e for e in self.current.choices if e == step['entry'] and not e['reason']]
             if len(matches) != 1:
                 return '定位失败或安全条件已改变'
-            event = self.move(matches[0], stage)
-            if event.get('error') or self.current.barrier:
+            action = matches[0]
+            event = self.move(action, stage)
+            if self.current.barrier:
                 break
+            if action['kind'] == 'scroll' and getattr(self.phone, 'scoped', False):
+                # A physical swipe can stop short. Only a recorded end of list
+                # permits one more scroll, never a retry after an unknown action.
+                expected = step['can_scroll_more']
+                if (not self.exploring and expected is False and event['can_scroll_more'] is True
+                        and self.current.choices.count(action) == 1):
+                    event = self.move(action, stage, continuation=True)
+                if self.current.barrier or event['can_scroll_more'] is not expected:
+                    self.unconfirmed_scroll = True
+                    return '滚动终点与首次观察不符'
             if self.current.state != step['target']:
+                self.unconfirmed_scroll = action['kind'] == 'scroll'
                 return '实际状态与冻结预期不符'
-        return event.get('error') or self.current.barrier
+        return self.current.barrier
 
     def restore(self, state, path):
+        # A repeated-looking viewport is not a verified position.
+        if self.unconfirmed_scroll:
+            return self.follow(path, '重访') or ('' if self.current.state == state else '无法重访来源状态')
         if self.current.state == state and not self.current.barrier:
             return ''
-        if not self.current.barrier:
-            event = self.move('back', '返回')
-            if not event.get('error') and self.current.state == state and not self.current.barrier:
+        # Back is not an inverse scroll. Relaunch and check every known edge.
+        if not self.current.barrier and self.current.state not in self.scrolled:
+            self.move('back', '返回')
+            if self.current.state == state and not self.current.barrier:
                 return ''
         why = self.follow(path, '重访')
         return why or ('' if self.current.state == state else '无法重访来源状态')
@@ -184,12 +232,21 @@ class Engine:
             if e not in self.current.choices:
                 row.update(status='blocked', reason='控件已变化')
                 continue
-            event = self.move(e, '探索')
+            try:
+                event = self.move(e, '探索')
+            except UnknownAction as exc:
+                event = self.run['events'][-1]
+                row.update(status='blocked', reason=str(exc), proof=[event['before'], event['after']],
+                           to=self.current.state, observed=self.current.title)
+                row['path'][-1]['target'] = self.current.state
+                raise
             dest = self.current
             row.update(proof=[event['before'], event['after']], to=dest.state, observed=dest.title)
             row['path'][-1]['target'] = dest.state
-            if event.get('error') or dest.barrier:
-                row.update(status='blocked', reason=dest.barrier or event['error'])
+            if 'can_scroll_more' in event:
+                row['path'][-1]['can_scroll_more'] = event['can_scroll_more']
+            if dest.barrier:
+                row.update(status='blocked', reason=dest.barrier)
             elif src.state == dest.state:
                 row.update(status='unchanged', reason='未观察到可验证的状态变化')
             elif dest.state in {s['source'] for s in path}:
@@ -204,9 +261,9 @@ class Engine:
         self.start = time.monotonic()
         self.run['phase'] = '探索'
         try:
-            e = self.move('launch', '探索', refresh=True)
-            if e.get('error') or self.current.barrier:
-                self.run['end'] = '首屏受阻 · '+(e.get('error') or self.current.barrier)
+            self.move('launch', '探索', refresh=True)
+            if self.current.barrier:
+                self.run['end'] = '首屏受阻 · '+self.current.barrier
             else:
                 self.walk([])
                 self.run['end'] = '候选耗尽'
@@ -220,6 +277,8 @@ class Engine:
             self.exploring = False
 
     def replay(self, plan):
+        require(plan == load_sealed(self.folder, self.run['plan_sha256']) and
+                plan['cases'] == cases_from(feature_rows(self.run)), '复测计划与探索结果不符')
         self.run['phase'] = '独立复测'
         by_id = {r['id']: r for r in feature_rows(self.run)}
         for test in plan['cases']:
@@ -228,12 +287,46 @@ class Engine:
             self.guard()
             row = by_id[test['feature']]
             start = len(self.run['events'])
-            why = self.follow(test['path'], test['id'])
+            failure = None
+            try:
+                why = self.follow(test['path'], test['id'])
+            except UnknownAction as exc:
+                failure, why = exc, str(exc)
             matches = bool(not why and self.current.state == test['target'] and
-                           len(self.run['events']) == start+1+len(test['path']))
-            row['replay'] = dict(status='passed' if matches else 'blocked' if self.current.barrier else 'failed',
+                           sum(not e.get('continuation') for e in self.run['events'][start:])
+                           == 1+len(test['path']))
+            blocked = failure or self.current.barrier
+            row['replay'] = dict(status='passed' if matches else 'blocked' if blocked else 'failed',
                                  expected=test['target'], actual=self.current.state,
                                  observed=self.current.title, reason=why or '',
                                  proof=[k for e in self.run['events'][start:] for k in
-                                        (e['before'], e['after'])])
+                                        (e['before'], e['after']) if k is not None])
             self.save()
+            if failure:
+                raise failure
+        # A known in-app difference is still a completed observation. Keep that
+        # verdict and its partial path; only restore after the normal loop exit.
+        # Stops, unsafe captures and ambiguous commands all propagate above.
+        if getattr(self.phone, 'scoped', False) and any('replay' in r for r in by_id.values()):
+            self._return_to_start()
+
+    def _return_to_start(self):
+        # A new driver session does not reset the foreground activity. Relaunch
+        # once under the current lease, outside all frozen cases and DFS counts.
+        run = self.run
+        run['phase'] = '恢复首屏'
+        initial = run['frames'][0]
+        expected = {k: initial[k] for k in ('name', 'page', 'state')}
+        try:
+            event = self.move('launch', '恢复首屏', refresh=True)
+        except Exception:
+            run['end'] = '恢复首屏受阻，未确认启动回执或页面证据'
+            self.save()
+            raise
+        matched = (not self.current.barrier and self.current.page == initial['page']
+                   and self.current.state == initial['state'])
+        event.update(expected=expected, matched=matched)
+        if not matched:
+            event['error'] = run['end'] = '恢复首屏后页面或状态与首次启动不一致'
+        self.save()
+        require(matched, run['end'])

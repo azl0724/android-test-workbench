@@ -9,8 +9,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 APK = "fixtures/clone_probe/clone-probe.apk"
-DOC = "docs/workbench-console.md"
-VERSION = "0.2.0-preview.3"
+DOCS = ("docs/workbench-console.md", "docs/workbench-exploration.md")
+VERSION = "0.3.0-preview.6"
 NAME = f"workbench-console-{VERSION}"
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 LAUNCHER = """#!/bin/bash
@@ -41,12 +41,12 @@ def git(*args):
 
 def sources():
     # Never walk a local workbench directory for inputs. Only tracked runtime files.
-    git("diff", "--exit-code", "HEAD", "--", "workbench", DOC, "fixtures/clone_probe")
-    for name in git("ls-files", "-z", "--", "workbench", DOC).split("\0"):
+    git("diff", "--exit-code", "HEAD", "--", "workbench", *DOCS, "fixtures/clone_probe")
+    for name in git("ls-files", "-z", "--", "workbench", *DOCS).split("\0"):
         path = ROOT / name
         if not name or "__pycache__" in path.parts:
             continue
-        if name == DOC or path.suffix in {".py", ".json", ".html", ".css", ".js"}:
+        if name in DOCS or path.suffix in {".py", ".json", ".html", ".css", ".js"}:
             if path.is_symlink() or path.resolve() != path:
                 raise SystemExit(f"Unexpected link: {name}")
             yield name

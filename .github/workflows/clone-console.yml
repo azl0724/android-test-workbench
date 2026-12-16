@@ -38,8 +38,8 @@ jobs:
           apk=fixtures/clone_probe/clone-probe.apk
           "$tools/apksigner" verify "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/probe.txt"
-          grep -F "package: name='dev.workbench.fixture.cloneprobe'" "$RUNNER_TEMP/probe.txt"
-          grep -Fx "application-label:'ATW Probe'" "$RUNNER_TEMP/probe.txt"
+          grep -F "package: name='dev.workbench.fixture.probev03'" "$RUNNER_TEMP/probe.txt"
+          grep -Fx "application-label:'ATW V03 Probe'" "$RUNNER_TEMP/probe.txt"
           if grep -F 'uses-permission' "$RUNNER_TEMP/probe.txt"; then
             exit 1
           fi
@@ -52,7 +52,7 @@ jobs:
       - name: Upload the tested ZIP with launcher permissions preserved
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: clone-console-0.2.0-preview.3-${{ github.event.pull_request.head.sha }}
-          path: dist/workbench-console-0.2.0-preview.3.zip
+          name: clone-console-0.3.0-preview.6-${{ github.event.pull_request.head.sha }}
+          path: dist/workbench-console-0.3.0-preview.6.zip
           if-no-files-found: error
           retention-days: 30

@@ -1,6 +1,6 @@
 # Android Test Workbench
 
-[Clone App 双轮工作台 · 0.2.0-preview.3 使用说明](docs/workbench-console.md) · 在本机发起一次任务，查看两轮步骤、清理状态与报告。真机成绩以该版本同一任务的回执为准。
+[通用探索与 Clone App 双轮 · 0.3.0-preview.6](docs/workbench-exploration.md) · 在同一工作台输入已安装应用的包名，启动只读探索，查看进度和三份报告。另可选择 [Clone App 双轮回归](docs/workbench-console.md)。本版的真机结论只看本次构建的记录。
 
 给出一个已安装 Android App 的包名，工作台会探索可访问的页面，生成**功能覆盖清单**和**问题清单**。为关键业务提供预期后，还能执行多步操作、核对结果，并在 App 更新后复测同一个问题。目标 App 可以没有源码。
 

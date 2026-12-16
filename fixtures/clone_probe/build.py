@@ -35,10 +35,10 @@ def manifest_bytes(source, label_suffix=None):
         return raw
     if not re.fullmatch(r"[0-9A-F]{8}", label_suffix):
         raise SystemExit("--label-suffix requires exactly eight uppercase hexadecimal digits.")
-    label = b'android:label="ATW Probe"'
+    label = b'android:label="ATW V03 Probe"'
     if raw.count(label) != 1 or raw.count(b'android:label=') != 1:
-        raise SystemExit("Expected exactly one ATW Probe label.")
-    return raw.replace(label, b'android:label="ATW Probe ' + label_suffix.encode("ascii") + b'"')
+        raise SystemExit("Expected exactly one ATW V03 Probe label.")
+    return raw.replace(label, b'android:label="ATW V03 Probe ' + label_suffix.encode("ascii") + b'"')
 
 
 def build(label_suffix=None):

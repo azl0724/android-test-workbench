@@ -1,4 +1,4 @@
-package dev.workbench.fixture.cloneprobe;
+package dev.workbench.fixture.probev03;
 
 /** An exact comparison for the one fixed file in the current Probe sandbox. */
 final class MarkerGuard {

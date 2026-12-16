@@ -29,6 +29,8 @@ def _page(port, first):
     check(view.front == HOST and not view.barrier and port.phone.front() == HOST,
           '应用选择页前台或安全条件已改变')
     check(all(n.get('package') in (None, '', HOST, 'com.android.systemui')
+              and (n.get('package') == HOST or not any(n.get(k) == 'true'
+                   for k in ('clickable', 'long-clickable')))
               for n in ET.fromstring(view.xml).iter() if n.get('displayed') != 'false'),
           '选择页出现其他窗口')
     check(sum(n.get('resource-id') == _HISTORY for n in port.ns) <= 1, '最近分区重复')
@@ -75,6 +77,8 @@ def _page(port, first):
             partial = i == len(children)-1
         if any(n in history for n in row.iter()):
             check(i == 0 and not any(fields) and not titles, '最近分区与应用行混合')
+        if any(n.get('text') in ('最近', '最近使用') and n.get('resource-id') != NAME for n in parts):
+            check(history and any(n in history for n in row.iter()), '最近分区缺少可核对的列表')
         if not any(fields) and (titles or any(n in history for n in row.iter()) or
                                 any(n.get('text') in ('最近', '最近使用') for n in parts)):
             continue
@@ -113,6 +117,120 @@ def _page(port, first):
     return box, area, rows, partial
 
 
+class _HeadedList(tuple):
+    """Keep ordered names and the proof for a fixed heading on a single screen."""
+
+    def __new__(cls, rows, parent):
+        self = super().__new__(cls, (row[0] for row in rows))
+        # Only window identifiers may differ between opening and reopening.
+        self.layout = _shape(parent, {'window-id'})
+        # Old rows can change index and position when the fixture is installed.
+        movable = {'index', 'bounds', 'drawing-order', 'window-id'}
+        self.ordinary = tuple((name, section, _shape(row, movable))
+                              for name, section, row, *_ in rows)
+        return self
+
+
+class _WithHistory(tuple):
+    """Verified normal rows under a separately excluded history area."""
+
+    def __new__(cls, names, rows, opening):
+        self = super().__new__(cls, names)
+        self.ordinary = rows
+        self.opening = opening
+        return self
+
+
+def _shape(node, ignored):
+    return (node.tag, tuple(sorted((k, v) for k, v in node.items() if k not in ignored)),
+            tuple(_shape(child, ignored) for child in node))
+
+
+def _check_cells(ns, row, parts, label, button):
+    left, top, right, bottom = _bounds(row)
+    icon = one(n for n in parts if n.get('resource-id') == _ICON)
+    cells = [_bounds(n) for n in (icon, label, button)]
+    check(icon.get('class') == 'android.widget.ImageView'
+          and all(left <= x < r <= right and top <= y < b <= bottom for x, y, r, b in cells)
+          and cells[0][2] <= cells[1][0] and cells[1][2] <= cells[2][0],
+          '选择行控件越界或重叠')
+    x, y, r, b = cells[2]
+    for other in ns:
+        if other is row or other is button or not any(
+                other.get(k) == 'true' for k in ('clickable', 'long-clickable')):
+            continue
+        a, t, end, stop = _bounds(other)
+        check(end <= x or a >= r or stop <= y or t >= b, '选择按钮与其他可操作控件重叠')
+
+
+def _single_screen(ns, box, rows, partial):
+    """A fixed heading may be the list's sibling. Never infer a missing letter."""
+    title_id = HOST + ':id/tv_label'
+    parent_id = HOST + ':id/indexableLayout'
+    contents = set(box.iter())
+    titles = [n for n in ns if n.get('resource-id') == title_id and n not in contents]
+    if not titles:
+        return None
+    parent = one(n for n in ns if n.get('resource-id') == parent_id)
+    title = one(titles)
+    if box[0] is not rows[0][2]:
+        # A separately witnessed history area cannot supply a section for
+        # normal rows. The embedded header must still establish their group.
+        check(box in list(parent) and title in list(parent)
+              and title.get('text') == '最近'
+              and any(n.get('resource-id') == _HISTORY for n in box[0].iter()),
+              '固定标题与内嵌分区冲突')
+        return None
+    check(title in list(parent) and box in list(parent)
+          and parent.get('class') == 'android.widget.FrameLayout'
+          and not partial and box.get('scrollable') == 'false'
+          and all(n.get('package') == HOST and n.get('displayed') != 'false'
+                  and n.get('scrollable') != 'true' for n in parent.iter())
+          and not any(n.get('resource-id') in (_HISTORY, HOST+':id/ll_his_area')
+                      or n.get('class', '').endswith('EditText')
+                      or n.get('text') in ('最近', '最近使用', '推荐') for n in ns),
+          '顶部标题不属于完整的单屏普通列表')
+    left, top, right, bottom = _bounds(title)
+    x, y, r, b = _bounds(parent)
+    check(x <= left < right <= r and y <= top < bottom <= b, '顶部标题越界')
+    ordered = []
+    groups = set()
+    group = None
+    height = None
+    previous = top
+    for child in (title, *box):
+        a, start, end, stop = _bounds(child)
+        check((a, end) == (left, right) and start == previous and stop <= b,
+              '标题与应用行未对齐')
+        previous = stop
+        if child.get('resource-id') == title_id:
+            group = child.get('text', '')
+            check(child.get('class') == 'android.widget.TextView' and not len(child)
+                  and child.get('enabled') == 'true'
+                  and not any(child.get(k) for k in
+                              ('content-desc', 'hint', 'tooltip-text', 'state-description'))
+                  and re.fullmatch('[A-Z#]', group) and group not in groups
+                  and len({item[1] for item in ordered}) == len(groups)
+                  and stop-start == bottom-top, '列表分区标题不完整或有冲突')
+            groups.add(group)
+            continue
+        check(len(ordered) < len(rows) and child is rows[len(ordered)][2],
+              '列表中存在其他分区或不完整行')
+        name, section, row, parts, label, button = rows[len(ordered)]
+        height = height or stop-start
+        check(section in (None, group) and stop-start == height
+              and row.get('class') == 'android.widget.LinearLayout'
+              and all(n.get('enabled') == 'true' for n in parts)
+              and button.get('class') == 'android.widget.ImageView'
+              and button.get('clickable') == 'true' and button.get('content-desc') == '选择',
+              '普通列表分区、行高或同行按钮冲突')
+        _check_cells(ns, row, parts, label, button)
+        ordered.append((name, group, row, parts, label, button))
+    check(len(ordered) == len(rows) and len(groups) >= 2 and ordered[-1][1] == group,
+          '缺少完整的分区对照')
+    return _HeadedList(ordered, parent)
+
+
 def _advance(port, area, fine=False):
     left, top, right, bottom = area
     x = (left + right) // 2
@@ -142,6 +260,12 @@ def _walk(port, expected=None, target_name=LABEL):
     seen = set()
     stalls = 0
     sections = ()
+    ordinary = ()
+    opening = None
+
+    def complete():
+        return _WithHistory(inventory, ordinary, opening) if opening else inventory
+
     prior = {}
     confirming = False
     for step in range(_LIMIT + 1):
@@ -153,7 +277,7 @@ def _walk(port, expected=None, target_name=LABEL):
         if confirming:
             check(frame == previous and not partial and box.get('scrollable') == 'true',
                   '末端复读不稳定')
-            return inventory
+            return complete()
         if frame == previous:
             stalls += 1
         else:
@@ -180,9 +304,32 @@ def _walk(port, expected=None, target_name=LABEL):
                 check(section is None or section == sections[pos], '重叠分区变化')
             else:
                 sections += (section or (sections[-1] if sections else None),)
+        if step == 0:
+            if (any(n.get('resource-id') == HOST+':id/ll_his_area' for n in port.ns)
+                    and any(n.get('resource-id') == _HISTORY for n in box[0].iter())):
+                opening = _shape(box, {'window-id'})
+            if isinstance(expected, _WithHistory):
+                check(opening and opening == expected.opening and rows[0][0] == target_name
+                      and rows[0][1] == 'A', '最近区或 A 组首行与安装后不符')
+        if opening:
+            ordinary += tuple((row[0], sections[start+i],
+                               _shape(row[2], {'index', 'bounds', 'drawing-order', 'window-id'}))
+                              for i, row in enumerate(rows) if i >= overlap)
         inventory += names[overlap:]
         check(len(set(inventory)) == len(inventory), '跨页重名或重复')
+        fixed = _single_screen(port.ns, box, rows, partial) if step == 0 else None
+        if fixed is not None:
+            if expected is None:
+                return fixed
+            check(isinstance(expected, _HeadedList) and fixed.layout == expected.layout
+                  and fixed == expected and fixed[0] == target_name,
+                  '重开后顶部目标或完整列表不匹配')
+            sections = tuple(item[1] for item in fixed.ordinary)
+        else:
+            check(not isinstance(expected, _HeadedList), '重开后缺少固定标题')
         if expected is not None:
+            if box.get('scrollable') == 'false':
+                check(not partial and inventory == expected, '重开后未读到完整列表')
             check(inventory == expected[:len(inventory)], '重新打开后的应用清单不一致')
             for i, (name, _, row, parts, label, button) in enumerate(rows):
                 if name == target_name:
@@ -191,17 +338,24 @@ def _walk(port, expected=None, target_name=LABEL):
                                   and n.get('scrollable') != 'true' for n in parts)
                           and set(parts) == set(row.iter()), '无法核实 A 组中的测试应用行')
                     _fixture_identity(parts, required=False)
+                    from .port import PROBE
+                    check(all(n.get(k, '') in ('', target_name, PROBE, '选择')
+                              for n in parts for k in ('text', 'content-desc', 'hint',
+                                                       'tooltip-text', 'state-description')),
+                          '选择行包含其他身份')
                     check(button.get('clickable') == 'true'
                           and button.get('content-desc') == '选择'
                           and button.get('class') == 'android.widget.ImageView'
                           and all(n in (row, button) or n.get('clickable') != 'true'
                                   for n in parts), '缺少同行唯一选择控件')
+                    # Include excluded history controls when vetoing overlaps.
+                    _check_cells(port.ns, row, parts, label, button)
                     return button
         scrollable = box.get('scrollable')
         check(scrollable in ('true', 'false'), '无法确认列表滚动状态')
         if scrollable == 'false' or stalls >= 2:
             check(not partial and expected is None, '未找到完整目标或未能核实列表末尾')
-            return inventory
+            return complete()
         check(step < _LIMIT, '选择列表超过扫描上限')
         # A full bottom-aligned row plus a motionless drag still needs an
         # independent stable read. Other stalled pages get a second small drag.
@@ -218,7 +372,15 @@ def scan(port):
 
 def choose(port, before, after, *, target_name=LABEL):
     check(re.fullmatch(re.escape(LABEL)+r'(?: [0-9A-F]{8})?', target_name), '测试标签格式不符')
-    before, after = tuple(before), tuple(after)
+    if isinstance(before, _HeadedList) or isinstance(after, _HeadedList):
+        # Reinstalling the fixture can make a history section appear. It
+        # cannot supply the candidate: compare all *ordinary* rows, and
+        # require the same opening again with the regular A group first.
+        check(isinstance(before, _HeadedList) and isinstance(after, (_HeadedList, _WithHistory))
+              and after[0] == target_name and after.ordinary[0][1] == 'A'
+              and after.ordinary[1:] == before.ordinary, '安装前后完整分区或既有行不符')
+    else:
+        before, after = tuple(before), tuple(after)
     check(before and len(set(before)) == len(before) and target_name not in before and after.count(target_name) == 1 and
           tuple(n for n in after if n != target_name) == before, '测试应用不是唯一新增项')
     return _walk(port, after, target_name)

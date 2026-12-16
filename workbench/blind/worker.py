@@ -4,8 +4,9 @@ import signal
 import sys
 from pathlib import Path
 from .common import audit, manifest, put, read, require, sha
-from .device import Phone, release, now
+from .device import Phone, OutsideTarget, release, now
 from .engine import Engine, Stopped, seal, load_sealed
+from .screen import interpret, navigation_view
 
 
 def execute(folder, owner):
@@ -23,7 +24,8 @@ def execute(folder, owner):
 
     def phase(name, plan=None):
         guard()
-        phone = Phone(folder, guard)
+        reader = navigation_view if task.get('profile') == 'explore' else interpret
+        phone = Phone(folder, guard, interpreter=reader)
         run['phase'] = name
         put(folder/'run.json', run)
         session = {'phase':name,'at':now(),'cleanup':'unknown'}
@@ -60,6 +62,10 @@ def execute(folder, owner):
         require(manifest()==task['manifest'], '运行中代码发生变化')
         run['phase']='完成'
         return 0
+    except OutsideTarget:
+        reason = '未确认目标前台、界面归属或状态稳定，已停止采集'
+        run.update(phase='受阻', end=reason, error=reason)
+        return 2
     except Stopped:
         run.update(phase='已停止', error='收到停止信号')
         return 2

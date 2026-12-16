@@ -1,4 +1,5 @@
 """Exercise the independent preview.3 evidence reader with synthetic data only."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import struct
@@ -19,6 +20,38 @@ from workbench.console import Console
 
 REVIEW = Path(__file__).resolve().parents[1] / 'scripts/review_pair.py'
 VERSION = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
+OLD_PROBE = 'dev.workbench.fixture.cloneprobe'
+OLD_LABEL = 'ATW Probe'
+
+
+@contextmanager
+def historical_operator():
+    # These synthetic records exercise the immutable preview.3 readers. The
+    # current operator is covered separately by test_operator_flow and the ZIP.
+    from workbench.clone import controls, deputy, paired_port, pair_verify, picker_scan, port, queue
+    prepare = paired.prepare
+    def fixture():
+        fields = prepare()
+        fields['operator_sha256'] = 'c63beed8b82762b38c446c5a221455d3168fd6dc9241d122afba4bfe7eb5e876'
+        return fields
+    version = '0.2.0-preview.3'
+    # Pin the producer as well as the historical UI. These modules import the
+    # identity by value and two selectors bind the label at function definition.
+    defaults = (OLD_LABEL, OLD_LABEL + '(1)')
+    with (patch.multiple(paired, VERSION=version, prepare=fixture),
+          patch.multiple(flow, PROBE=OLD_PROBE, LABEL=OLD_LABEL),
+          patch.multiple(controls, PROBE=OLD_PROBE, FIXTURE=OLD_LABEL),
+          patch.multiple(port, PROBE=OLD_PROBE, LABEL=OLD_LABEL),
+          patch.object(queue, 'PROBE', OLD_PROBE),
+          patch.multiple(paired_port, PROBE=OLD_PROBE, LABEL=OLD_LABEL,
+                         P=OLD_PROBE + ':id/', DEFAULTS=defaults),
+          patch.multiple(pair_verify, VERSION=version, PROBE=OLD_PROBE,
+                         LABEL=OLD_LABEL, DEFAULTS=defaults),
+          patch.object(picker_scan, 'LABEL', OLD_LABEL),
+          patch.dict(picker_scan.choose.__kwdefaults__, target_name=OLD_LABEL),
+          patch.dict(paired_port._options.__kwdefaults__, expected=OLD_LABEL),
+          patch.object(deputy, 'VERSION', version)):
+        yield
 
 
 def screenshot(stage, frame):
@@ -68,7 +101,8 @@ class ReviewTest(unittest.TestCase):
                             model_source='client_config', tool_calls=0, client_exit=0,
                             usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=20),
                             response_sha256='a'*64, content=json.dumps(opinion, ensure_ascii=False))
-            with (patch.multiple(paired, ROOT=root, APK=apk, Phone=flow.SyntheticPhone,
+            with (historical_operator(),
+                  patch.multiple(paired, ROOT=root, APK=apk, Phone=flow.SyntheticPhone,
                                  Fixture=flow.SyntheticFixture, release=release,
                                  identify=lambda p: ('synthetic', target),
                                  enrollment=lambda r: (sha(b'synthetic'), target)),

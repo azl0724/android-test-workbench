@@ -19,12 +19,22 @@ class ProbeBuild(unittest.TestCase):
     def test_scope_and_fields(self):
         manifest = ET.parse(SOURCE/'AndroidManifest.xml').getroot()
         self.assertFalse(any('permission' in n.tag for n in manifest.iter()))
-        self.assertEqual(manifest.get('package'),'dev.workbench.fixture.cloneprobe')
+        self.assertEqual(manifest.get('package'),'dev.workbench.fixture.probev03')
+        self.assertEqual(manifest.find('application').get(ANDROID+'label'),'ATW V03 Probe')
         self.assertEqual(manifest.find('application').get(ANDROID+'allowBackup'),'false')
         ids = {n.get('name') for n in ET.parse(SOURCE/'res/values/ids.xml').getroot()}
         self.assertEqual(ids,{'marker','process_id','input','save','status','clear_marker'})
         java = (SOURCE/'MainActivity.java').read_text()
         self.assertTrue(all('R.id.'+key in java for key in ids))
+
+    def test_approved_package_and_ui_match_built_probe(self):
+        from workbench.clone import controls, port, report
+        manifest = ET.parse(SOURCE/'AndroidManifest.xml').getroot()
+        package, label = manifest.get('package'), manifest.find('application').get(ANDROID+'label')
+        self.assertEqual(report.CONTRACT['operator']['probe'],
+                         {'package': package, 'label': label, 'permissions': []})
+        self.assertEqual((controls.PROBE, controls.FIXTURE), (package, label))
+        self.assertEqual((port.PROBE, port.LABEL), (package, label))
 
     def test_manifest_changes_only_label(self):
         render = runpy.run_path(str(SOURCE / 'build.py'))['manifest_bytes']
@@ -32,7 +42,7 @@ class ProbeBuild(unittest.TestCase):
         original = source.read_bytes()
         self.assertEqual(render(source), original)
         for suffix in ('0123ABCD', 'FFFFFFFF', '00000000'):
-            expected = original.replace(b'ATW Probe', b'ATW Probe ' + suffix.encode('ascii'))
+            expected = original.replace(b'ATW V03 Probe', b'ATW V03 Probe ' + suffix.encode('ascii'))
             self.assertEqual(render(source, suffix), expected)
         self.assertEqual(source.read_bytes(), original)
 
@@ -40,7 +50,7 @@ class ProbeBuild(unittest.TestCase):
         render = runpy.run_path(str(SOURCE / 'build.py'))['manifest_bytes']
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'AndroidManifest.xml'
-            label = b'android:label="ATW Probe"'
+            label = b'android:label="ATW V03 Probe"'
             source.write_bytes(label)
             for suffix in ('', '1234567', '123456789', 'abcdef12', 'ABCDEFGH',
                            '12345678\n', '１２３４５６７８', 'A BCD123', 'ABCD"/><'):
@@ -79,10 +89,10 @@ class ProbeBuild(unittest.TestCase):
                     self.assertIsNone(apk.testzip())
                 badging = subprocess.check_output([tools/'aapt2', 'dump', 'badging', output],
                                                   text=True, timeout=30)
-                label = 'ATW Probe' + (' ' + suffix if suffix else '')
+                label = 'ATW V03 Probe' + (' ' + suffix if suffix else '')
                 self.assertIn(f"application-label:'{label}'", badging.splitlines())
-                self.assertIn("package: name='dev.workbench.fixture.cloneprobe'", badging)
-                self.assertIn("launchable-activity: name='dev.workbench.fixture.cloneprobe.MainActivity'", badging)
+                self.assertIn("package: name='dev.workbench.fixture.probev03'", badging)
+                self.assertIn("launchable-activity: name='dev.workbench.fixture.probev03.MainActivity'", badging)
                 self.assertNotIn('uses-permission', badging)
 
     def test_existing_api_34_without_changing_manifest_target(self):
@@ -110,7 +120,7 @@ class ProbeBuild(unittest.TestCase):
     @unittest.skipUnless(shutil.which("javac") and shutil.which("java"), "Requires local JDK")
     def test_marker_clear_guard(self):
         source = """
-package dev.workbench.fixture.cloneprobe;
+package dev.workbench.fixture.probev03;
 public class Check {
     public static void main(String[] args) {
         String a = "ATW1234567890abcdef", b = "ATWabcdef1234567890";
@@ -130,5 +140,5 @@ public class Check {
             check.write_text(source)
             subprocess.run(["javac", "-d", tmp, SOURCE / "MarkerGuard.java", check],
                            check=True, timeout=30)
-            subprocess.run(["java", "-cp", tmp, "dev.workbench.fixture.cloneprobe.Check"],
+            subprocess.run(["java", "-cp", tmp, "dev.workbench.fixture.probev03.Check"],
                            check=True, timeout=30)
