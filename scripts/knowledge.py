@@ -35,9 +35,11 @@ def visible(text):
             if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
                 fence = None
         elif comment or '<!--' in line:
-            comment = line.rfind('<!--') > line.rfind('-->')
-            if '<!--' not in line and '-->' not in line:
-                comment = True
+            if not comment:
+                check('|' not in line.split('<!--', 1)[0], '表内不允许行内注释')
+            if '-->' in line:
+                check('|' not in line.rsplit('-->', 1)[1], '表内不允许行内注释')
+            comment = line.rfind('<!--') > line.rfind('-->') or '-->' not in line
         elif match := re.match(r' {0,3}(`{3,}|~{3,})', line):
             fence = match[1]
         elif not line.startswith(('    ', '\t', '>')):
@@ -62,8 +64,13 @@ def records(text):
         check(next((h for h in reversed(lines[:i]) if h.startswith('#')), '') == title
               and i + 1 < len(lines) and lines[i+1] == '| --- ' * (header.count('|') - 1) + '|',
               f'表格不在对应小节或缺少分隔行 {title}')
+        gap = False
         for line in lines[i+2:]:
             if not line.strip():
+                gap = True
+                continue
+            if gap:
+                check(not re.match(r'^\s*\|?\s*[TR][0-9]+\s*\|', line), f'正式表中间有空行或注释 {title}')
                 break
             check(line.startswith('|') and line[1:].lstrip().startswith(kind),
                   f'记录类型或首列分隔符错误 {title}')

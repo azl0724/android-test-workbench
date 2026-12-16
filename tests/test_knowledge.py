@@ -169,3 +169,11 @@ class KnowledgeTests(unittest.TestCase):
                       text.replace('| R | ADR |', '| 参考 |'), text + '\n<!--'):
             with self.assertRaises(ValueError):
                 k.analyze(value, TODAY)
+
+    def test_comments_must_not_silently_drop_later_cards(self):
+        another = TASK.replace('T001', 'T002')
+        for first in (TASK.replace('评估差异', '评估<!--说明-->差异'),
+                      '<!--说明-->' + TASK, TASK + '\n<!--说明-->', TASK + '\n'):
+            text = index(DONE + '\n' + TASK + '\n' + another).replace(TASK, first)
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                k.analyze(text, TODAY)
