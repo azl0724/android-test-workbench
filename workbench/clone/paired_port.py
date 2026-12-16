@@ -100,7 +100,33 @@ def _probe(ns, status='READY', entered=''):
     return pid, marker
 
 
+def deletion_confirmation(ns, clone_name, inventory):
+    ok = by_id(ns, H + 'tv_btn_ok')
+    cancel = by_id(ns, H + 'tv_btn_no')
+    labels = _texts(ns)
+    check(ok.get('text') in ('确认', '确定', '删除', '确认删除')
+          and cancel.get('text') == '取消'
+          and all(n is ok or n is cancel or n.get('clickable') != 'true' for n in ns)
+          and all(n.get('package') == HOST for n in ns)
+          and not any(n.get('resource-id') in (ADD, NAME) for n in ns)
+          and not labels.intersection(inventory), '不是独立删除确认框')
+    message = labels - _texts([ok, cancel]) - {'提示', '删除', '删除分身', '删除克隆'}
+    named = {f'{verb}删除{obj}{left}{clone_name}{right}{end}'
+             for verb in ('确定', '确认', '是否') for obj in ('', '分身', '克隆', '应用')
+             for left, right in (('', ''), ('“', '”'), (' ', ''))
+             for end in ('？', '吗？', '?', '吗?')}
+    check(len(message) == 1 and all(s in named or s in {
+          '确定删除该分身吗？', '确定删除该克隆吗？', '是否删除该分身？',
+          '确定删除此分身吗？', '确定删除该应用吗？'} for s in message)
+          and not any(controls.DENY.search(s) or AUTH.search(s)
+                      or re.search('全部|所有|同时|其他', s) for s in labels),
+          '确认框未唯一指向该分身')
+    return ok
+
+
 class PairedPort(Port):
+    paired = True
+
     def __init__(self, phone, capture, fixture):
         super().__init__(phone, capture)
         self.fixture = fixture
@@ -309,7 +335,7 @@ class PairedPort(Port):
         self._mark('reopened')
         if pid != self.process and marker == self.token:
             self._reopened = pid
-        return dict(clone=self.token, stopped=True, process_changed=pid != self.process,
+        return dict(clone=self.clone_name, stopped=True, process_changed=pid != self.process,
                     opened=True, marker=marker)
 
     def _delta_task(self, running):
@@ -327,26 +353,7 @@ class PairedPort(Port):
             delete = one(n for n in self.ns if n.get('text') in ('删除', '删除分身', '删除克隆')
                          and n.get('clickable') == 'true')
             self._click(delete, 'delete')
-        ok = by_id(self.ns, H + 'tv_btn_ok')
-        cancel = by_id(self.ns, H + 'tv_btn_no')
-        labels = _texts(self.ns)
-        check(ok.get('text') in ('确认', '确定', '删除', '确认删除')
-              and cancel.get('text') == '取消'
-              and all(n is ok or n is cancel or n.get('clickable') != 'true' for n in self.ns)
-              and all(n.get('package') == HOST for n in self.ns)
-              and not any(n.get('resource-id') in (ADD, NAME) for n in self.ns)
-              and not labels.intersection(self.inventory), '不是独立删除确认框')
-        message = labels - _texts([ok, cancel]) - {'提示', '删除', '删除分身', '删除克隆'}
-        named = {f'{verb}删除{obj}{left}{self.clone_name}{right}{end}'
-                 for verb in ('确定', '确认', '是否') for obj in ('', '分身', '克隆', '应用')
-                 for left, right in (('', ''), ('“', '”'), (' ', ''))
-                 for end in ('？', '吗？', '?', '吗?')}
-        check(len(message) == 1 and all(s in named or s in {
-              '确定删除该分身吗？', '确定删除该克隆吗？', '是否删除该分身？',
-              '确定删除此分身吗？', '确定删除该应用吗？'} for s in message)
-              and not any(controls.DENY.search(s) or AUTH.search(s)
-                          or re.search('全部|所有|同时|其他', s) for s in labels),
-              '确认框未唯一指向该分身')
+        ok = deletion_confirmation(self.ns, self.clone_name, self.inventory)
         self._mark('delete_dialog')
         self._click(ok, 'confirm_delete')
         check(home(self.ns) == self.inventory, '删除后首页未恢复')
@@ -376,7 +383,27 @@ class PairedPort(Port):
         final = home(self._activate(HOST))
         self._mark('final_home')
         self.dirty = final != self.inventory or digest != self.original or marker != 'EMPTY'
-        return dict(clone=self.token, inventory=final, original=digest, restored=not self.dirty)
+        return dict(clone=self.clone_name, inventory=final, original=digest, restored=not self.dirty)
+
+    def restore_before_create(self):
+        """Recover only from recognized views with no attempted create or user input."""
+        check(not self.dirty and not self.input_dirty and not self._owned
+              and self.inventory is not None and not self.fixture.uncertain, '无法确认创建前状态')
+        self._sample()
+        if not any(n.get('resource-id') == ADD for n in self.ns):
+            if '克隆' in _texts(self.ns):
+                _options(self.ns, self.token)
+                self._return()
+            if not any(n.get('resource-id') == ADD for n in self.ns):
+                picker(self.ns)
+                self._return()
+        check(home(self.ns) == self.inventory, '创建前未恢复首页')
+        if self.fixture.owned:
+            digest, marker = self._read_original('abort_original')
+            check(marker == 'EMPTY' and self.original == digest, '原应用未核对')
+            check(home(self._activate(HOST)) == self.inventory, '返回后首页变化')
+        self._mark('abort_home')
+        return True
 
     def _perform(self, op):
         token = self.token
@@ -397,20 +424,20 @@ class PairedPort(Port):
             except Exception as exc:
                 if not self.dirty:
                     raise Blocked('未派发创建操作') from None
-                raise RuntimeError('创建未确认，仅允许只读复查') from exc
+                raise RuntimeError('创建未确认，禁止重发或删除') from exc
             self._mark('created')
-            return dict(clone=token, created=True)
+            return dict(clone=self.clone_name, created=True)
         if op == 'visible':
             check(self.dirty, '没有创建派发记录')
             self._delta()
             self._sample()
             self._delta()
             self._owned = True
-            return dict(clone=token, inventory=sorted(self.inventory + [token]))
+            return dict(clone=self.clone_name, inventory=home(self.ns))
         if op == 'launch':
             self.process, marker = self._open()
             self._mark('opened')
-            return dict(clone=token, opened=marker == 'EMPTY')
+            return dict(clone=self.clone_name, opened=marker == 'EMPTY')
         if op == 'write':
             self._enter(self.process, 'EMPTY')
             self._act(by_id(self.ns, P + 'save'))
@@ -418,13 +445,13 @@ class PairedPort(Port):
             check(pid == self.process, '保存进程变化')
             self._saved = marker == token
             self._mark('saved')
-            return dict(clone=token, marker=marker)
+            return dict(clone=self.clone_name, marker=marker)
         if op == 'back':
             check(self._saved and _probe(self.ns, 'SAVED', token) == (self.process, token),
                   '返回前分身状态变化')
             self._return()
             self._delta()
-            return dict(home=True, inventory=sorted(self.inventory + [token]))
+            return dict(home=True, inventory=home(self.ns))
         if op == 'isolation':
             self._delta()
             digest, marker = self._read_original('isolated')
@@ -443,12 +470,7 @@ class PairedPort(Port):
         self._next = None
         if op == 'cleanup':
             self._cleanup_started = True
-        try:
-            receipt = super().perform(op, token)
-        except Exception:
-            if op == 'create' and self.dirty:
-                self._next = 'visible'
-            raise
+        receipt = super().perform(op, token)
         if not receipt['facts'].get('blocked') and op != 'cleanup':
             self._next = OPS[OPS.index(op) + 1]
         return receipt

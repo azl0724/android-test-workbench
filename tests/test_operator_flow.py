@@ -243,8 +243,41 @@ class TestOperatorFlow(unittest.TestCase):
                 self.assertEqual(wrong['status'], 'blocked')
                 self.assertEqual(wrong['error'], '设备或版本与原任务不符')
                 phone.assert_not_called()
-            queue.enqueue(root, 'demo', profile='paired')
-            task = queue.work(root, only='demo')
+            queue.enqueue(root, 'picker-cut', profile='paired')
+            with patch('workbench.clone.picker_scan.choose', side_effect=paired.lifecycle.Blocked('裁切受阻')):
+                cut = queue.work(root, only='picker-cut')
+                self.assertEqual(cut['status'], 'blocked')
+                self.assertTrue(cut['restored'])
+                path = folder.parent/'picker-cut'/'first'
+                self.assertIn('abort_home', read(path/'witnesses.json'))
+                self.assertTrue(read(path/'fixture.json')['absent_after'])
+            for bad in ('unconfirmed', 'bad-proof'):
+                def release_or_fail(phase):
+                    if phase.name == 'replay':
+                        if bad == 'unconfirmed':
+                            return 'not_created'
+                        path = phase/'witnesses.json'
+                        points = read(path)
+                        points['stopped'] = points['running']
+                        put(path, points)
+                    return release(phase)
+
+                queue.enqueue(root, bad, profile='paired')
+                with patch.object(paired, 'release', side_effect=release_or_fail):
+                    broken = queue.work(root, only=bad)
+                self.assertEqual(broken['status'], 'blocked')
+                record = read(folder.parent/bad/'cases.json')['cases'][-1]
+                self.assertEqual(record['status'], 'blocked')
+                self.assertFalse(record['replay']['passed'])
+                self.assertEqual(read(folder.parent/bad/'progress.json')['counts']['replay'], 10)
+            from workbench.console import Console
+            with Console(root) as console:
+                key = console.submit(None)
+                console.worker.join(timeout=30)
+                self.assertFalse(console.worker.is_alive())
+                folder = root/'clone-v1'/key
+                task = read(folder/'task.json')
+                self.assertEqual(read(folder/'submission.json')['origin'], 'console')
 
         if task.get('error') == '证据复核失败':
             # Surface the precise failing assertion in CI, even after queue finalization.
@@ -265,6 +298,38 @@ class TestOperatorFlow(unittest.TestCase):
         self.assertNotEqual(first['token'], replay['token'])
         self.assertEqual(len(read(folder / 'evidence.json')['bindings']), 22)
         self.assertEqual(pair_verify.verify(folder), 0)
+
+        # Rehash a conflicting deletion message through every index. An unrelated
+        # confirmation must fail even where every file digest now agrees.
+        import copy
+        index_file = folder/'evidence.json'
+        points_file = folder/'replay'/'witnesses.json'
+        frames_file = folder/'frames.json'
+        stem = read(points_file)['delete_dialog']['name']
+        raw = folder/(stem+'.xml')
+        backup = {path: path.read_bytes() for path in
+                  (raw, points_file, index_file, frames_file, folder/'task.json')}
+        try:
+            raw.write_bytes(backup[raw].replace(LABEL.encode(), b'Another App'))
+            frames = read(frames_file)
+            next(f for f in frames if f['name'] == stem)['xml'] = sha(raw.read_bytes())
+            put(frames_file, frames)
+            points = read(points_file)
+            points['delete_dialog']['xml'] = sha(raw.read_bytes())
+            put(points_file, points)
+            index = read(index_file)
+            index['files']['replay/witnesses.json'] = sha(points_file.read_bytes())
+            index['frames'] = sha(frames_file.read_bytes())
+            put(index_file, index)
+            changed = copy.deepcopy(task)
+            for path in (index_file, frames_file):
+                changed['artifacts'][path.name] = sha(path.read_bytes())
+            put(folder/'task.json', changed)
+            with self.assertRaisesRegex(paired.lifecycle.Blocked, '确认框'):
+                pair_verify.check(folder)
+        finally:
+            for path, data in backup.items():
+                path.write_bytes(data)
 
         # Recompute even the enclosing digests. A matching home screen from the
         # wrong session must still be rejected by the semantic evidence checks.

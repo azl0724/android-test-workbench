@@ -280,7 +280,7 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def enqueue(root, key, profile='legacy'):
+def enqueue(root, key, profile='legacy', *, origin='cli'):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
     require(profile in ('legacy', 'paired'), '未知任务类型')
     if profile == 'paired':
@@ -298,12 +298,15 @@ def enqueue(root, key, profile='legacy'):
         task = dict(key=key, build=build(), queued=time.time_ns(), status='queued', exit_code=2)
         if profile == 'paired':
             from .paired import prepare
-            task.update(prepare())
+            require(origin in ('cli','console'), '未知提交入口')
+            task.update(prepare(), origin=origin)
         else:
             rows = baseline.load(source(root))
         folder.mkdir(mode=0o700)
         if profile == 'legacy':
             put(folder/'uncovered.json', baseline.uncovered(rows))
+        else:
+            task['submission_sha256'] = frozen(folder/'submission.json', task)
         put(folder/'task.json',task)
         return task
 

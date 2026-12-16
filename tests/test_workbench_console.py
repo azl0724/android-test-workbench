@@ -39,7 +39,7 @@ class ConsoleTests(unittest.TestCase):
     def post(self, path, expected=202):
         return json.loads(self.request(path, expected, 'POST', **self.write_headers))
 
-    def enqueue(self, root, key, profile):
+    def enqueue(self, root, key, profile, origin='cli'):
         folder = root / 'clone-v1' / key
         folder.mkdir(parents=True)
         task = dict(key=key, profile=profile, status='queued', queued=123)
@@ -96,7 +96,7 @@ class ConsoleTests(unittest.TestCase):
             self.server.worker.join(3)
             self.assertEqual(work.call_count, 2)
             work.assert_called_with(self.root, only=key)
-            enqueue.assert_called_once_with(self.root, key, profile='paired')
+            enqueue.assert_called_once_with(self.root, key, profile='paired', origin='console')
             for status in ('running', 'verified', 'blocked', 'failed'):
                 (self.server.folder / key / 'task.json').write_text(json.dumps(
                     dict(key=key, profile='paired', status=status)))

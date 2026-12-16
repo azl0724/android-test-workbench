@@ -21,7 +21,7 @@ EXPORTS = {
     **{name + '.json': 'application/json' for name in ('cases', 'frames', 'sessions', 'evidence')},
 }
 FIELDS = ('phase', 'status', 'queued', 'started', 'ended', 'restored', 'cleanup',
-          'build', 'apk_sha256', 'revision', 'profile', 'exit_code')
+          'build', 'apk_sha256', 'revision', 'profile', 'origin', 'exit_code')
 
 
 def read_file(folder, name):
@@ -77,7 +77,7 @@ def snapshot(folder):
     frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
                     and n[:-4] + '.xml' in names)
     return dict(result, key=key, progress=progress, error=error, frames=frames,
-                artifacts=[n for n in EXPORTS if n in names])
+                artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 
 
 class Console(ThreadingHTTPServer):
@@ -129,7 +129,7 @@ class Console(ThreadingHTTPServer):
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
                     return None
-                queue.enqueue(self.root, key, profile='paired')
+                queue.enqueue(self.root, key, profile='paired', origin='console')
             self.active = key
             self.messages.pop(key, None)
             self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)

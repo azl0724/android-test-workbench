@@ -52,10 +52,22 @@ def explain(exc):
 
 
 def program():
-    return verify.plan([lifecycle._case(i) for i in range(len(lifecycle.OPS))])
+    return verify.plan([lifecycle._case(i, paired=True) for i in range(len(lifecycle.OPS))])
+
+
+def submission(task, folder):
+    data = (folder/'submission.json').read_bytes()
+    require(sha(data) == task['submission_sha256'] and task['origin'] in ('console','cli')
+            and (task['origin'] != 'console' or re.fullmatch('ui-[0-9a-f]{16}', task['key'])),
+            '提交回执不一致')
+    receipt = read(folder/'submission.json')
+    require(receipt['status'] == 'queued' and receipt['exit_code'] == 2
+            and all(receipt[k] == task[k] for k in ('key', 'queued', 'version', 'build',
+                'origin', 'profile', 'operator_sha256', 'revision', 'apk_sha256')), '排队版本变化')
 
 
 def _pinned(task, folder):
+    submission(task, folder)
     require(prepare().items() <= task.items(), '运行文件已更改')
     require(sha((folder/'frozen.json').read_bytes()) == task['plan_sha256']
             and read(folder/'frozen.json') == program(), '执行计划不一致')
@@ -130,8 +142,13 @@ def _round(folder, task, capture, sessions, progress, baseline):
         ui_clean = False
         rows = lifecycle.run(port, record['token'], progress=update)
         completed = bool(rows[-1]['first'] and rows[-1]['first']['passed'])
-        ui_clean = not (port.dirty or port.input_dirty) and (completed or not rows[3]['first'])
         put(phase/'chain.json', rows)
+        ui_clean = completed and not (port.dirty or port.input_dirty)
+        if not ui_clean and not port.dirty and not port.input_dirty and not rows[3]['first']:
+            try:
+                ui_clean = port.restore_before_create()
+            except Exception:
+                ui_clean = False
         put(phase/'witnesses.json', port.witnesses)
         put(phase/'picker.json', port.picker_proofs)
         record['clone_name'] = getattr(port, 'clone_name', None)
@@ -152,6 +169,17 @@ def _round(folder, task, capture, sessions, progress, baseline):
                 put(folder/'task.json', task)
 
 
+def _incomplete(folder, progress, stage, row, obs, reason):
+    """An observed home screen alone cannot certify removal or a closed session."""
+    if row[obs] and row[obs]['passed']:
+        row[obs].update(passed=False, actual=reason)
+        row.update(status='blocked', reason=reason)
+        progress['steps'][stage]['L11'] = 'blocked'
+        progress['counts'][stage] = sum(s == 'passed' for s in progress['steps'][stage].values())
+        progress.update(stage=stage, step='L11', state='blocked')
+        put(folder/'progress.json', progress)
+
+
 def execute_pair(folder, task):
     from .pair_verify import check
     capture = queue.Capture(folder)
@@ -163,20 +191,29 @@ def execute_pair(folder, task):
     for stage in STAGES:
         task.update(phase=stage)
         put(folder/'task.json', task)
-        _pinned(task, folder)
         try:
+            _pinned(task, folder)
             rows, baseline = _round(folder, task, capture, sessions, progress, baseline)
         except Exception as exc:
             # Keep inspectable reports on a missing device or interrupted cleanup.
             path = folder / stage / 'chain.json'
-            rows = read(path) if path.is_file() else [lifecycle._case(i) for i in range(11)]
+            rows = read(path) if path.is_file() else [lifecycle._case(i, paired=True) for i in range(11)]
             if not path.is_file():
                 for row in rows:
                     row['reason'] = explain(exc)
             task['error'] = explain(exc)
+        if not task.get('error'):
+            try:
+                require(task['cleanup'] == 'confirmed' and task['restored'], '清理或还原未确认')
+                _pinned(task, folder)
+            except Exception as exc:
+                task['error'] = explain(exc)
+        if task.get('error'):
+            _incomplete(folder, progress, stage, rows[-1], 'first', task['error'])
         combined = rows if combined is None else queue.merge(combined, rows)
         report.export(folder, HOST, combined)
         index = dict(profile='paired', key=task['key'], build=task['build'],
+                     origin=task['origin'], submission_sha256=task['submission_sha256'],
                      plan_sha256=task['plan_sha256'], apk_sha256=task['apk_sha256'],
                      bindings=[b for s in STAGES for b in queue.bindings(combined, s)],
                      files={str(p.relative_to(folder)): sha(p.read_bytes())
@@ -186,14 +223,15 @@ def execute_pair(folder, task):
         put(folder/'evidence.json', index)
         if task.get('error'):
             return 2
-        require(task['cleanup'] == 'confirmed' and task['restored'], '清理或还原未确认')
         for row in rows:
             if not row['first'] or not row['first']['passed']:
                 task['error'] = row['reason']
                 return 1 if any(r['status'] == 'failed' for r in rows) else 2
-        _pinned(task, folder)
     try:
         check(folder, running=True)
     except Exception:
-        raise RuntimeError('证据复核失败') from None
+        task['error'] = '证据复核失败'
+        _incomplete(folder, progress, 'replay', combined[-1], 'replay', task['error'])
+        report.export(folder, HOST, combined)
+        return 2
     return 0

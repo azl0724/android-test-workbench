@@ -150,7 +150,9 @@ class PairedTests(unittest.TestCase):
         self.assertEqual(cases[3]['status'], 'blocked')
         self.assertEqual(port.events.count('create'), 1)
         self.assertNotIn('open_clone', port.events)
-        self.assertTrue(cases[-1]['first']['passed'])
+        self.assertIsNone(cases[-1]['first'])
+        self.assertTrue(port.dirty)
+        self.assertNotIn('long_press', port.events)
 
     def test_old_marker_is_failure_without_clear(self):
         port, cases = self.execute(stale=True)

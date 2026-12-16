@@ -25,7 +25,7 @@ python3 -B -m workbench console --root "$ROOT"
 python3 -B -m workbench.clone.pair_verify "$ROOT/clone-v1/$KEY"
 ```
 
-从全新检出构建需要本地 JDK 与 Android SDK，详见 `.github/workflows/clone-console.yml`。CI 在临时目录中解压并通过 Chrome 验证，离线测试使用合成数据，不能代替实体手机。
+从全新检出构建需要本地 JDK 与 Android SDK，详见 `.github/workflows/clone-console.yml`。CI 在临时目录中解压，用 Chrome 与匹配的 ChromeDriver 操作启动按钮，验证无设备登记时安全阻断、刷新及打开报告。离线测试使用合成数据，不能代替实体手机。
 
 ```bash
 python3 -B -m unittest discover -s tests -v

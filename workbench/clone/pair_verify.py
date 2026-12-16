@@ -9,8 +9,8 @@ from ..blind.common import read, require, sha
 from . import lifecycle, queue, report, picker_scan, verify as legacy
 from types import SimpleNamespace
 from .audit import _get, _png
-from .paired import STAGES, VERSION, program
-from .paired_port import DEFAULTS, _options, _probe, home, tasks
+from .paired import STAGES, VERSION, program, submission
+from .paired_port import DEFAULTS, _options, _probe, deletion_confirmation, home, tasks
 from .port import HOST, PROBE, LABEL, NAME, nodes, picker
 
 
@@ -50,6 +50,7 @@ def _proofs(folder, session, lookup, rows):
 
     class Recorded:
         session = alias
+        paired = True
 
         def perform(self, op, value):
             require(value == token, '标记不一致')
@@ -59,7 +60,7 @@ def _proofs(folder, session, lookup, rows):
     require(checked == read(phase/'chain.json'), '重算断言不符')
     points = read(phase/'witnesses.json')
     name = session['clone_name']
-    require(name in (*DEFAULTS, token), '新增项名称无效')
+    require(name in (*DEFAULTS, token) and trace[3]['facts']['clone'] == name, '新增项名称无效')
 
     def xml(proof, front=HOST):
         frame = lookup[proof['name']]
@@ -96,6 +97,7 @@ def _proofs(folder, session, lookup, rows):
     original = home(witness('baseline'))
     require(name not in original and home(after(1)) == original == home(witness('removed'))
             == home(after(11)), '首页清单未还原')
+    deletion_confirmation(witness('delete_dialog'), name, original)
     picker(after(2))
     prior = picker_scan.listed(witness('preselect'))
     picker(prior)
@@ -155,6 +157,7 @@ def _proofs(folder, session, lookup, rows):
     require(actions and all(a.get('acknowledged') is True for a in actions), '动作未确认')
     for label, a, b in (('select','preselect','selected'), ('create','options','created'),
                          ('stop','running','stopped'), ('clear_marker','reopened','cleared'),
+                         ('long_press','delete_row','delete_dialog'),
                          ('confirm_delete','delete_dialog','removed')):
         hits = [event for event in actions if event['action'] == label]
         require(len(hits) == 1, '关键动作缺失或重复')
@@ -167,6 +170,7 @@ def _proofs(folder, session, lookup, rows):
 
 def check(folder, *, running=False):
     task = read(folder/'task.json')
+    submission(task, folder)
     sessions = read(folder/'sessions.json')
     index = read(folder/'evidence.json')
     require(task['key'] == folder.name and task['profile'] == 'paired' and task['version'] == VERSION
@@ -177,7 +181,7 @@ def check(folder, *, running=False):
     require(payload['target'] == HOST and legacy.plan(rows) == program() == read(folder/'frozen.json')
             and sha(_get(folder,'frozen.json')) == task['plan_sha256'], '任务计划不符')
     (legacy._running if running else legacy._finished)(folder, task, rows)
-    require(all(task[k] == index[k] for k in ('key','profile','build','plan_sha256','apk_sha256'))
+    require(all(task[k] == index[k] for k in ('key','profile','build','plan_sha256','apk_sha256','submission_sha256','origin'))
             and index['bindings'] == [b for s in STAGES for b in queue.bindings(rows,s)]
             and index['files'] == {str(p.relative_to(folder)):sha(_get(p.parent,p.name))
                                    for s in STAGES for p in (folder/s).glob('*.json')}

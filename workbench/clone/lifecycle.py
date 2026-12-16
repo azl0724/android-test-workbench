@@ -107,14 +107,19 @@ def _assess(op, facts, token, base):
     if op == 'select':
         _expect(facts, 'fixture', base['fixture'], '测试夹具身份一致')
         _expect(facts, 'selected', True, '唯一测试夹具已选中')
+    if op == 'create' and base.get('paired'):
+        label = facts.get('clone')
+        if label not in ('ATW Probe', 'ATW Probe(1)', token) or label in base['inventory']:
+            raise Blocked('新增分身身份不明确')
+        base['label'] = label
     if op in ('create', 'visible', 'launch', 'write', 'restart', 'cleanup'):
-        _expect(facts, 'clone', token, '本次分身身份一致')
+        _expect(facts, 'clone', base.get('label', token), '本次分身身份一致')
     if op == 'create':
         _expect(facts, 'created', True, '创建已确认')
     if op == 'back':
         _expect(facts, 'home', True, '已返回首页')
     if op in ('visible', 'back'):
-        if _inventory(facts) != tuple(sorted((*base['inventory'], token))):
+        if _inventory(facts) != tuple(sorted((*base['inventory'], base.get('label', token)))):
             raise _Mismatch('新增项不是唯一测试分身或既有清单发生变化')
         return f'首页清单共 {len(base["inventory"]) + 1} 项，仅增加本轮测试分身'
     if op == 'restart':
@@ -144,23 +149,43 @@ def _proof(value):
     return value.copy()
 
 
-def _case(index):
+PAIRED_STEPS = (
+    '核对首页与任务清单，扫描安装前选择页，临时安装同一测试包并读取原应用空标记',
+    STEPS[1],
+    '比对完整清单和唯一新增应用，重新打开选择页并选择同一行',
+    '核实测试应用名称，点击一次克隆，核对创建回执与实际新增名称',
+    '再次独立采集首页，核对仅增加本轮创建的分身',
+    *STEPS[5:10],
+    '在新进程中清除本轮精确标记，仅删除该分身，核对任务、原应用及首页',
+)
+PAIRED_EXPECTED = (
+    '首页与任务基线可读，测试应用未预装，安装后原始标记为空',
+    *EXPECTED[1:10],
+    '本轮标记和分身已移除，原应用与清单已还原，临时包移除和会话关闭另核回执',
+)
+
+
+def _case(index, *, paired=False):
     conditions = {
         'home': '独占工作台会话，离线测试夹具和本轮新标记',
         'visible': '已尝试创建，仅按本轮标记读取清单核实归属',
         'cleanup': '仅清理已核实归属的本轮新增项',
     }
+    if paired:
+        conditions['visible'] = '本轮已收到创建回执，记录了唯一新增分身名称'
+    steps, expected = (PAIRED_STEPS, PAIRED_EXPECTED) if paired else (STEPS, EXPECTED)
     return dict(id=f'L{index+1:02}', module='分身全链路', label=CHAIN[index],
                 precondition=conditions.get(OPS[index], f'本轮 L{index:02} 已通过'),
-                steps=list(STEPS[:index+1]), expected=EXPECTED[index],
+                steps=list(steps[:index+1]), expected=expected[index],
                 runnable=False, status='blocked', reason='未执行', first=None, replay=None)
 
 
 def run(port, token: str, *, progress=None) -> list[dict]:
     """One pass only. A passed first observation is pending independent replay."""
     session = getattr(port, 'session', None)
-    cases = {op: _case(i) for i, op in enumerate(OPS)}
-    base, frames = {}, set()
+    paired = getattr(port, 'paired', False) is True
+    cases = {op: _case(i, paired=paired) for i, op in enumerate(OPS)}
+    base, frames = {'paired': paired}, set()
     creation_unknown = False
 
     def step(op):
@@ -197,7 +222,7 @@ def run(port, token: str, *, progress=None) -> list[dict]:
             facts = receipt.get('facts')
             if op == 'create' and isinstance(facts, dict) and (
                     facts.get('blocked') or facts.get('safe') is False or
-                    facts.get('created') is False or facts.get('clone', token) != token):
+                    facts.get('created') is False or (not paired and facts.get('clone', token) != token)):
                 creation_unknown = False
             if isinstance(facts, dict) and _text(facts.get('blocked')) and not (
                     receipt.get('before') and receipt.get('after')):
@@ -238,7 +263,7 @@ def run(port, token: str, *, progress=None) -> list[dict]:
     owned = False
     for op in OPS[:-1]:
         if not step(op):
-            if op == 'create' and creation_unknown:
+            if op == 'create' and creation_unknown and not paired:
                 # Never repeat create. Only an exact observed delta permits cleanup.
                 owned = step('visible')
             for later in list(cases.values())[OPS.index(op)+1:]:
