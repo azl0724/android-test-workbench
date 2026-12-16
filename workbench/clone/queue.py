@@ -280,10 +280,16 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def enqueue(root, key, profile='legacy', *, origin='cli'):
+def enqueue(root, key, profile='legacy', *, origin='cli', package=None):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
-    require(profile in ('legacy', 'paired'), '未知任务类型')
-    if profile == 'paired':
+    require(profile in ('legacy', 'paired', 'explore'), '未知任务类型')
+    explore = profile == 'explore'
+    if explore:
+        from . import exploration
+        exploration.validate(key, origin, package)
+    else:
+        require(package is None, '该模式不接受目标包名')
+    if profile != 'legacy':
         require((root/'device.lock').is_file() and not (root/'device.lock').is_symlink(), '非原工作台')
     queue = root / 'clone-v1'
     queue.mkdir(mode=0o700, exist_ok=True)
@@ -294,13 +300,18 @@ def enqueue(root, key, profile='legacy', *, origin='cli'):
             require(not folder.is_symlink(), '任务目录无效')
             prior = read(folder/'task.json')
             require(prior.get('profile', 'legacy') == profile, '任务类型冲突')
+            if explore:
+                require(prior['package'] == package and prior['origin'] == origin, '探索目标冲突')
             return prior
-        task = dict(key=key, build=build(), queued=time.time_ns(), status='queued', exit_code=2)
-        if profile == 'paired':
+        task = dict(key=key, queued=time.time_ns(), status='queued', exit_code=2)
+        if explore:
+            task.update(exploration.prepare(key, origin, package))
+        elif profile == 'paired':
             from .paired import prepare
             require(origin in ('cli','console'), '未知提交入口')
             task.update(prepare(), origin=origin)
         else:
+            task['build'] = build()
             rows = baseline.load(source(root))
         folder.mkdir(mode=0o700)
         if profile == 'legacy':
@@ -314,13 +325,13 @@ def enqueue(root, key, profile='legacy', *, origin='cli'):
 def work(root, *, only=None):
     queue = root/'clone-v1'
     require((root/'device.lock').is_file() and queue.is_dir() and not queue.is_symlink(), '非原工作台')
-    with exclusive(root/'device.lock'):
+    with exclusive(root/'device.lock') as lease:
         with exclusive(queue/'queue.lock'):
             tasks = []
             for pattern in ('*/task.json', 'exploration/*/task.json', 'clone-v1/*/task.json'):
                 for p in root.glob(pattern):
                     t = read(p)
-                    require(t.get('status') not in ('running','starting','stopping')
+                    require(t.get('status') not in ('running','starting','stopping') and not t.get('checking')
                             and t.get('cleanup') != 'unknown' and t.get('restored') is not False,
                             '其他任务运行中或清理未确认')
                     if p.parent.parent == queue and t['status']=='queued':
@@ -330,14 +341,20 @@ def work(root, *, only=None):
             require(path.parent.name == task['key'] and not path.parent.is_symlink()
                     and not path.is_symlink(), '任务路径不符')
             paired = task.get('profile') == 'paired'
+            explore = task.get('profile') == 'explore'
             if only is not None:
-                require(paired and task['key'] == only, '有更早的待执行任务')
-            if not paired:
+                require((paired or explore) and task['key'] == only, '有更早的待执行任务')
+            if explore:
+                require(only == task['key'], '探索任务须从工作台明确发起')
+            elif not paired:
                 ref = source(root)
                 rows = baseline.load(ref)
                 require(build() == task['build'], '排队后构建变化')
             task.update(status='running',started=now(),restored=True)
             put(path, task)
+        if explore:
+            from .exploration import execute_exploration
+            return execute_exploration(path.parent, task, lease)
         try:
             if paired:
                 from .paired import execute_pair

@@ -14,6 +14,12 @@ NAV = _NAV | set('帮助中心 关于我们 常见问题 更多信息 个人中�
     'open navigation drawer', 'more options', 'my profile', 'about us', 'navigation menu',
     'open menu', 'my account', 'view more', 'view all', 'all categories', 'release notes'}
 TIMER = re.compile(r'(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)|\b\d{10,}\b')
+CLOCK = re.compile(r'^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$')
+COUNTDOWN = re.compile(r'((?:倒计时|倒数|剩余|\bcountdown|\bremaining)\s*[:：]?\s*)'
+                       r'\d+(?=\s*(?:秒|s\b|seconds?\b))', re.I)
+PRIVATE = re.compile(r'[账帐][户号]|个人中心|个人信息|个人资料|用户中心|会员|钱包|收款|'
+                     r'私信|发消息|短信|转发|\b(?:accounts?|profiles?|billing|wallet|'
+                     r'payments?|messages?|sms|chat|checkout|subscription)\b', re.I)
 NOTICE = re.compile(r'出错|加载失败|请求失败|服务异常|网络异常|加载错误|something went wrong|failed to load|unexpected error', re.I)
 MUTABLE = re.compile('EditText|CheckBox|Switch|Toggle|SeekBar|RadioButton|RatingBar|Spinner|NumberPicker')
 KIND = re.compile(r'^(?:iv|tv|img|btn|icon|image|button|container|item|ic|layout|navigation|nav|tab|ll|rl|fl|icon|action|toolbar|view|menu item) | (?:btn|button|view|layout|icon|item|image|tab)$')
@@ -64,7 +70,27 @@ def label_of(node):
     return [x for key in ('text', 'content-desc') if (x := node.get(key, '').strip())]
 
 
-def interpret(xml, package, front):
+def _dynamic(text):
+    # A bare long number can be an item identity. Preserve it in the state.
+    return '#' if CLOCK.fullmatch(text) else COUNTDOWN.sub(r'\1#', text)
+
+
+def _restricted(node, package):
+    if (node.get('package') not in (None, '', package) or node.get('enabled') == 'false'
+            or any(node.get(k) == 'true' for k in ('checkable', 'password', 'long-clickable'))
+            or MUTABLE.search(node.get('class', ''))):
+        return True
+    fields = [node.get('resource-id', '').rsplit('/', 1)[-1], *label_of(node)]
+    tokens = ' '.join(map(_words, fields))
+    return any(pattern.search(tokens) for pattern in (AUTH, _RISK, RISK, PRIVATE))
+
+
+def navigation_view(xml, package, front):
+    """Only the console's generic explorer uses this policy, including live rechecks."""
+    return interpret(xml, package, front, navigation=True)
+
+
+def interpret(xml, package, front, *, navigation=False):
     base = _screen(xml, package)
     reason = base.barrier or ('前台已离开目标应用' if front != package else '')
     if reason:
@@ -84,17 +110,27 @@ def interpret(xml, package, front):
     visit(root)
     live = set(visible)
     labels = [s for n in visible for s in label_of(n)]
-    names = [TIMER.sub('#', x) for x in labels]
+    # Keep the original reader for exact replay of archived B-01 observations.
+    normalize = _dynamic if navigation else lambda text: TIMER.sub('#', text)
+    names = [normalize(x) for x in labels]
     shape = [(n.get('class'), n.get('resource-id'), n.get('clickable'),
               n.get('scrollable')) for n in visible]
     flags = [(n.get('enabled'), n.get('checked'), n.get('selected')) for n in visible]
     headings = [v for n in visible if re.search(r'(?:^|[_/])(?:title|heading|header)$',
                 n.get('resource-id', '')) and n.get('clickable') != 'true' for v in label_of(n)]
-    static = [TIMER.sub('#',n.get('text')) for n in visible if n.get('text') and
+    static = [normalize(n.get('text')) for n in visible if n.get('text') and
               n.get('clickable') != 'true' and n.get('password') != 'true' and
               'TextView' in n.get('class','')]
     title = (headings or static or names or ['未命名界面'])[0][:80]
-    page = signature([shape, [TIMER.sub('#', h) for h in headings[:1]]])
+    if navigation:
+        # Preserve parentage, node ownership of labels and control state. Never
+        # rewrite the XML or the raw selector used to locate a live element.
+        positions = {n: i for i, n in enumerate(visible)}
+        shape = [(*s, positions.get(parents.get(n))) for n, s in zip(visible, shape)]
+        flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(visible, flags)]
+        names = [tuple(normalize(n.get(k, '').strip()) for k in ('text', 'content-desc'))
+                 if n.get('password') != 'true' else () for n in visible]
+    page = signature([shape, [normalize(h) for h in headings[:1]]])
     state = signature([page, flags, names])
     combined = ' '.join(labels)
     notice = next((s[:90] for s in labels if NOTICE.search(s)), '')
@@ -105,6 +141,7 @@ def interpret(xml, package, front):
         return View(page, state, title, [], '登录、验证码或授权界面', notice)
 
     items = []
+    restricted = {n for n in live | set(parents.values()) if _restricted(n, package)} if navigation else set()
     for n in visible:
         tap = n.get('clickable') == 'true'
         scroll = n.get('scrollable') == 'true'
@@ -132,6 +169,13 @@ def interpret(xml, package, front):
         elif any(MUTABLE.search(c.get('class', '')) or c.get('checkable') == 'true' or
                  c.get('password') == 'true' for c in kids + ancestors):
             blocked = '需输入或可能修改选项'
+        # A sibling in the same list must not suppress safe navigation elsewhere.
+        # Within a single clickable region, child labels cannot waive a veto.
+        unsafe_parent = any(c in restricted for c in ancestors)
+        if navigation and (unsafe_parent or any(c in restricted for c in kids) or
+                           any(a.get('clickable') == 'true' and any(c in restricted for c in a.iter())
+                               for a in ancestors)):
+            blocked = blocked or '控件或关联区域可能涉及账号、授权或数据变更'
         if tap:
             nav = role(rid)
             if not local and nav in NAV:
@@ -159,6 +203,8 @@ def interpret(xml, package, front):
             items.append(dict(kind='back' if is_back else 'tap', label=label, selector=selector, reason=reason))
         if scroll:
             reason = '不可安全滚动' if n.get('enabled') != 'true' or MUTABLE.search(n.get('class','')) else ''
+            if unsafe_parent or n in restricted:
+                reason = '不可安全滚动'
             if not re.search('ScrollView|RecyclerView|ListView|GridView|LazyColumn', n.get('class','')):
                 reason = '滚动控件行为不明'
             items.append(dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason))

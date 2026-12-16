@@ -17,7 +17,8 @@ class Fake:
         self.fail = None
 
     def prepare(self):
-        return dict(scope=self.scope, old=self.live['old'], alias='sample')
+        return dict(scope=self.scope, old=self.live['old'], alias='sample',
+                    inode=[17, 21], original='frozen-service')
 
     def guard(self, role, state):
         m.check(not self.busy and self.live[role] == state[role], 'busy or reused')
@@ -208,6 +209,130 @@ class TestHandoff(unittest.TestCase):
         self.host.scope = 'other'
         with self.assertRaises(m.Hold):
             self.reopen().recover()
+
+    def test_checked_switch_preserves_prior_record_and_cannot_steal_live_handoff(self):
+        self.flow.start(lambda: None)
+        previous = self.record.read_bytes()
+        self.host.scope = 'approved-new-console'
+        before = list(self.host.history)
+        self.reopen().preflight()
+        self.assertEqual(self.host.history, before)
+        self.assertEqual(self.record.read_bytes(), previous)
+        self.assertEqual(list(self.root.iterdir()), [self.record])
+        current = self.reopen()
+        def during():
+            self.assertEqual(self.reopen().s['phase'], 'console')
+            with self.assertRaises(m.Hold):
+                self.reopen().preflight()
+        current.start(during)
+        saved = self.root/('handoff-restored-'+m.digest(previous)+'.json')
+        self.assertEqual(saved.read_bytes(), previous)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.reopen().s['scope'], self.host.scope)
+        self.reopen().recover()
+
+    def test_mismatched_original_or_archive_stops_before_signalling(self):
+        self.flow.start(lambda: None)
+        self.host.scope = 'next'
+        before = list(self.host.history)
+        original = self.record.read_bytes()
+        for field in ('inode', 'alias', 'original'):
+            changed = dict(self.host.prepare(), **{field: 'other'})
+            with patch.object(self.host, 'prepare', return_value=changed), self.assertRaises(m.Hold):
+                self.reopen().start(None)
+        backup = self.root/('handoff-restored-'+m.digest(original)+'.json')
+        m.atomic(backup, b'conflict')
+        with self.assertRaises(m.Hold):
+            self.reopen().start(None)
+        self.assertEqual(backup.read_bytes(), b'conflict')
+        self.assertEqual(self.host.history, before)
+        self.assertEqual(self.record.read_bytes(), original)
+
+    def test_preflight_on_desktop_does_not_switch_services_or_submit(self):
+        m.atomic(self.root/'paths.json', b'{}')
+        with patch.object(m, 'STORE', self.root), patch('builtins.input', return_value='4'), \
+                patch.object(m, 'Mac', return_value=self.host), patch.object(m, 'interact') as interact, \
+                patch.object(m.os, 'umask'), patch('builtins.print'):
+            m.main()
+        interact.assert_not_called()
+        self.assertEqual(self.host.history, [])
+        self.assertFalse((self.root/'handoff.json').exists())
+
+    def test_old_and_new_distribution_require_exact_approved_bytes(self):
+        paths = {name: self.root/name for name in m.PATHS}
+        for name in ('python', 'node', 'appium', 'adb'):
+            paths[name].write_bytes(b'local')
+        for folder in ('bundle', 'protected', 'dependencies', 'driver_deps', 'appium_home', 'modules'):
+            paths[folder].mkdir()
+            (paths[folder]/'sample').write_bytes(b'ok')
+        adb = paths['sdk']/'platform-tools/adb'
+        adb.parent.mkdir(parents=True)
+        adb.write_bytes(b'local')
+        source = paths['bundle']/'SOURCE_COMMIT'
+        source.write_text(m.BASE+'\n')
+        legacy = m.approved_bytes(paths)
+        m.verify_distribution(paths, legacy)
+        source.write_text('a'*40+'\n')
+        contract = paths['bundle']/'workbench/clone/contract.json'
+        contract.parent.mkdir(parents=True)
+        contract.write_bytes(m.canonical(dict(operator=dict(version=m.EXPLORER_VERSION))))
+        digests = m.approved_bytes(paths)
+        approved = dict(digests, source_commit='a'*40)
+        m.verify_distribution(paths, approved)
+        for bad in (legacy, digests, dict(approved, source_commit='b'*40),
+                    dict(approved, bundle=legacy['bundle']), dict(approved, sdk_adb=''),
+                    {'source_commit': 'a'*40}, dict(approved, additional_key='extra')):
+            with self.assertRaises(m.Hold):
+                m.verify_distribution(paths, bad)
+        for altered in (paths['node'], paths['bundle']/'sample', paths['protected']/'sample', adb):
+            saved = altered.read_bytes()
+            altered.write_bytes(b'other')
+            with self.assertRaises(m.Hold):
+                m.verify_distribution(paths, approved)
+            altered.write_bytes(saved)
+        for bad in ('a'*39, 'A'*40, 'g'*40, 'a'*41, m.OLD, m.BASE):
+            source.write_text(bad+'\n')
+            with self.assertRaises(m.Hold):
+                m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit=bad))
+        source.write_text('a'*40+'\n')
+        contract.write_bytes(m.canonical(dict(operator=dict(version='wrong'))))
+        with self.assertRaises(m.Hold):
+            m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
+
+    def test_exploration_requires_inactive_confirmed_matching_receipts(self):
+        self.disk_baseline()
+        key = 'ex-'+'a'*16
+        folder = self.root/'clone-v1'/key
+        folder.mkdir(parents=True)
+        task = dict(key=key, status='completed', profile='explore', cleanup='confirmed')
+        def api(t):
+            return dict(active=None, deepseek=True, tasks=[dict({'active':False}, **t)])
+        for status in ('completed', 'insufficient', 'failed', 'blocked', 'stopped'):
+            row = dict(task, status=status)
+            if status in ('blocked', 'stopped'):
+                row['cleanup'] = 'not_created'
+            m.atomic(folder/'task.json', m.canonical(row))
+            m.idle_queue(self.root)
+            m.drained(api(row), self.root)
+        for field, value in (('key', 'bad'), ('status', 'running'), ('status', 'queued'),
+                             ('active', True), ('checking', True), ('cleanup', 'unknown'),
+                             ('cleanup', None), ('cleanup', 'not_created'), ('restored', False),
+                             ('review_consent', True), ('deputy', {'status': 'pending'})):
+            row = dict(task, **{field:value})
+            m.atomic(folder/'task.json', m.canonical(row))
+            with self.subTest(field=field, value=value):
+                with self.assertRaises(m.Hold):
+                    m.idle_queue(self.root)
+                with self.assertRaises(m.Hold):
+                    m.drained(api(row))
+                with self.assertRaises(m.Hold):
+                    m.drained(api(task), self.root)
+        m.atomic(folder/'task.json', m.canonical(task))
+        with self.assertRaises(m.Hold):
+            m.drained(api(dict(task, status='failed')), self.root)
+        m.atomic(folder/'deputy-consent.json', b'{}')
+        with self.assertRaises(m.Hold):
+            m.idle_queue(self.root)
 
     def test_foreign_driver_link(self):
         dist = self.root/'dist'

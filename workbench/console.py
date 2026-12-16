@@ -1,5 +1,6 @@
-"""Loopback-only operator console for paired Clone App tasks."""
+"""One local queue for read-only discovery and paired Clone App runs."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,10 @@ import webbrowser
 from .clone import queue
 
 KEY = r'[A-Za-z0-9_-]{1,64}'
-OWN = r'ui-[0-9a-f]{16}'
+EXPLORE = r'ex-[0-9a-f]{16}'
+OWN = r'(?:ui|ex)-[0-9a-f]{16}'
+PACKAGE = r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+'
+DISCOVERY_EXPORTS = ('report.html', 'features.xlsx', 'cases.json')
 FRAME = r'frame-[0-9]{5}'
 EXPORTS = {
     'report.html': 'text/html; charset=utf-8',
@@ -83,11 +87,46 @@ def checked_receipt(folder, active):
     return dict(status='invalid')
 
 
+def exploration_snapshot(folder, task):
+    from .blind.report import stats
+    if not (re.fullmatch(EXPLORE, folder.name) and task.get('origin') == 'console'
+            and task.get('id') == folder.name and re.fullmatch(PACKAGE, task.get('package') or '')):
+        return None
+    result = {k: task.get(k) for k in FIELDS}
+    run = record(folder, 'run.json')
+    # No client needs raw labels, device IDs, selectors or session keys to poll progress.
+    counts = {}
+    try:
+        if run:
+            counts = stats(run)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    checking = bool(task.get('checking'))
+    if checking:
+        result.update(status='running', phase='核对证据', exit_code=None)
+    elif result['status'] == 'running':
+        result['phase'] = run.get('phase') or result['phase']
+    progress = {k: counts.get(k, 0) for k in ('pages', 'states', 'actions', 'depth', 'failed', 'uncovered')}
+    progress.update(matched=counts.get('passed', 0), end=counts.get('end', ''),
+                    entries=sum(progress[k] for k in ('failed', 'uncovered')) + counts.get('passed', 0))
+    names = set(os.listdir(folder))
+    frames = [f['name'] for f in run.get('frames', []) if isinstance(f, dict)
+              and re.fullmatch('frame-[0-9]{4,6}', f.get('name', ''))
+              and all(f['name'] + ext in names for ext in ('.png', '.xml'))]
+    artifacts = [n for n in DISCOVERY_EXPORTS if n in names and n in task.get('artifacts', {})
+                 and result['status'] in ('completed', 'failed', 'insufficient', 'blocked', 'stopped')]
+    return dict(result, key=folder.name, package=task['package'], checking=checking,
+                progress=progress, frames=frames, artifacts=artifacts,
+                error=task.get('error') or '', review_consent=False, deputy={})
+
+
 def snapshot(folder, active=False):
     key = folder.name
     if not re.fullmatch(KEY, key) or folder.parent.is_symlink() or folder.is_symlink():
         return None
     task = record(folder, 'task.json')
+    if task.get('profile') == 'explore' and task.get('key') == key:
+        return exploration_snapshot(folder, task)
     if task.get('profile') != 'paired' or task.get('key') != key:
         return None
     result = {k: task.get(k) for k in FIELDS}
@@ -147,7 +186,19 @@ class Console(ThreadingHTTPServer):
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
         return dict(tasks=rows, active=active, deepseek=self.deepseek)
 
-    def submit(self, retry, consent=False):
+    def stop_exploration(self, key):
+        with self.guard:
+            folder = self.folder / key
+            row = snapshot(folder)
+            if (self.active != key or not row or row['profile'] != 'explore'
+                    or row['status'] != 'running' or row['checking']):
+                return False
+            # Cooperative cancellation. The worker retains the lease until cleanup.
+            with (folder / 'stop').open('xb'):
+                pass
+            return True
+
+    def submit(self, retry, consent=False, *, package=None):
         if consent and (retry or not self.deepseek):
             return None
         with self.guard:
@@ -158,8 +209,14 @@ class Console(ThreadingHTTPServer):
                     return None
                 key = retry
                 row = snapshot(self.folder / key)
-                if not row or row['status'] != 'queued':
+                if not row or row['status'] != 'queued' or (
+                        retry.startswith('ex-') != (row['profile'] == 'explore')):
                     return None
+            elif package is not None:
+                key = 'ex-' + secrets.token_hex(8)
+                if consent or (self.folder / key).exists():
+                    return None
+                queue.enqueue(self.root, key, profile='explore', origin='console', package=package)
             else:
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
@@ -186,7 +243,7 @@ class Console(ThreadingHTTPServer):
             message = '未能执行，请核对前序任务、清理状态与工作台构建。'
         else:
             # queue.work has released both leases. Review cannot change the task verdict.
-            if self.deepseek:
+            if self.deepseek and not key.startswith('ex-'):
                 try:
                     folder = self.folder / key
                     saved = record(folder, 'task.json')
@@ -224,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
         self.send_header('Referrer-Policy', 'no-referrer')
         policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'; "
+        if not page and mime.startswith('text/html'):
+            policy += "img-src data:; "
         if page:
             policy += "connect-src 'self'; script-src 'nonce-%s'" % self.server.token
         else:
@@ -245,7 +304,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(True):
             return self.reply(403, {})
         retry = re.fullmatch('/api/retry/(' + OWN + ')', self.path)
-        if not retry and self.path != '/api/start':
+        stop = re.fullmatch('/api/stop/(' + EXPLORE + ')', self.path)
+        explore = self.path == '/api/explore'
+        if not (retry or stop or explore or self.path == '/api/start'):
             return self.reply(404, {})
         try:
             lengths = self.headers.get_all('Content-Length', ['0'])
@@ -253,8 +314,21 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             length = int(lengths[0])
             consent = False
-            if length:
-                if retry or self.headers.get_content_type() != 'application/json':
+            package = None
+            if explore:
+                if not length or self.headers.get_content_type() != 'application/json':
+                    raise ValueError
+                fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
+                if (not isinstance(fields, list) or len(fields) != 2 or
+                        not all(isinstance(pair, tuple) for pair in fields)):
+                    raise ValueError
+                body = dict(fields)
+                package = body.get('package')
+                if (body.get('consent') is not True or not isinstance(package, str)
+                        or len(package) > 255 or not re.fullmatch(PACKAGE, package)):
+                    raise ValueError
+            elif length:
+                if retry or stop or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
                 if fields not in ([('deputyConsent', True)], [('deputyConsent', False)]):
@@ -263,11 +337,15 @@ class Handler(BaseHTTPRequestHandler):
                 if type(consent) is not bool:
                     raise ValueError
         except (ValueError, TypeError, RecursionError):
-            return self.reply(400, dict(error='请核对本次复核选项。'))
+            return self.reply(400, dict(error='请核对包名与本次授权。' if explore else '请核对本次操作选项。'))
         if consent and not self.server.deepseek:
             return self.reply(403, dict(error='复核服务未启用。'))
         try:
-            key = self.server.submit(retry.group(1) if retry else None, consent)
+            if stop:
+                if self.server.stop_exploration(stop.group(1)):
+                    return self.reply(202, dict(key=stop.group(1), status='stopping'))
+                return self.reply(409, dict(error='探索已结束或尚未启动。'))
+            key = self.server.submit(retry.group(1) if retry else None, consent, package=package)
         except Exception:
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
@@ -290,6 +368,22 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 row = snapshot(folder)
                 mime = EXPORTS.get(name)
+                if row and row['profile'] == 'explore':
+                    if name in row['artifacts']:
+                        data = read_file(folder, name)
+                        if sha256(data).hexdigest() != record(folder, 'task.json')['artifacts'].get(name):
+                            return self.reply(409, dict(error='报告内容已变化，请核对本地证据。'))
+                    elif name.rsplit('.', 1)[0] in row['frames'] and name.endswith(('.png', '.xml')):
+                        stem, ext = name.rsplit('.', 1)
+                        data = read_file(folder, name)
+                        proof = next((f for f in record(folder, 'run.json').get('frames', [])
+                                      if f['name'] == stem), {})
+                        if sha256(data).hexdigest() != proof.get(ext):
+                            return self.reply(409, dict(error='原件内容已变化。'))
+                        mime = 'image/png' if ext == 'png' else 'text/plain; charset=utf-8'
+                    else:
+                        return self.reply(404, {})
+                    return self.reply(200, data, mime, name if mode == 'download' else None)
                 if row and re.fullmatch(FRAME + r'\.(png|xml)', name) and name[:-4] in row['frames']:
                     mime = 'image/png' if name.endswith('.png') else 'text/plain; charset=utf-8'
                 if (row and row['deputy'].get('status') == 'completed'
@@ -306,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Clone App 本机控制台')
+    parser = argparse.ArgumentParser(description='通用探索和 Clone App 双轮测试工作台')
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')

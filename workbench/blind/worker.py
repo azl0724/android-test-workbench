@@ -6,6 +6,7 @@ from pathlib import Path
 from .common import audit, manifest, put, read, require, sha
 from .device import Phone, release, now
 from .engine import Engine, Stopped, seal, load_sealed
+from .screen import interpret, navigation_view
 
 
 def execute(folder, owner):
@@ -23,7 +24,8 @@ def execute(folder, owner):
 
     def phase(name, plan=None):
         guard()
-        phone = Phone(folder, guard)
+        reader = navigation_view if task.get('profile') == 'explore' else interpret
+        phone = Phone(folder, guard, interpreter=reader)
         run['phase'] = name
         put(folder/'run.json', run)
         session = {'phase':name,'at':now(),'cleanup':'unknown'}

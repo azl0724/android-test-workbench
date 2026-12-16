@@ -3,24 +3,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="token" content="__TOKEN__">
-<title>分身测试工作台 · Clone App</title>
+<title>Android 测试工作台</title>
 <style>
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:#f3f5f8;color:#18263b;font:14px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
 header{background:#14263e;color:white}
-header div,main{width:min(1170px,94%);margin:auto}
+header div,main,nav{width:min(1170px,94%);margin:auto}
 header div,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header div{height:68px}header b{font-size:17px}header small{color:#bdd1e5}
 .logo{border:2px solid #63e2cd;width:21px;height:21px;border-radius:6px;box-shadow:4px 4px #14263e,6px 6px #63e2cd;margin:-6px 5px 0 0}
 #live{margin-left:auto;color:#83e8cf}
-main{padding:24px 0 56px;display:grid;grid-template-columns:310px minmax(0,1fr);gap:20px}
+nav{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:14px}
+nav button{background:transparent;color:#4b6077;padding:8px 14px;border:1px solid transparent}
+nav button[aria-pressed=true]{color:#056353;background:white;border-color:#a5cfc6;box-shadow:0 1px 3px #14263e10}
+nav button[aria-pressed=false]:hover{background:#e7edf2}
+#queueStatus{margin-left:auto;color:#465c74;font-size:13px}
+main{padding:15px 0 56px;display:grid;grid-template-columns:310px minmax(0,1fr);gap:20px}
 section{background:white;border:1px solid #dce2ea;box-shadow:0 3px 8px #22365704;border-radius:15px;padding:21px;margin-bottom:18px}
 h1,h2,h3,p{margin:0 0 10px}h1{font-size:23px;letter-spacing:-.4px}h2{font-size:17px}h3{font-size:15px;margin-top:20px}
 p,small,summary,#meta{color:#5b6c81}small{font-size:12px}
 button,a{font:inherit;cursor:pointer;color:#066858}
 button{border:0;border-radius:9px;background:#057664;color:white;padding:10px 15px;font-weight:600}
 button:hover{filter:brightness(.92)}button:disabled{background:#dbe3ea;color:#617389;cursor:default}
-#start,#retry{width:100%;margin-top:12px}input{accent-color:#057664}
+#start,#retry,#exploreStart{width:100%;margin-top:12px}input{accent-color:#057664}
+#package{width:100%;padding:10px;margin:5px 0;border:1px solid #9aaec0;border-radius:7px;font:14px ui-monospace,monospace}
+#package:focus{outline:2px solid #057664}
+#stop:enabled{color:#963714;background:#fff3e6}
+#stop{margin-top:10px}
+#history button{overflow-wrap:anywhere}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}
+#stats div{background:#f2f6f9;border-radius:9px;padding:12px;color:#475873}
+#stats b{display:block;font-size:21px;font-variant-numeric:tabular-nums;color:#14263e}
+#stats div:nth-child(6){background:#eaf7f2}
+#stats div:nth-child(6) b{color:#076856}
+#stats .warning b{color:#a3411b}
+#target{overflow-wrap:anywhere;margin:12px 0 0;font-size:15px}
+#end{color:#234b75}
 label{display:flex;align-items:baseline;gap:6px;margin-top:12px}
 .tag,#state{font:600 12px/24px system-ui;color:#196153;background:#e1f5ee;border-radius:6px;padding:1px 8px;display:inline-block}
 #history{overflow:auto;max-height:510px}
@@ -38,6 +57,8 @@ th{font-size:12px;color:#5a6b82;background:#f5f7fa}td:first-child,code{font:13px
 td:nth-last-child(-n+2){width:16%;white-space:nowrap}
 [data-s=passed]{color:#057664}[data-s=running]{color:#195cb6;font-weight:bold;background:#eef6ff}
 [data-s=blocked],[data-s=failed],#state[data-s=failed],#state[data-s=blocked]{color:#a3411b;background:#fff3e6}
+#state[data-s=insufficient],#state[data-s=stopped],#state[data-s=queued],#state[data-s=waiting]{background:#edf1f5;color:#475873}
+#state[data-s=running]{background:#edf5ff;color:#195cb6}
 summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #exports{display:flex;gap:10px;flex-wrap:wrap}
 #exports a{background:#eaf6f3;border-radius:7px;padding:6px 10px;text-decoration:none}
@@ -46,34 +67,65 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #scope,#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
 #review{overflow-wrap:anywhere}#review p{white-space:pre-wrap}
 #reviewMeta{font-size:13px;margin-top:8px}
+@media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.3　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.1　研发候选</small><span id="live">正在连接</span></div></header>
+<nav aria-label="测试模式">
+<button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
+<button id="exploreMode" aria-pressed="false">通用探索</button>
+<span id="queueStatus" role="status"></span>
+</nav>
 <main>
 <aside>
 <section>
+<div id="pairedForm">
 <span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
 <p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
 <p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
-<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作与本机采集范围</label>
+<label><input type="checkbox" id="consent" autocomplete="off">我有设备授权，并同意上述操作与本机采集范围</label>
 <p id="scope"></p>
 <label><input type="checkbox" id="deputyConsent" autocomplete="off" disabled>仅为本次新任务授权一次 DeepSeek 付费复核（可选）</label>
 <button id="start" disabled>开始配对测试</button>
+</div>
+<div id="exploreForm" hidden>
+<span class="tag">只读导航 · 本机设备</span>
+<h2 style="margin-top:10px">探索已安装的应用</h2>
+<p>工作台会启动应用，访问可识别的入口，滚动、返回并用新会话复测。跳过登录、支付、发送、数据修改及用途不明的操作。</p>
+<label for="package"><b>Android 应用包名</b></label>
+<input id="package" maxlength="255" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="填写完整包名" aria-describedby="packageHint">
+<small id="packageHint">包名通常由英文单词和点号组成，可从应用详情中查找。</small>
+<p style="margin-top:14px">截图和 XML 仅保存在本机，可能包含私密内容。运行期间请勿操作设备。本次不调用模型。</p>
+<label><input type="checkbox" id="exploreConsent" autocomplete="off">我有设备与应用授权，同意本次只读导航、复测和本机采集</label>
+<button id="exploreStart" disabled>开始探索</button>
+</div>
 <button id="retry" hidden disabled>重试当前排队任务</button>
 <div id="notice" role="alert"></div>
 </section>
-<section><h2>任务历史</h2><p>仅展示本机配对任务，成绩按单次任务计算。</p><div id="history"></div></section>
+<section><h2>任务历史</h2><p id="historyHint"></p><div id="history"></div></section>
 </aside>
 <div id="detail">
 <section>
-<div class="row"><h1>链路进度</h1><span id="state"></span></div>
+<div class="row"><h1 id="heading">链路进度</h1><span id="state" role="status"></span></div>
+<h2 id="target" hidden></h2>
 <div id="summary"></div>
 <div id="issue" role="status"></div>
+<div id="exploreProgress" hidden>
+<button id="stop" hidden disabled>停止本次探索</button>
+<div id="stats"></div>
+<p id="end"></p>
+<h2>怎样理解结果</h2>
+<p>探索最多深入 4 层，达到 100 次动作或 20 分钟即收尾。入口按来源状态、控件和动作去重，滚动和返回不计入入口。</p>
+<p>至少两个不同入口到达不同目标，且有一条路径深入两层，独立复测一致并确认清理后才算导航达标。<b>业务正确性仍未验证。</b></p>
+</div>
+<div id="pairedProgress">
 <div class="meters">
 <div>首轮 <b id="firstCount"></b><progress id="first" max="11" value="0"></progress></div>
 <div>独立复测 <b id="replayCount"></b><progress id="replay" max="11" value="0"></progress></div>
 </div>
 <table><thead><tr><th>ID</th><th>核验步骤</th><th>首轮</th><th>复测</th></tr></thead><tbody id="steps"></tbody></table>
+</div>
 <details><summary>任务与构建信息</summary><div id="meta"></div></details>
 </section>
 <section id="review">
@@ -91,38 +143,98 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 const $=id=>document.getElementById(id)
 const chain=["首页及基线","添加克隆","选择测试应用","创建测试分身","精确识别新增分身","启动本次分身","写入并回读测试标记","返回首页","原应用基线不变且没有分身标记","终止后确认停止，重开同一分身检查标记","仅删除本次分身并还原核对"]
 const labels={queued:'排队中',running:'执行中',verified:'已验证',passed:'通过',failed:'失败',blocked:'受阻',confirmed:'已确认',unknown:'未确认',not_created:'未创建',first:'首轮',replay:'独立复测',waiting:'待执行'}
+Object.assign(labels,{completed:'导航复测达标',insufficient:'导航证据不足',stopped:'已停止',stopping:'停止中',explore:'探索',discovery:'探索',retest:'独立复测'})
 const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
 const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
-let deepseek=false,tasks=[],selected='',busy=false,posting=false,online=false,epoch=0,last=''
+let deepseek=false,tasks=[],selected='',active='',posting=false,online=false,epoch=0,last='',stopping=''
+let exploring=location.hash==='#explore'
+const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
+const packageName=()=>$('package').value.trim()
+const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
+function clearConsent(){
+ for(const id of ['consent','deputyConsent','exploreConsent'])$(id).checked=false
+}
+function switchMode(next){
+ if(posting||exploring===next)return
+ exploring=next
+ clearConsent()
+ $('notice').textContent=''
+ window.history.replaceState(null,'',exploring?'#explore':'/')
+ selected=''
+ render()
+}
 function controls(){
- const t=tasks.find(t=>t.key===selected)
+ const t=visible().find(t=>t.key===selected)
+ const current=tasks.find(t=>t.key===active)
+ const busy=!!active||posting||!online
+ $('pairedMode').disabled=$('exploreMode').disabled=posting
+ $('package').disabled=posting
+ $('consent').disabled=$('exploreConsent').disabled=posting
+ const queued=tasks.filter(item=>item.status==='queued').length
+ $('queueStatus').textContent=!online?'等待本机连接':active?
+   '队列运行中 · '+(current?.profile==='explore'?'通用探索':'Clone App 双轮')+' · '+active:
+   queued?queued+' 项等待手动重试':'本机队列空闲'
  $('retry').hidden=!t?.retryable
- $('deputyConsent').disabled=!deepseek||posting||busy||!online
- $('retry').textContent=t?.review_consent&&deepseek?'重试排队任务（沿用付费复核授权）':'重试排队任务（不复核）'
- $('start').disabled=$('retry').disabled=busy||posting||!online||!$('consent').checked
+ $('deputyConsent').disabled=exploring||!deepseek||busy
+ $('retry').textContent=exploring?'重试选中的探索任务':t?.review_consent&&deepseek?'重试排队任务（沿用付费复核授权）':'重试排队任务（不复核）'
+ $('start').disabled=exploring||busy||!$('consent').checked
+ $('exploreStart').disabled=!exploring||busy||!validPackage()||!$('exploreConsent').checked
+ $('retry').disabled=!t?.retryable||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
+ if(t?.retryable&&exploring)$('exploreStart').disabled=true
+ $('stop').hidden=!(exploring&&t&&active===t.key&&t.status==='running'&&!t.checking)
+ $('stop').disabled=$('stop').hidden||posting||!online||stopping===selected
+ $('stop').textContent=stopping===selected?'已请求停止，等待清理':'停止本次探索'
+ $('packageHint').textContent=packageName()&&!validPackage()?'请填写至少两段，用点号分隔，每段以英文字母开头。':'包名通常由英文单词和点号组成，可从应用详情中查找。'
+}
+function renderExplore(t,p){
+ const stats=[['已见页面','pages'],['页面状态','states'],['发现入口','entries'],['最深层级','depth'],
+   ['探索动作','actions'],['复测一致','matched'],['复测失败','failed'],['未覆盖','uncovered']]
+ $('stats').replaceChildren(...stats.map(([title,key])=>{
+   const box=node('div',title)
+   box.append(node('b',p[key]??'—'))
+   if(key==='failed'&&p[key]>0)box.className='warning'
+   return box
+ }))
+ $('end').textContent=p.end&&p.end!==t.error?'探索结束原因　'+p.end:''
 }
 function render(){
+ const rows=visible()
+ if(!rows.some(t=>t.key===selected))selected=rows.find(t=>t.key===active)?.key||rows[0]?.key||''
  controls()
- const signature=JSON.stringify([tasks,selected,deepseek])
+ const signature=JSON.stringify([rows,selected,deepseek,exploring])
  if(last===signature)return
- const t=tasks.find(t=>t.key===selected)||{}
- $('history').replaceChildren(...tasks.map(item=>{
+ const t=rows.find(t=>t.key===selected)||{}
+ $('pairedMode').setAttribute('aria-pressed',!exploring)
+ $('exploreMode').setAttribute('aria-pressed',exploring)
+ $('pairedForm').hidden=$('pairedProgress').hidden=$('review').hidden=exploring
+ $('exploreForm').hidden=$('exploreProgress').hidden=!exploring
+ $('heading').textContent=exploring?'探索进度':'链路进度'
+ $('historyHint').textContent=exploring?'只显示本机通用探索任务。':'仅展示本机配对任务，成绩按单次任务计算。'
+ $('history').replaceChildren(...rows.map(item=>{
    const button=node('button',item.key)
    button.prepend(node('span',label(item.status)))
+   if(exploring)button.append(node('small',item.package))
    button.append(node('small',item.queued?new Date(item.queued/1e6).toLocaleString('zh-CN'):''))
    button.setAttribute('aria-current',item===t)
-   button.onclick=()=>{selected=item.key;$('notice').textContent='';render()}
+   button.onclick=()=>{if(!posting){selected=item.key;clearConsent();$('notice').textContent='';render()}}
    return button
  }))
- if(!tasks.length)$('history').textContent='暂无任务'
+ if(!rows.length)$('history').textContent='暂无任务'
  const p=t.progress||{},counts=p.counts||{}
  $('state').textContent=label(t.status||'waiting')
  $('state').dataset.s=t.status||''
- $('summary').textContent=t.key?[t.key,label(t.phase||p.stage),p.step||'',(p.frames??t.frames.length)+' 帧',
-   '还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.restored===false?'否':'待确认'),'清理 '+label(t.cleanup),
-   '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):'确认左侧操作范围后即可开始测试'
- $('issue').textContent=[t.message,t.error,t.retryable?'请先确认前序任务已完成，再手动重试。':'',
+ $('target').hidden=!exploring||!t.package
+ $('target').textContent=t.package||''
+ $('summary').textContent=t.key?[t.key,(t.phase||p.stage)?label(t.phase||p.stage):'',p.step||'',(p.frames??t.frames?.length??0)+' 帧',
+   exploring?'':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.restored===false?'否':'待确认'),
+   t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
+   '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
+   exploring?'填写已安装应用的包名，确认授权后开始探索。':'确认操作范围后即可开始测试'
+ const retryTip=exploring?'核对前序任务已结束，输入选中任务的同一包名并确认授权后重试。':'请先确认前序任务已完成，再手动重试。'
+ $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
+   t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
    !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?'尚未确认安全还原，请人工核查。':''].filter(Boolean).join(' ')
+ if(exploring)renderExplore(t,p)
  const stages=['first','replay']
  for(const stage of stages){
    $(stage).value=counts[stage]||0
@@ -140,7 +252,9 @@ function render(){
    }
    return tr
  }))
- $('meta').replaceChildren(...[['任务',t.key],['开始',t.started],['结束',t.ended],['提交',t.revision],['构建',t.build],['APK SHA-256',t.apk_sha256]].map(([k,v])=>node('div',k+'　'+(v||'—'))))
+ const metadata=[['任务',t.key],['开始',t.started],['结束',t.ended],['提交',t.revision],['构建',t.build]]
+ if(!exploring)metadata.push(['APK SHA-256',t.apk_sha256])
+ $('meta').replaceChildren(...metadata.map(([k,v])=>node('div',k+'　'+(v||'—'))))
  function link(name,title,download=false){
    const a=node('a',title)
    a.href=(download?'/download/':'/files/')+t.key+'/'+name
@@ -171,7 +285,8 @@ function render(){
    ['输入 SHA-256',d.input_sha256],['输出 SHA-256',d.output_sha256]
  ].map(([k,v])=>node('div',k+'　'+(v??'—'))))
  const files=t.artifacts||[]
- $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+name,true)))
+ const descriptions={'features.xlsx':'功能需求表','cases.json':'复测用例','report.html':'测试报告'}
+ $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+(descriptions[name]?descriptions[name]+' · ':'')+name,true)))
  if(files.includes('report.html'))$('exports').prepend(link('report.html','查看报告 ↗'))
  if(!files.length)$('exports').textContent='任务生成报告后可在此查看和下载。'
  $('frameTitle').textContent='配套截图与界面结构（'+(t.frames||[]).length+'）'
@@ -192,8 +307,8 @@ async function refresh(){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(request!==epoch)return
-   deepseek=!!data.deepseek;tasks=data.tasks;busy=!!data.active;online=true
-   if(!tasks.some(t=>t.key===selected))selected=tasks[0]?.key||''
+   deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;online=true
+   if(stopping!==active)stopping=''
    render()
    $('live').textContent='● 本机在线'
    document.body.dataset.ready='true'
@@ -203,27 +318,41 @@ async function refresh(){
  }
 }
 async function submit(path){
- posting=true;controls();$('notice').textContent=''
+ if(posting||!online)return
+ posting=true;epoch++;controls();$('notice').textContent=''
  try{
    const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
    const options={method:'POST',headers}
-   if(path==='/api/start'){
+   if(path==='/api/explore'){
+     headers['Content-Type']='application/json'
+     options.body=JSON.stringify({package:packageName(),consent:$('exploreConsent').checked})
+   }else if(path==='/api/start'){
      headers['Content-Type']='application/json'
      options.body=JSON.stringify({deputyConsent:deepseek&&$('deputyConsent').checked})
    }
-   $('deputyConsent').checked=false
+   clearConsent()
    const res=await fetch(path,options)
    const data=await res.json()
-   if(res.ok){selected=data.key;$('consent').checked=false}
+   if(res.ok){
+     if(path.startsWith('/api/stop/'))stopping=selected
+     else selected=data.key
+   }
    else $('notice').textContent=data.error||'提交被拒绝，请刷新页面。'
  }catch{$('notice').textContent='连接中断，请核对历史记录后再操作。'}
  await refresh()
  posting=false;controls()
 }
-$('deputyConsent').checked=false
+clearConsent()
+$('pairedMode').onclick=()=>switchMode(false)
+$('exploreMode').onclick=()=>switchMode(true)
+$('package').oninput=()=>{clearConsent();controls()}
+$('exploreConsent').onchange=controls
+$('exploreStart').onclick=()=>submit('/api/explore')
+$('stop').onclick=()=>submit('/api/stop/'+selected)
 $('consent').onchange=controls
 $('start').onclick=()=>submit('/api/start')
 $('retry').onclick=()=>submit('/api/retry/'+selected)
+render()
 async function poll(){if(!posting)await refresh();setTimeout(poll,1500)}
 poll()
 </script>

@@ -12,6 +12,10 @@ class Stopped(BaseException):
     pass
 
 
+class UnknownAction(RuntimeError):
+    """The driver cannot establish whether the last command took effect."""
+
+
 def blank():
     return dict(frames=[], events=[], entries=[], states={}, end='', sessions=[],
                 actions=0, depth=0, phase='准备', elapsed=0)
@@ -56,6 +60,7 @@ class Engine:
         self.current = self.frame = None
         self.start = time.monotonic()
         self.times = {}
+        self.scrolled = set()
         self.exploring = False
 
     def save(self):
@@ -106,8 +111,11 @@ class Engine:
             self.run['actions'] += 1
         try:
             self.phone.operate(op, self.current)
-        except Exception as exc:
-            event['error'] = str(exc)[:240]
+        except Exception:
+            # Even a timeout with an empty error string must stop discovery AND
+            # replay. A later frame cannot substitute for an action receipt.
+            event['error'] = self.run['end'] = '动作结果未知，停止派发'
+            raise UnknownAction(event['error']) from None
         finally:
             try:
                 self.capture(kind == 'launch')
@@ -115,31 +123,34 @@ class Engine:
                              barrier=self.current.barrier, notice=self.current.notice)
             finally:
                 self.save()
+        if kind == 'scroll' and event['source'] != event['target']:
+            self.scrolled.add(event['target'])
         return event
 
     def follow(self, path, stage):
-        event = self.move('launch', stage, refresh=True)
+        self.move('launch', stage, refresh=True)
         for step in path:
-            if event.get('error') or self.current.barrier:
+            if self.current.barrier:
                 break
             if self.current.state != step['source']:
                 return '来源状态与首次观察不符'
             matches = [e for e in self.current.choices if e == step['entry'] and not e['reason']]
             if len(matches) != 1:
                 return '定位失败或安全条件已改变'
-            event = self.move(matches[0], stage)
-            if event.get('error') or self.current.barrier:
+            self.move(matches[0], stage)
+            if self.current.barrier:
                 break
             if self.current.state != step['target']:
                 return '实际状态与冻结预期不符'
-        return event.get('error') or self.current.barrier
+        return self.current.barrier
 
     def restore(self, state, path):
         if self.current.state == state and not self.current.barrier:
             return ''
-        if not self.current.barrier:
-            event = self.move('back', '返回')
-            if not event.get('error') and self.current.state == state and not self.current.barrier:
+        # Back is not an inverse scroll. Relaunch and check every known edge.
+        if not self.current.barrier and self.current.state not in self.scrolled:
+            self.move('back', '返回')
+            if self.current.state == state and not self.current.barrier:
                 return ''
         why = self.follow(path, '重访')
         return why or ('' if self.current.state == state else '无法重访来源状态')
@@ -184,12 +195,19 @@ class Engine:
             if e not in self.current.choices:
                 row.update(status='blocked', reason='控件已变化')
                 continue
-            event = self.move(e, '探索')
+            try:
+                event = self.move(e, '探索')
+            except UnknownAction as exc:
+                event = self.run['events'][-1]
+                row.update(status='blocked', reason=str(exc), proof=[event['before'], event['after']],
+                           to=self.current.state, observed=self.current.title)
+                row['path'][-1]['target'] = self.current.state
+                raise
             dest = self.current
             row.update(proof=[event['before'], event['after']], to=dest.state, observed=dest.title)
             row['path'][-1]['target'] = dest.state
-            if event.get('error') or dest.barrier:
-                row.update(status='blocked', reason=dest.barrier or event['error'])
+            if dest.barrier:
+                row.update(status='blocked', reason=dest.barrier)
             elif src.state == dest.state:
                 row.update(status='unchanged', reason='未观察到可验证的状态变化')
             elif dest.state in {s['source'] for s in path}:
@@ -204,9 +222,9 @@ class Engine:
         self.start = time.monotonic()
         self.run['phase'] = '探索'
         try:
-            e = self.move('launch', '探索', refresh=True)
-            if e.get('error') or self.current.barrier:
-                self.run['end'] = '首屏受阻 · '+(e.get('error') or self.current.barrier)
+            self.move('launch', '探索', refresh=True)
+            if self.current.barrier:
+                self.run['end'] = '首屏受阻 · '+self.current.barrier
             else:
                 self.walk([])
                 self.run['end'] = '候选耗尽'
@@ -220,6 +238,8 @@ class Engine:
             self.exploring = False
 
     def replay(self, plan):
+        require(plan == load_sealed(self.folder, self.run['plan_sha256']) and
+                plan['cases'] == cases_from(feature_rows(self.run)), '复测计划与探索结果不符')
         self.run['phase'] = '独立复测'
         by_id = {r['id']: r for r in feature_rows(self.run)}
         for test in plan['cases']:
@@ -228,12 +248,19 @@ class Engine:
             self.guard()
             row = by_id[test['feature']]
             start = len(self.run['events'])
-            why = self.follow(test['path'], test['id'])
+            failure = None
+            try:
+                why = self.follow(test['path'], test['id'])
+            except UnknownAction as exc:
+                failure, why = exc, str(exc)
             matches = bool(not why and self.current.state == test['target'] and
                            len(self.run['events']) == start+1+len(test['path']))
-            row['replay'] = dict(status='passed' if matches else 'blocked' if self.current.barrier else 'failed',
+            blocked = failure or self.current.barrier
+            row['replay'] = dict(status='passed' if matches else 'blocked' if blocked else 'failed',
                                  expected=test['target'], actual=self.current.state,
                                  observed=self.current.title, reason=why or '',
                                  proof=[k for e in self.run['events'][start:] for k in
                                         (e['before'], e['after'])])
             self.save()
+            if failure:
+                raise failure

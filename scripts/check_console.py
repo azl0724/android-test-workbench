@@ -50,7 +50,8 @@ def check_page(tmp):
     ], timeout=45)
     page = Page()
     page.feed(result.decode())
-    required = {"consent", "deputyConsent", "reviewStatus", "start", "history", "steps", "detail", "retry"}
+    required = {"consent", "deputyConsent", "reviewStatus", "start", "history", "steps", "detail", "retry",
+                "pairedMode", "exploreMode", "package", "exploreConsent", "exploreStart", "stop", "stats"}
     if not page.ready or page.rows != 11 or not required <= page.ids:
         raise SystemExit(f"Console ready={page.ready}, steps={page.rows}, missing={required - page.ids}")
     print("Chrome rendered the empty queue and 11 steps")
@@ -90,9 +91,12 @@ def click_through(tmp, root):
         def test(script):
             return call(base+'/execute/sync', {'script':'return '+script, 'args':[]})
 
-        def click(selector):
+        def element(selector):
             by = call(base+'/element', {'using':'css selector', 'value':selector})
-            call(base+'/element/'+by['element-6066-11e4-a52e-4f735466cecf']+'/click', {})
+            return base+'/element/'+by['element-6066-11e4-a52e-4f735466cecf']
+
+        def click(selector):
+            call(element(selector)+'/click', {})
 
         try:
             call(base+'/url', {'url':'http://127.0.0.1:18765/'})
@@ -111,9 +115,10 @@ def click_through(tmp, root):
             assert test('!document.querySelector("#deputyConsent").checked')
             call(base+'/refresh', {})
             wait(lambda: test('!!document.querySelector("#exports a[target]")'))
+            console_window = call(base+'/window')
             click('#exports a[target]')
             wait(lambda: len(call(base+'/window/handles')) == 2)
-            other = next(w for w in call(base+'/window/handles') if w != call(base+'/window'))
+            other = next(w for w in call(base+'/window/handles') if w != console_window)
             call(base+'/window', {'handle':other})
             wait(lambda: test('document.querySelectorAll("article").length === 11'))
             assert test('document.body.innerText.includes("缺少原工作台设备绑定")')
@@ -128,6 +133,52 @@ def click_through(tmp, root):
             assert review['error'] == '离线自检，未读取模型配置或发送请求'
             print("Chrome opted in per task. Offline transport. No configuration lookup or request.")
             print("Chrome clicked start, observed one blocked task, refreshed, opened all 11 report rows.")
+            call(base+'/window', {'handle':console_window})
+            click('#deputyConsent')
+            click('#consent')
+            click('#exploreMode')
+            assert test('!document.querySelector("#consent").checked && !document.querySelector("#deputyConsent").checked')
+            assert test('document.querySelector("#review").hidden && !document.querySelector("#package").value')
+            assert test('document.querySelectorAll("#history button").length === 0')
+            assert test('document.querySelector("#exploreStart").disabled')
+            click('#exploreConsent')
+            assert test('document.querySelector("#exploreStart").disabled')
+            package = 'org.example.offline'
+            call(element('#package')+'/value', {'text':package})
+            assert test('!document.querySelector("#exploreConsent").checked && document.querySelector("#exploreStart").disabled')
+            click('#exploreConsent')
+            click('#exploreStart')
+            wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            assert test('document.querySelector("#issue").innerText.includes("缺少原工作台设备绑定")')
+            assert test('document.querySelector("#target").textContent') == package
+            assert test('document.querySelector("#stop").hidden')
+            assert test('document.querySelectorAll("#history button").length === 1')
+            assert test('document.querySelectorAll("#stats b").length === 8')
+            assert test('document.querySelectorAll("#exports a[download]").length === 3')
+            click('#exports a[target]')
+            wait(lambda: len(call(base+'/window/handles')) == 3)
+            discovery = next(w for w in call(base+'/window/handles') if w not in (console_window, other))
+            call(base+'/window', {'handle':discovery})
+            wait(lambda: test('document.body.innerText.includes("org.example.offline")'))
+            assert test('document.body.innerText.includes("缺少原工作台设备绑定")')
+            call(base+'/window', {'handle':console_window})
+            call(base+'/refresh', {})
+            wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            assert test('document.querySelector("#target").textContent') == package
+            assert test('!document.querySelector("#exploreConsent").checked')
+            click('#pairedMode')
+            assert test('document.querySelectorAll("#history button").length === 1')
+            assert test('document.querySelectorAll("#steps tr").length === 11')
+            assert test('!document.querySelector("#consent").checked && !document.querySelector("#deputyConsent").checked')
+            explore_task, = (root/'clone-v1').glob('ex-*/task.json')
+            rec = json.loads(explore_task.read_bytes())
+            assert rec['profile'] == 'explore' and rec['origin'] == 'console'
+            assert rec['status'] == 'blocked' and rec['exit_code'] == 2
+            assert all(not (explore_task.parent/f).exists() for f in
+                       ('deputy-consent.json', 'deputy.json', 'session.private.json'))
+            assert len(list((root/'clone-v1').glob('*/task.json'))) == 2
+            print("Chrome entered the package and submitted one read-only exploration. "
+                  "The two histories and consents stayed separate across reload.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
             with urlopen(Request('http://127.0.0.1:18766'+base, method='DELETE'), timeout=10):

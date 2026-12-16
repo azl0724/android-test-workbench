@@ -15,6 +15,7 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
+EXPLORER_VERSION = '0.3.0-preview.1'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
 BUILD = 'c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98'
 HOME = Path.home()
@@ -149,6 +150,18 @@ def historical_exit(marker):
                                           'Got response with status 200'))
 
 
+def exploration_ended(task, key):
+    check(re.fullmatch('ex-[a-f0-9]{16}', key) and task.get('key') == key
+          and task.get('profile') == 'explore'
+          and task.get('status') in {'completed', 'insufficient', 'stopped', 'failed', 'blocked'}
+          and task.get('checking', False) is False and task.get('active', False) is False
+          and task.get('restored', True) is True
+          and (task.get('cleanup') == 'confirmed' or
+               (task.get('cleanup') == 'not_created' and task['status'] in ('blocked', 'stopped')))
+          and not task.get('review_consent') and not task.get('deputy'),
+          '通用探索未结束或清理未确认')
+
+
 def idle_queue(root):
     seen = False
     for parent in (root, root/'exploration', root/'clone-v1'):
@@ -166,6 +179,11 @@ def idle_queue(root):
                 continue
             task = read(path)
             seen |= parent == root/'exploration'
+            if parent == root/'clone-v1' and (task.get('profile') == 'explore'
+                                              or re.fullmatch('ex-[a-f0-9]{16}', folder.name)):
+                exploration_ended(task, folder.name)
+                check(not any(os.path.lexists(folder/name) for name in ('deputy-consent.json', 'deputy.json')),
+                      '通用探索出现非预期委派')
             check(task.get('status') in {'completed', 'finished', 'verified', 'failed', 'blocked',
                                          'stopped', 'insufficient', 'passed'}
                   and task.get('cleanup') in (None, 'confirmed', 'not_created')
@@ -286,6 +304,15 @@ def get(port, path='/api/tasks'):
 def drained(data, root=None):
     check(data['active'] is None and data['deepseek'] is True, '控制台忙')
     for task in data['tasks']:
+        if task.get('profile') == 'explore':
+            check(task.get('active') is False, '通用探索活动状态未知')
+            exploration_ended(task, task['key'])
+            if root:
+                saved = read(root/'clone-v1'/task['key']/'task.json')
+                exploration_ended(saved, task['key'])
+                check(all(saved[k] == task[k] for k in ('status', 'cleanup')),
+                      '通用探索终态不一致')
+            continue
         ended_on_disk = False
         if root and task['deputy'].get('status') == 'invalid':
             check(re.fullmatch('ui-[a-f0-9]{16}', task['key']), '任务编号异常')
@@ -319,6 +346,24 @@ def approved_bytes(p):
     for k in bases:
         pins[k] = inventory(p[k], allowed)
     return pins
+
+
+def verify_distribution(p, approval):
+    """Compare an independently approved source and all distribution bytes."""
+    source = p['bundle']/'SOURCE_COMMIT'
+    regular(source)
+    commit = source.read_text('ascii').strip()
+    if 'source_commit' in approval:
+        check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
+              and approval['source_commit'] == commit, '新版提交与核准记录不符')
+        contract = read(p['bundle']/'workbench/clone/contract.json')
+        check(contract['operator']['version'] == EXPLORER_VERSION, '新版发行版本不符')
+    else:
+        check(commit == BASE, '缺少新版独立核准记录')
+    pins = approved_bytes(p)
+    if commit != BASE:
+        pins['source_commit'] = commit
+    check(pins == approval, '独立核准摘要不匹配')
 
 
 def exclusive_owner(lock, pid, rows):
@@ -362,15 +407,13 @@ class Mac:
     def verify(self):
         p = self.p
         check(read(p['approval'], True) == self.pins, '核准记录已变更')
-        check((p['bundle']/'SOURCE_COMMIT').read_text().strip() == BASE and
-              p['driver'].is_relative_to(p['protected']) and p['driver'].name == 'index.js'
+        check(p['driver'].is_relative_to(p['protected']) and p['driver'].name == 'index.js'
               and (p['appium_home']/'node_modules/appium-uiautomator2-driver/build/lib/index.js')
               .samefile(p['driver'])
               and any(p['appium'].is_relative_to(p[k]) for k in ('dependencies', 'modules'))
               and p['appium'].is_file() and p['driver'].is_file()
               and (p['sdk']/'platform-tools/adb').is_file(), '发行物不匹配')
-        pins = approved_bytes(p)
-        check(pins == self.pins, '独立核准摘要不匹配')
+        verify_distribution(p, self.pins)
         folder = p['frozen']/'workbench'
         files = [*(folder/'blind').glob('*.py'), folder/'blind/index.html',
                  folder/'blind/policy.json', folder/'__init__.py', folder/'explore.py']
@@ -678,9 +721,30 @@ class Handoff:
             self.launch('old')
         check(s['phase'] == 'restored', '未决交接，先人工对账，勿重复启动')
 
-    def start(self, interact):
+    def preflight(self):
         check(self.s['phase'] in ('new', 'restored'), '已有交接，请选择恢复')
-        self.s = self.host.prepare()
+        current = self.host.prepare()
+        if self.s['phase'] == 'restored':
+            # A new bundle changes scope. Only the same, freshly checked original
+            # service may be handed off after a previous completed handoff.
+            check(read(self.path, True) == self.s and all(
+                self.s.get(k) == current[k] for k in ('inode', 'alias', 'original')),
+                '上次记录、原锁或冻结登记已变化')
+        else:
+            check(not os.path.lexists(self.path), '已有交接记录')
+        return current
+
+    def start(self, interact):
+        current = self.preflight()
+        if self.s['phase'] == 'restored':
+            previous = self.path.read_bytes()
+            backup = self.path.with_name('handoff-restored-' + digest(previous) + '.json')
+            if os.path.lexists(backup):
+                regular(backup, True)
+                check(backup.read_bytes() == previous, '上次交接存档不符')
+            else:
+                atomic(backup, previous)
+        self.s = current
         self.s.update(previous=self.s['old'][0], log=os.urandom(16).hex()+'.log')
         self.stop('old')
         try:
@@ -699,8 +763,8 @@ def interact():
 
 def main():
     os.umask(0o077)
-    choice = input('1 仅看本地报告（只读）  2 准备测试（临停旧服务）  3 核对并恢复  其他退出：')
-    if choice not in ('1', '2', '3'):
+    choice = input('1 仅看本地报告  2 准备测试（临停旧服务）  3 核对并恢复  4 仅预检  其他退出：')
+    if choice not in ('1', '2', '3', '4'):
         return
     s = STORE.lstat()
     check(STORE.resolve() == STORE and stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid()
@@ -715,6 +779,10 @@ def main():
     with os.fdopen(os.open(STORE/'launcher.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'w') as gate:
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
         flow = Handoff(Mac(paths), STORE/'handoff.json')
+        if choice == '4':
+            flow.preflight()
+            print('发行物、原服务、队列与锁已核实。未启动测试或切换服务。')
+            return
         if choice == '2':
             check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
             flow.start(interact)

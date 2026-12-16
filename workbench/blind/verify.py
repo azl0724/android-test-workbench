@@ -2,19 +2,165 @@
 import base64
 import json
 from pathlib import Path
+import re
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import read, require, sha, manifest
 from .engine import feature_rows, load_sealed, cases_from
-from .report import stats, row_values, HEADER
+from .report import stats, row_values, HEADER, navigation_result, render_html
+from .screen import navigation_view
+
+
+def _check_submission(folder, task):
+    require(set(task['artifacts']) == {'features.xlsx', 'cases.json', 'report.html',
+            'run.json', 'frozen.json', 'inputs.json'} and not folder.is_symlink() and
+            all(not p.is_symlink() and (not p.is_file() or p.stat().st_nlink == 1)
+                for p in folder.iterdir()), '任务文件不完整或存在链接')
+    data = (folder / 'submission.json').read_bytes()
+    receipt = json.loads(data)
+    require(sha(data) == task['submission_sha256'] and receipt['status'] == 'queued' and
+            all(task[k] == receipt[k] for k in ('key', 'id', 'package', 'origin', 'profile',
+                'revision', 'commit', 'queued', 'build', 'operator_sha256', 'manifest', 'retest_of')),
+            '探索任务与排队回执不一致')
+    require(task['profile'] == 'explore' and re.fullmatch(r'ex-[0-9a-f]{16}', folder.name)
+            and task['id'] == task['key'] == folder.name and task['origin'] == 'console'
+            and task['retest_of'] is None and task['build'] == task['manifest']['build']
+            and task['package'] == task['target']['package'] and task['revision'] == task['commit'],
+            '探索任务与目标不符')
+    require(task['worker_exit'] == 0 and read(folder/'session.private.json').get('closed') is True
+            and not (folder/'stop').exists(), '探索进程或会话未正常结束')
+
+
+def _check_frames(folder, task, run):
+    names = ['frame-%04d' % n for n in range(1, len(run['frames'])+1)]
+    require(names and [f['name'] for f in run['frames']] == names and
+            {p.name for p in folder.iterdir() if p.suffix in ('.png', '.xml')} ==
+            {k+ext for k in names for ext in ('.png', '.xml')}, '帧编号或数量异常')
+    views = {}
+    for frame in run['frames']:
+        key = frame['name']
+        xml = (folder/(key+'.xml')).read_bytes()
+        png = (folder/(key+'.png')).read_bytes()
+        require(sha(xml) == frame['xml'] and sha(png) == frame['png'] and
+                png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '现场证据未匹配')
+        view = navigation_view(xml.decode('utf-8'), task['package'], frame['front'])
+        require(all(getattr(view, field) == frame[field]
+                    for field in ('page', 'state', 'title', 'barrier', 'notice')), 'XML 与状态不符')
+        views[key] = view
+
+    # A launch always refreshes the source. All other events continue the same trace.
+    cursor = 0
+    receipts = read(folder/'actions.json')
+    require(len(receipts) == len(run['events']), '动作回执数量不符')
+    for event, receipt in zip(run['events'], receipts):
+        require(event['kind'] == receipt['action'] and not event.get('error') and
+                receipt.get('acknowledged') is True and receipt.get('sent_at') and
+                receipt.get('ended_at'), '缺少已确认的设备动作')
+        if event['kind'] == 'launch':
+            cursor += 1
+        require(0 < cursor < len(names) and event['before'] == names[cursor-1] and
+                event.get('after') == names[cursor], '动作前后帧缺失或顺序不符')
+        before, after = views[event['before']], views[event['after']]
+        require((event['source'], event['target'], event['barrier']) ==
+                (before.state, after.state, after.barrier), '动作状态与原始帧不符')
+        cursor += 1
+    require(cursor == len(names), '存在无动作证据')
+    return views
+
+
+def _check_replay(row, events, views):
+    replay = row.get('replay')
+    require(replay and events and events[0]['kind'] == 'launch' and
+            replay['proof'] == [k for e in events for k in (e['before'], e['after'])] and
+            replay['expected'] == row['to'] and replay['actual'] == events[-1]['target'] and
+            replay['observed'] == views[events[-1]['after']].title, '复测断言或证据未绑定')
+    matches = (len(events) == 1 + len(row['path']) and
+               replay['actual'] == replay['expected'] and
+               all(not e.get('error') and not e['barrier'] for e in events) and
+               all((e['source'], e['target'], e['kind'], e['label']) ==
+                   (s['source'], s['target'], s['entry']['kind'], s['entry']['label']) and
+                   s['entry'] in views[e['before']].choices and not s['entry']['reason']
+                   for e, s in zip(events[1:], row['path'])))
+    require((matches and replay['status'] == 'passed' and not replay['reason']) or
+            (not matches and replay['status'] in ('failed', 'blocked') and replay['reason']),
+            '复测结果与实际路径不符')
+
+
+def _check_navigation(folder, task, run, cases, rows):
+    """Recompute assertions from the recorded navigation, never from a business oracle."""
+    views = _check_frames(folder, task, run)
+    require(cases['scope'] == 'navigation' and cases['business'] == 'unverified' and
+            cases['frozen_sha256'] == run['plan_sha256'] and
+            cases['results'] == {r['id']: navigation_result(r) for r in rows}, '复测结果未绑定')
+    require([r['id'] for r in run['entries']] ==
+            ['F%04d' % i for i in range(1, len(run['entries'])+1)], '功能编号不唯一或缺失')
+    expected = set()
+    for state, item in run['states'].items():
+        view = views[item['frame']]
+        require(view.state == state and view.page == item['page'], '来源状态未绑定')
+        expected.update((state, e['key']) for e in view.choices if e['kind'] == 'tap')
+    require(len(rows) == len(expected) and expected ==
+            {(r['from'], r['entry']['key']) for r in rows}, '入口重复或遗漏')
+
+    discovery, replay = run['events'][:run['actions']], run['events'][run['actions']:]
+    require(discovery and discovery[0]['kind'] == 'launch' and len(discovery) == run['actions']
+            and all(e['stage'] in ('探索', '重访', '返回') for e in discovery), '探索动作不符')
+    taps = {e['before']: e for e in discovery if e['stage'] == '探索' and e['kind'] == 'tap'}
+    for row in rows:
+        proof, entry = row['proof'], row['entry']
+        source = views[proof[0]]
+        require(source.state == row['from'] and entry in source.choices and
+                row['depth'] == len(row['path']) and row['path'][-1] ==
+                dict(source=row['from'], target=row.get('to'), entry=entry), '入口与来源证据不符')
+        if len(proof) == 2:
+            event = taps.pop(proof[0], None)
+            require(event and not entry['reason'] and event['after'] == proof[1] and
+                    event['label'] == entry['label'] and event['target'] == row['to'] and
+                    views[proof[1]].title == row['observed'], '入口与探索动作不符')
+        else:
+            require(len(proof) == 1 and row['status'] in ('skipped', 'blocked'), '探索证据不全')
+        if row['status'] == 'observed':
+            require(not event.get('error') and not event['barrier'] and row['to'] and
+                    row['to'] != row['from'] and not row['reason'], '首次观察缺少有效状态变化')
+            cid = 'C'+row['id'][1:]
+            actions = [e for e in replay if e['stage'] == cid]
+            require(actions == replay[:len(actions)], '复测顺序与冻结用例不符')
+            _check_replay(row, actions, views)
+            replay = replay[len(actions):]
+        else:
+            require('replay' not in row and row['reason'], '未覆盖原因缺失或违规复测')
+    require(not taps and not replay, '存在未登记入口或复测动作')
+    phases = ['自主探索'] + (['独立复测'] if any('replay' in r for r in rows) else [])
+    sessions = run['sessions']
+    require([s['phase'] for s in sessions] == phases and
+            len({s['alias'] for s in sessions}) == len(phases) and
+            all(s['alias'] and s['cleanup'] == 'confirmed' for s in sessions),
+            '会话不独立或清理未确认')
+    summary = stats(run)
+    if summary['failed']:
+        result = ('failed', 1)
+    elif summary['minimum_met']:
+        result = ('completed', 0)
+    else:
+        result = ('insufficient', 2)
+    require((task['status'], task['exit_code']) == result, '终态与导航复测结果不一致')
+    summary['minimum_met'] = task['status'] == 'completed'
+    require(task['summary'] == dict(summary, missing=[]) and run['end'] and
+            not any(r['status'] == 'new' for r in run['entries']), '统计或结束原因不符')
+    html, missing = render_html(folder, task, run, summary)
+    require(not missing and sha(html) == task['artifacts']['report.html'], '报告与实际记录不符')
+    return dict(**summary, frames=len(views), digest=run['plan_sha256'], artifacts=task['artifacts'])
 
 
 def verify(folder):
     task=read(folder/'task.json')
     run=read(folder/'run.json')
     require(task['manifest']==manifest(), '运行源码或策略摘要与当前副本不同')
-    require(task['cleanup']=='confirmed' and task['exit_code']==0, '任务退出或清理异常')
+    explore = task.get('profile') == 'explore'
+    if explore or folder.name.startswith('ex-'):
+        _check_submission(folder, task)
+    require(task['cleanup']=='confirmed' and (explore or task['exit_code']==0), '任务退出或清理异常')
     for name,digest in task['artifacts'].items():
         require(sha((folder/name).read_bytes())==digest,'文件摘要不符 '+name)
     inputs=read(folder/'inputs.json')
@@ -29,7 +175,12 @@ def verify(folder):
     with ZipFile(folder/'features.xlsx') as z:
         doc=ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
         sheet=[[c.text or '' for c in r.findall('.//{*}t')] for r in doc.findall('.//{*}row')]
-        require(sheet==[HEADER]+[row_values(r,task['target']) for r in rows], '功能需求表字段不一致')
+        require(sheet==[HEADER]+[row_values(r,task['target'],explore) for r in rows],
+                '功能需求表字段不一致')
+    if explore:
+        require('workbench.blind.engine' in inputs['modules'] and
+                not any(m.startswith('workbench.clone') for m in inputs['modules']), '导入了专项流程')
+        return _check_navigation(folder, task, run, cases, rows)
     html=(folder/'report.html').read_bytes()
     keys=set()
     for f in run['frames']:

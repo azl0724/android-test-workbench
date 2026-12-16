@@ -101,9 +101,10 @@ def release(folder):
 
 
 class Phone:
-    def __init__(self, folder, guard=lambda: None):
+    def __init__(self, folder, guard=lambda: None, *, interpreter=interpret):
         self.folder = Path(folder)
         self.guard = guard
+        self.interpret = interpreter
         self.route = None
         self.details = {}
         self.serial = ""
@@ -210,7 +211,7 @@ class Phone:
             xml = self.source()
             dump(pending, xml.encode())
             front = self.front()
-            view = interpret(xml, self.package, front)
+            view = self.interpret(xml, self.package, front)
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
             last = (view.state, view.barrier)
@@ -237,7 +238,7 @@ class Phone:
         matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
         require(len(matches) == 1, '实时定位不唯一')
         element = matches[0][W3C]
-        fresh = interpret(self.source(), self.package, self.front())
+        fresh = self.interpret(self.source(), self.package, self.front())
         require(fresh.state == current.state and not fresh.barrier and
                 operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
         if operation['kind'] == 'tap':
