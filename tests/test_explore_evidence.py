@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from workbench.blind.common import manifest, put, read, sha
-from workbench.blind.device import OutsideTarget
+from workbench.blind.device import CAPTURE_REASONS, OutsideTarget
 from workbench.blind.engine import Engine, Stopped, UnknownAction, blank, seal
 from workbench.blind.report import HEADER, report
 from workbench.blind.screen import navigation_view
@@ -102,6 +102,17 @@ class Evidence(unittest.TestCase):
         for value in ('导航一致 2', '业务未验证', 'F0001', 'F0002', 'F0003', rows[3][-1]):
             self.assertIn(value, html)
         self.assertNotIn('已验证', html)
+
+    def test_rebuilt_exports_cannot_hide_a_blocked_capture_in_a_successful_run(self):
+        self.assertTrue(self.build()['minimum_met'])
+        reason = CAPTURE_REASONS['post_barrier']
+        for item in (dict(phase='受阻'), dict(error=reason), dict(end=reason),
+                     dict(capture_code='post_barrier'), dict(observation_retries_sha256='f'*64),
+                     dict(capture_code='post_barrier', phase='受阻', end=reason, error=reason)):
+            with self.subTest(fields=list(item)):
+                self.export(dict(self.run_data, **item))
+                with self.assertRaises(RuntimeError):
+                    verify(self.folder)
 
     def test_no_runnable_case_does_not_require_second_session(self):
         summary = self.build(labels=('发送',), result=('insufficient', 2))

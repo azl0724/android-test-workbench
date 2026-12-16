@@ -4,7 +4,7 @@ import signal
 import sys
 from pathlib import Path
 from .common import audit, manifest, put, read, require, sha
-from .device import Phone, OutsideTarget, release, now
+from .device import CAPTURE_REASONS, Phone, OutsideTarget, release, now
 from .engine import Engine, Stopped, seal, load_sealed
 from .screen import interpret, navigation_view
 
@@ -62,9 +62,12 @@ def execute(folder, owner):
         require(manifest()==task['manifest'], '运行中代码发生变化')
         run['phase']='完成'
         return 0
-    except OutsideTarget:
-        reason = '未确认目标前台、界面归属或状态稳定，已停止采集'
-        run.update(phase='受阻', end=reason, error=reason)
+    except OutsideTarget as exc:
+        reason = CAPTURE_REASONS[exc.code]
+        run.update(phase='受阻', end=reason, error=reason, capture_code=exc.code)
+        retry_log = folder/'observation-retries.json'
+        if retry_log.is_file() and not retry_log.is_symlink():
+            run['observation_retries_sha256'] = sha(retry_log.read_bytes())
         return 2
     except Stopped:
         run.update(phase='已停止', error='收到停止信号')

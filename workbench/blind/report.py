@@ -181,7 +181,9 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
     for i,e in enumerate(run['events'],1):
         before = '会话启动前未采集其他应用' if e.get('session_start') else links([e['before']])
         detail = ''
-        if explore and e['kind'] == 'scroll':
+        if explore and e.get('resampled') is True:
+            detail = ' · 首次截图前后状态不同，丢弃该帧并追加一次只读采样'
+        elif explore and e['kind'] == 'scroll':
             detail = ' · 继续滚动' if e.get('continuation') else ''
             detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
         elif explore and e['stage'] == '恢复首屏':

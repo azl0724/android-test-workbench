@@ -15,8 +15,23 @@ from .common import put as dump, read as load, sha as digest, require
 from .screen import interpret, navigation_view
 
 
+CAPTURE_REASONS = {
+    'foreground': '前台应用与目标不一致，已停止采集',
+    'tree': '界面结构无法归属到单一目标应用，已停止采集',
+    'barrier': '截图前检测到阻断界面，已停止采集',
+    'post_barrier': '截图后检测到阻断界面，已丢弃本次采样',
+    'drift': '截图前后页面状态不一致，已丢弃不匹配的采样',
+    'invalid': '无法确认页面或状态，已停止采集',
+}
+
+
 class OutsideTarget(RuntimeError):
-    """A read-only navigation sample is not scoped to the selected target."""
+    """Only a fixed category may cross the sample's privacy boundary."""
+
+    def __init__(self, code='invalid'):
+        self.code = code if code in CAPTURE_REASONS else 'invalid'
+        self.retry_spent = True
+        super().__init__(CAPTURE_REASONS[self.code])
 
 
 def target_tree(xml, package):
@@ -202,7 +217,7 @@ class Phone:
         xml = self.cmd("GET", "/source")
         if self.scoped:
             if not target_tree(xml, self.package):
-                raise OutsideTarget()
+                raise OutsideTarget('tree')
             self.require_foreground()
         else:
             ET.fromstring(xml)
@@ -210,14 +225,18 @@ class Phone:
 
     def require_foreground(self):
         if self.front() != self.package:
-            raise OutsideTarget()
+            raise OutsideTarget('foreground')
 
-    def observe(self, launching=False):
+    def observe(self, launching=False, *, after_drift=False):
         # A transport timeout never causes a second tap. Only retry observations.
         pending = self.folder / 'pending.xml'
-        for attempt in range(2):
+        # A resample consumes the same second attempt as a transport retry.
+        for attempt in range(int(after_drift), 2):
             try:
                 return self._observe(launching and not attempt, pending)
+            except OutsideTarget as exc:
+                exc.retry_spent = bool(attempt)
+                raise
             except (TimeoutError, ConnectionError, RemoteError) as error:
                 if attempt:
                     raise
@@ -240,9 +259,15 @@ class Phone:
                 dump(pending, xml.encode())
             front = self.front()
             view = self.interpret(xml, self.package, front)
-            if self.scoped and (front != self.package or view.barrier or
-                                not target_tree(xml, self.package)):
-                raise OutsideTarget()
+            if self.scoped:
+                if front != self.package:
+                    raise OutsideTarget('foreground')
+                if not target_tree(xml, self.package):
+                    raise OutsideTarget('tree')
+                if view.barrier:
+                    raise OutsideTarget('barrier')
+                if not view.page or not view.state:
+                    raise OutsideTarget()
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
             last = (view.state, view.barrier)
@@ -250,13 +275,20 @@ class Phone:
         if self.scoped:
             self.require_foreground()
         png = base64.b64decode(self.cmd('GET', '/screenshot'), validate=True)
+        image_ok = png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:]
         if self.scoped:
             self.require_foreground()
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
             fresh = self.interpret(self.source(), self.package, self.package)
-            if fresh.barrier or fresh.state != view.state:
+            if fresh.barrier:
+                raise OutsideTarget('post_barrier')
+            if not fresh.page or not fresh.state:
                 raise OutsideTarget()
-        require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
+            if not image_ok:
+                raise OutsideTarget()
+            if fresh.state != view.state:
+                raise OutsideTarget('drift')
+        require(image_ok, '无效截图')
         return view, xml.encode(), png, front
 
     def operate(self, operation, current):
