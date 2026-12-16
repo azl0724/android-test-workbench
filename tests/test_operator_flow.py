@@ -1,0 +1,280 @@
+"""Exercise the complete paired queue offline with synthetic UiAutomator frames."""
+from pathlib import Path
+import re
+import struct
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+import zlib
+
+from workbench.blind import device
+from workbench.blind.common import put, read, sha
+from workbench.blind.screen import interpret
+from workbench.clone import paired, pair_verify, queue
+from workbench.clone.port import HOST, LABEL, PROBE
+from test_clone_port import widget
+
+
+def screenshot(stage, frame):
+    """A distinct one-pixel RGB PNG for every capture, including repeated views."""
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data +
+                struct.pack('>I', zlib.crc32(kind + data)))
+
+    header = struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0)
+    scanline = struct.pack('>BBH', 0, stage, frame)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) +
+            chunk(b'IDAT', zlib.compress(scanline)) + chunk(b'IEND', b''))
+
+
+class SyntheticPhone(device.Phone):
+    """Retain Phone.action and its on-disk ledger. No RPC or ADB transport."""
+
+    def connect(self, target):
+        self.serial, self.package = 'synthetic', HOST
+        self.stage = {'first': 1, 'replay': 2}[self.folder.name]
+        self.details = dict(target, session_alias=f'{self.stage:018x}')
+        self.screen = 'home'
+        self.installed = self.created = self.running = False
+        self.opens = self.frames = 0
+        self.marker, self.value, self.status = 'EMPTY', '', 'READY'
+        return self.details
+
+    def front(self):
+        return PROBE if self.screen == 'original' else HOST
+
+    def observe(self, launching=False):
+        self.frames += 1
+        xml, front = self.source(), self.front()
+        return (interpret(xml, self.package, front), xml.encode(),
+                screenshot(self.stage, self.frames), front)
+
+    def source(self):
+        root = ET.Element('hierarchy', rotation='0')
+        body = widget(root, 'root', cls='LinearLayout', pkg=self.front())
+        if self.screen == 'home':
+            widget(body, 'title', 'Clone App')
+            widget(body, 'iv_btn_create', cls='ImageButton', desc='添加克隆', click=True)
+            widget(body, 'btn_menu', '菜单', 'Button')
+            widget(widget(body, 'existing', cls='LinearLayout'), 'tv_name', '既有项')
+            if self.created:
+                card = widget(body, 'card', cls='LinearLayout', click=True)
+                card.set('long-clickable', 'true')
+                widget(card, 'tv_name', LABEL)
+        elif self.screen == 'picker':
+            widget(body, 'title', '选择应用程序')
+            box = widget(body, 'apps', cls='RecyclerView')
+            box.set('bounds', '[0,0][400,400]')
+            if self.installed:
+                recent = widget(box, 'll_his_list', cls='LinearLayout')
+                widget(recent, 'tv_name', LABEL)
+                widget(recent, 'iv_btn', cls='ImageButton', click=True)
+            names = ['Alpha', LABEL] if self.installed else ['Alpha']
+            for i, name in enumerate(names):
+                row = widget(box, 'app', cls='LinearLayout')
+                row.set('bounds', f'[0,{100*i}][400,{100*i+100}]')
+                widget(row, 'section', 'A')
+                widget(row, 'iv_icon', cls='ImageView')
+                widget(row, 'tv_name', name)
+                widget(row, 'iv_btn', cls='ImageButton', click=True)
+        elif self.screen == 'options':
+            widget(body, 'tv_name', LABEL)
+            widget(body, 'create', '克隆', 'Button')
+        elif self.screen == 'menu':
+            widget(body, 'll_task', '任务管理', 'Button')
+        elif self.screen == 'tasks':
+            widget(body, 'title', '任务管理')
+            if self.running:
+                row = widget(body, 'task', cls='LinearLayout')
+                widget(row, 'tv_name', LABEL)
+                widget(row, 'iv_stop', '停止', 'Button')
+            else:
+                widget(body, 'empty', '暂无任务')
+        elif self.screen == 'dialog':
+            widget(body, 'message', f'确定删除分身“{LABEL}”？')
+            widget(body, 'tv_btn_ok', '确定', 'Button')
+            widget(body, 'tv_btn_no', '取消', 'Button')
+        else:
+            assert self.screen in ('original', 'clone') and self.installed
+            original = self.screen == 'original'
+            pid = self.stage * 10 + (0 if original else self.opens)
+            marker = 'EMPTY' if original else self.marker
+            status = 'READY' if original else self.status
+            widget(body, 'process_id', f'{pid:032x}', pkg=PROBE)
+            widget(body, 'marker', marker, pkg=PROBE)
+            widget(body, 'status', status, pkg=PROBE)
+            widget(body, 'input', '' if original else self.value, 'EditText', pkg=PROBE)
+            widget(body, 'save', 'Save', 'Button', pkg=PROBE, enabled=marker == 'EMPTY')
+            widget(body, 'clear_marker', 'Clear matching test marker', 'Button',
+                   pkg=PROBE, enabled=marker != 'EMPTY' and status == 'READY')
+        return ET.tostring(root, encoding='unicode')
+
+    def lookup(self, xpath):
+        # Match the direct attributes and the card/row witness emitted by PairedPort.
+        tree = ET.fromstring(self.source())
+        parents = {child: parent for parent in tree.iter() for child in parent}
+        direct = re.split(r' and (?:ancestor::|parent::|\./)', xpath)[0]
+        attrs = re.findall(r"@([\w-]+)='([^']*)'", direct.replace("not(@displayed='false')", ''))
+        assert attrs and '@resource-id=' in direct
+        matches = [n for n in parents if all(n.get(k) == v for k, v in attrs)]
+        if "not(ancestor-or-self::" in xpath:
+            assert "ll_his_list" in xpath
+            matches = [n for n in matches if not parents[n].get('resource-id','').endswith('ll_his_list')]
+        witness = re.search(r"\./\*\[@resource-id='([^']+)' and @text='([^']+)'\]", xpath)
+        if witness:
+            rid, label = witness.groups()
+
+            def bound(node):
+                row = parents[node] if 'ancestor::*[1]' in xpath else node
+                return any(n.get('resource-id') == rid and n.get('text') == label for n in row)
+
+            matches = [n for n in matches if bound(n)]
+        return [{device.W3C: n.get('resource-id').split('/')[-1]} for n in matches]
+
+    def cmd(self, method, path, payload):
+        assert method == 'POST'
+        if path == '/elements':
+            assert payload['using'] == 'xpath'
+            return self.lookup(payload['value'])
+        if path == '/execute/sync':
+            args = payload['args'][0]
+            if payload['script'] == 'mobile: activateApp':
+                self.screen = {HOST: 'home', PROBE: 'original'}[args['appId']]
+            else:
+                assert payload['script'] == 'mobile: longClickGesture'
+                assert args['elementId'] == 'card' and self.screen == 'home' and self.created
+                self.screen = 'dialog'
+            return
+        if path == '/back':
+            assert self.screen in ('clone', 'picker', 'tasks')
+            self.screen = 'home'
+            return
+        _, element, rid, verb = path.split('/')
+        assert element == 'element' and self.front() == HOST
+        if verb == 'value':
+            assert self.screen == 'clone' and rid == 'input' and not self.value
+            self.value = payload['text']
+            return
+        assert verb == 'click'
+        if rid == 'create':
+            assert self.installed and not self.created
+            self.created = True
+        elif rid == 'card':
+            assert self.created and not self.running
+            self.opens += 1
+            self.running = True
+            self.status, self.value = 'READY', ''
+        elif rid == 'save':
+            assert self.value and self.marker == 'EMPTY'
+            self.marker, self.status = self.value, 'SAVED'
+        elif rid == 'iv_stop':
+            assert self.running
+            self.running = False
+        elif rid == 'clear_marker':
+            assert self.marker == self.value and self.opens == 2
+            self.marker, self.value, self.status = 'EMPTY', '', 'CLEARED'
+        elif rid == 'tv_btn_ok':
+            assert self.status == 'CLEARED'
+            self.created = self.running = False
+        self.screen = {
+            ('home', 'iv_btn_create'): 'picker', ('picker', 'iv_btn'): 'options',
+            ('options', 'create'): 'home', ('home', 'card'): 'clone',
+            ('clone', 'save'): 'clone', ('home', 'btn_menu'): 'menu',
+            ('menu', 'll_task'): 'tasks', ('tasks', 'iv_stop'): 'tasks',
+            ('clone', 'clear_marker'): 'clone', ('dialog', 'tv_btn_ok'): 'home',
+        }[self.screen, rid]
+
+
+class SyntheticFixture:
+    def __init__(self, phone, apk_path, expected_sha):
+        self.phone = phone
+        self.owned = self.uncertain = False
+        assert sha(apk_path.read_bytes()) == expected_sha
+        self.receipt = dict(sha256=expected_sha)
+
+    def absent(self):
+        assert not self.phone.installed
+        self.receipt.update(absent_before=True)
+
+    def install(self):
+        assert self.receipt['absent_before'] and not self.phone.installed
+        self.owned = self.phone.installed = True
+        self.receipt.update(uid=10123, installed=True)
+
+    def check(self):
+        assert self.owned and self.phone.installed
+
+    def remove(self):
+        self.check()
+        assert not self.phone.created and not self.phone.running
+        assert self.phone.marker == 'EMPTY' and not self.phone.value
+        self.owned = self.phone.installed = False
+        self.receipt.update(removed=True, absent_after=True)
+
+
+class TestOperatorFlow(unittest.TestCase):
+    def test_paired_queue_replays_independently_and_rejects_reused_evidence(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / 'device.lock').touch()
+        apk = root / 'clone-probe.apk'
+        apk.write_bytes(b'offline test fixture')
+        apk.with_suffix('.apk.sha256').write_text(sha(apk.read_bytes()), encoding='ascii')
+
+        def identify(package):
+            self.assertEqual(package, HOST)
+            return 'synthetic', dict(package=HOST, app_version='4.1.0', version_code='763',
+                                     activity=HOST + '/.MainActivity', model='offline', sdk='33')
+
+        def release(phase):
+            put(phase / 'session.private.json', dict(closed=True, at=device.now()))
+            return 'confirmed'
+
+        folder = root / 'clone-v1' / 'demo'
+        with patch.multiple(paired, APK=apk, Phone=SyntheticPhone, identify=identify,
+                            release=release, Fixture=SyntheticFixture,
+                            enrollment=lambda root: (sha(b'synthetic'), identify(HOST)[1])):
+            queue.enqueue(root, 'wrong-phone', profile='paired')
+            with patch.object(paired, 'enrollment', return_value=(sha(b'other'), identify(HOST)[1])), \
+                    patch.object(paired, 'Phone') as phone:
+                wrong = queue.work(root, only='wrong-phone')
+                self.assertEqual(wrong['status'], 'blocked')
+                self.assertEqual(wrong['error'], '设备或版本与原任务不符')
+                phone.assert_not_called()
+            queue.enqueue(root, 'demo', profile='paired')
+            task = queue.work(root, only='demo')
+
+        if task.get('error') == '证据复核失败':
+            # Surface the precise failing assertion in CI, even after queue finalization.
+            task.update(status='running', exit_code=2)
+            del task['ended'], task['artifacts']
+            put(folder / 'task.json', task)
+            pair_verify.check(folder, running=True)
+            self.fail('Queue rejected the evidence')
+        if task['status'] != 'verified':
+            progress = folder / 'progress.json'
+            self.fail((task, read(progress) if progress.exists() else None))
+        self.assertEqual(task['exit_code'], 0)
+        self.assertTrue(task['restored'])
+        self.assertEqual(task['cleanup'], 'confirmed')
+        self.assertEqual(read(folder / 'progress.json')['counts'], dict(first=11, replay=11))
+        first, replay = read(folder / 'sessions.json')
+        self.assertNotEqual(first['alias'], replay['alias'])
+        self.assertNotEqual(first['token'], replay['token'])
+        self.assertEqual(len(read(folder / 'evidence.json')['bindings']), 22)
+        self.assertEqual(pair_verify.verify(folder), 0)
+
+        # Recompute even the enclosing digests. A matching home screen from the
+        # wrong session must still be rejected by the semantic evidence checks.
+        path = folder / 'replay' / 'witnesses.json'
+        witnesses = read(path)
+        witnesses['baseline'] = read(folder / 'first' / 'witnesses.json')['baseline']
+        put(path, witnesses)
+        index = read(folder / 'evidence.json')
+        index['files']['replay/witnesses.json'] = sha(path.read_bytes())
+        put(folder / 'evidence.json', index)
+        task['artifacts']['evidence.json'] = sha((folder / 'evidence.json').read_bytes())
+        put(folder / 'task.json', task)
+        self.assertEqual(pair_verify.verify(folder), 2)

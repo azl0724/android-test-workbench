@@ -9,7 +9,7 @@ from ..blind.device import W3C, xpath_value
 from ..blind.screen import AUTH
 from . import controls, picker_scan
 from .lifecycle import Blocked, OPS
-from .port import (ADD, HOST, LABEL, NAME, PROBE, Port, by_id, check, one,
+from .port import (ADD, HOST, LABEL, NAME, PROBE, Port, _fixture_identity, by_id, check, one,
                    picker, probe)
 
 H = HOST + ':id/'
@@ -74,8 +74,11 @@ def _row(ns, name):
 def _options(ns, token):
     check(all(n.get('package') == HOST and n.get('resource-id') not in
               (ADD, H + 'tv_btn_ok', H + 'tv_btn_no') for n in ns), '配置窗口不明确')
+    _fixture_identity(ns, required=False)
+    named = [n for n in ns if n.get('resource-id') == NAME]
+    check(len(named) <= 1, '存在多个应用名称字段')
     labels = _texts(ns)
-    check(labels.intersection((*DEFAULTS, token)) and '选择应用程序' not in labels,
+    check(len(labels.intersection((*DEFAULTS, token))) == 1 and '选择应用程序' not in labels,
           '未确认本次测试应用配置')
     check(all(n.get('text') in (*DEFAULTS, token) for n in ns
               if n.get('resource-id') == NAME or n.get('class', '').endswith('EditText')),
@@ -102,6 +105,7 @@ class PairedPort(Port):
         super().__init__(phone, capture)
         self.fixture = fixture
         self.witnesses = {}
+        self.picker_proofs = []
         self.inventory = self.original = self.clone_name = None
         self._next = 'home'
         self._cleanup_started = False
@@ -170,6 +174,8 @@ class PairedPort(Port):
                     current = one(n for n in self.ns if current in list(n))
                     distance += 1
                 terms.append(f'ancestor::*[{distance}][{witness}]')
+        if action == 'select':
+            terms.append(f"not(ancestor-or-self::*[@resource-id='{H}ll_his_list'])")
         result = self.phone.cmd('POST', '/elements',
                                 {'using': 'xpath', 'value': '//*[' + ' and '.join(terms) + ']'})
         element = one(result).get(W3C)
@@ -202,6 +208,10 @@ class PairedPort(Port):
         self._mark('baseline')
         check(not any(_key(s).startswith(_key(LABEL)) or _key(s) == _key(self.token)
                       for s in self.inventory), '已有同名或近似测试分身')
+        self.initial_tasks = self._tasks()
+        self._mark('initial_tasks')
+        check(set(self.initial_tasks) <= set(self.inventory), '存在来源不明的既有任务')
+        check(self._leave_tasks() == self.inventory, '任务检查后首页变化')
         self._add()
         self.before_install = picker_scan.scan(self)
         check(not any(_key(name) == _key(LABEL) for name in self.before_install),
@@ -213,7 +223,7 @@ class PairedPort(Port):
         self.original, marker = self._read_original('original')
         check(marker == 'EMPTY', '原应用非空')
         check(home(self._activate(HOST)) == self.inventory, '安装后首页变化')
-        check(self.required_baseline in (None, (self.inventory, self.original)),
+        check(self.required_baseline in (None, (self.inventory, self.original, self.initial_tasks)),
               '两次基线不同')
         return dict(home=True, inventory=self.inventory, offline=True,
                     fixture=PROBE, original=self.original)
@@ -303,8 +313,8 @@ class PairedPort(Port):
                     opened=True, marker=marker)
 
     def _delta_task(self, running):
-        check(self.clone_name in running and all(s in self.inventory or s == self.clone_name
-              for s in running), '任务列表与首页不符')
+        check(self.clone_name not in self.initial_tasks and
+              running == sorted(self.initial_tasks + [self.clone_name]), '任务列表与首页不符')
         return _row(self.ns, self.clone_name)
 
     def _delete(self):
@@ -359,7 +369,7 @@ class PairedPort(Port):
             check(probe(self.ns)[0] in self._processes, '不属于本轮进程')
             self._return()
         self._delete()
-        check(self.clone_name not in self._tasks(), '测试任务仍在运行')
+        check(self._tasks() == self.initial_tasks, '任务清单未还原')
         self._mark('final_tasks')
         check(self._leave_tasks() == self.inventory, '任务复查后首页变化')
         digest, marker = self._read_original('final_original')

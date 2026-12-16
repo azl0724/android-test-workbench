@@ -172,6 +172,24 @@ class PairedTests(unittest.TestCase):
         with self.assertRaises(Blocked):
             pp.home(ns)
 
+    def test_options_reject_another_package_or_multiple_names(self):
+        for extra in (node('', 'org.other.application'), node(pp.NAME, NAME)):
+            with self.assertRaises(Blocked):
+                pp._options(screen(node(pp.NAME, NAME), extra,
+                                   node('', '克隆', role='Button')), TOKEN)
+
+    def test_preexisting_or_missing_task_cannot_be_stopped(self):
+        port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())
+        port.initial_tasks = ['other']
+        port.inventory = ['other']
+        port.clone_name = NAME
+        port.ns = screen(card(NAME))
+        with self.assertRaises(Blocked):
+            port._delta_task([NAME])
+        port.initial_tasks = [NAME]
+        with self.assertRaises(Blocked):
+            port._delta_task([NAME])
+
     def test_race_after_lookup(self):
         port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())
         port.view = SimpleNamespace(front=pp.HOST, xml='before')

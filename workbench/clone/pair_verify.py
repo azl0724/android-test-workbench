@@ -6,7 +6,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 from ..blind.common import read, require, sha
-from . import lifecycle, queue, report, verify as legacy
+from . import lifecycle, queue, report, picker_scan, verify as legacy
+from types import SimpleNamespace
 from .audit import _get, _png
 from .paired import STAGES, VERSION, program
 from .paired_port import DEFAULTS, _options, _probe, home, tasks
@@ -82,7 +83,7 @@ def _proofs(folder, session, lookup, rows):
     def witness(key):
         return xml(points[key], PROBE if key in ('original', 'isolated', 'final_original') else HOST)
 
-    order = ('baseline', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
+    order = ('baseline', 'initial_tasks', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
              'saved', 'isolated', 'running', 'stopped', 'reopened', 'cleared', 'delete_row',
              'delete_dialog', 'removed', 'final_tasks', 'final_original', 'final_home')
     names = [points[key]['name'] for key in order]
@@ -96,10 +97,41 @@ def _proofs(folder, session, lookup, rows):
     require(name not in original and home(after(1)) == original == home(witness('removed'))
             == home(after(11)), '首页清单未还原')
     picker(after(2))
-    prior = witness('preselect')
+    prior = picker_scan.listed(witness('preselect'))
     picker(prior)
     require(sum(n.get('resource-id') == NAME and n.get('text') == LABEL for n in prior) == 1,
             '选择前缺少唯一目标行')
+    # Reparse the actual pre-install, post-install and reopened picker traces.
+    class PickerReplay:
+        def __init__(self, frames):
+            self.frames = list(frames)
+            self.phone = self
+
+        def _sample(self):
+            frame = self.frames.pop(0)
+            self.ns = xml(frame)
+            self.view = SimpleNamespace(front=HOST, barrier='', xml=self.source_xml(frame))
+
+        def source_xml(self, frame):
+            return _get(folder, frame['name']+'.xml').decode()
+
+        def source(self):
+            return self.view.xml
+
+        def front(self):
+            return HOST
+
+        def action(self, *_):
+            require(self.frames, '滑动后缺帧')
+
+    scans = read(phase/'picker.json')
+    frames = [p['name'] for scan in scans for p in scan]
+    require(frames == sorted(set(frames)) and scans[-1][-1] == points['preselect']
+            and scans[0][-1]['name'] < points['original']['name'] < scans[1][0]['name'],
+            '安装前后采样不符')
+    before, post, selected = [PickerReplay(scan) for scan in scans]
+    picker_scan.choose(selected, picker_scan.scan(before), picker_scan.scan(post))
+    require(not (before.frames or post.frames or selected.frames), '选择页出现未核对记录')
     _options(after(3), token)
     _options(witness('options'), token)
     for ns in (after(4), after(5), after(8), witness('delete_row')):
@@ -113,9 +145,10 @@ def _proofs(folder, session, lookup, rows):
     originals = [_probe(witness(k)) for k in ('original', 'isolated', 'final_original')]
     require(all(m == 'EMPTY' and pid not in (opened, reopened) for pid, m in originals),
             '原应用与分身未隔离')
+    initial = tasks(witness('initial_tasks'))
     running = tasks(witness('running'))
     stopped = tasks(witness('stopped'))
-    require(name in running and stopped == [s for s in running if s != name]
+    require(set(initial) <= set(original) and running == sorted(initial+[name]) and stopped == initial
             and tasks(witness('final_tasks')) == stopped, '任务停止或最终任务清单变化')
 
     actions = read(phase/'actions.json')
@@ -129,7 +162,7 @@ def _proofs(folder, session, lookup, rows):
         require(datetime.fromisoformat(left) <= datetime.fromisoformat(hits[0]['sent_at'])
                 <= datetime.fromisoformat(hits[0]['ended_at']) <= datetime.fromisoformat(right),
                 '动作时间与证据不匹配')
-    return original, {opened, reopened}, {points[k]['png'] for k in ('opened','saved','reopened')}
+    return (original, initial), {opened, reopened}, {points[k]['png'] for k in ('opened','saved','reopened')}
 
 
 def check(folder, *, running=False):

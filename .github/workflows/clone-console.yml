@@ -15,6 +15,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Check paired operator and evidence counterexamples first
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_operator_flow.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_paired*.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_workbench_console.py' -v
       - name: Run all offline tests and build the permission-free fixture
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"

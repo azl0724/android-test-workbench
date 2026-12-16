@@ -18,6 +18,11 @@ def _bounds(node):
     return x, y, right, bottom
 
 
+def listed(ns):
+    history = {c for n in ns if n.get('resource-id') == _HISTORY for c in n.iter()}
+    return [n for n in ns if n not in history]
+
+
 def _page(port, first):
     port._sample()
     view = port.view
@@ -27,7 +32,7 @@ def _page(port, first):
               for n in ET.fromstring(view.xml).iter() if n.get('displayed') != 'false'),
           '选择页出现其他窗口')
     history = {c for n in port.ns if n.get('resource-id') == _HISTORY for c in n.iter()}
-    ns = [n for n in port.ns if n not in history]
+    ns = listed(port.ns)
     picker(ns)
     live = set(ns)
     box = one(n for n in ns if n.get('class', '').endswith('RecyclerView'))
@@ -110,6 +115,9 @@ def _advance(port, area):
 
 
 def _walk(port, expected=None):
+    receipts = []
+    if hasattr(port, 'picker_proofs'):
+        port.picker_proofs.append(receipts)
     inventory = ()
     previous = ()
     seen = set()
@@ -117,6 +125,8 @@ def _walk(port, expected=None):
     group = None
     for step in range(_LIMIT + 1):
         box, area, rows, partial = _page(port, not inventory)
+        if hasattr(port, 'picker_proofs'):
+            receipts.append(port.proof.copy())
         names = tuple(r[0] for r in rows)
         frame = tuple((r[0], r[1], r[2].get('bounds')) for r in rows), partial
         if frame == previous:

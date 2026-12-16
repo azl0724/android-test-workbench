@@ -61,17 +61,35 @@ def _pinned(task, folder):
             and read(folder/'frozen.json') == program(), '执行计划不一致')
 
 
-def _device(task):
+def enrollment(root):
+    """Read only the operator's original device binding. Never import historical grades."""
+    try:
+        ref = queue.source(root)
+        require(not (ref/'task.json').is_symlink(), '绑定记录类型错误')
+        original = read(ref/'task.json')
+        require(original['commit'] == report.BASE['commit']
+                and original['manifest']['build'] == report.BASE['build']
+                and original['status'] == 'completed' and original['cleanup'] == 'confirmed'
+                and original['exit_code'] == 0 and original['artifacts'] == report.BASE['sha256']
+                and re.fullmatch('[0-9a-f]{64}', original['device_key'])
+                and report.CONTRACT['target'].items() <= original['target'].items(), '绑定记录不符')
+        return original['device_key'], original['target']
+    except (OSError, KeyError, ValueError, TypeError, RuntimeError):
+        raise lifecycle.Blocked('缺少原工作台设备绑定或记录不一致，未连接设备') from None
+
+
+def _device(task, root):
+    enrolled, expected = enrollment(root)
     serial, target = identify(HOST)
-    require(report.CONTRACT['target'].items() <= target.items(), '任务运行目标不符')
-    identity = sha(canonical([serial, target]))
-    require(task.setdefault('device_key', identity) == identity, '设备或版本与原任务不符')
+    require(sha(serial.encode()) == enrolled and target == expected
+            and report.CONTRACT['target'].items() <= target.items(), '设备或版本与原任务不符')
+    require(task.setdefault('device_key', enrolled) == enrolled, '设备或版本与原任务不符')
     return serial, target
 
 
 def _round(folder, task, capture, sessions, progress, baseline):
     stage = task['phase']
-    serial, target = _device(task)
+    serial, target = _device(task, folder.parents[1])
     phase = folder / stage
     phase.mkdir(mode=0o700)
     deadline = time.monotonic() + queue.LIMITS['max_seconds']
@@ -115,8 +133,10 @@ def _round(folder, task, capture, sessions, progress, baseline):
         ui_clean = not (port.dirty or port.input_dirty) and (completed or not rows[3]['first'])
         put(phase/'chain.json', rows)
         put(phase/'witnesses.json', port.witnesses)
+        put(phase/'picker.json', port.picker_proofs)
         record['clone_name'] = getattr(port, 'clone_name', None)
-        return rows, (getattr(port, 'inventory', None), getattr(port, 'original', None))
+        return rows, (getattr(port, 'inventory', None), getattr(port, 'original', None),
+                      getattr(port, 'initial_tasks', None))
     finally:
         try:
             if ui_clean and fixture.owned and not fixture.uncertain:
