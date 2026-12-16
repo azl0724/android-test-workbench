@@ -120,6 +120,7 @@ class Fixture:
         host, _ = self._identity_for(HOST)
         check(self._host in (None, host), '宿主身份变化')
         self._host = host
+        self.receipt['host_uid'] = host
 
     def _absence(self):
         self._primary()

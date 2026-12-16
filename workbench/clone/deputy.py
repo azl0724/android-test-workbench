@@ -52,17 +52,29 @@ def _source(folder):
 
 def _metadata(response):
     model, route = response['model'], response['route']
-    require(response['http_status'] == 200 and route == deepseek.ROUTE
-            and deepseek.is_flash(model), '模型回执无效')
+    require(deepseek.is_flash(model), '模型回执无效')
+    if route == deepseek.CLIENT:
+        require(response['http_status'] is None and response['client_exit'] == 0
+                and response['tool_calls'] == 0 and response['model_source'] == 'client_config'
+                and model == deepseek.MODEL, '官方客户端回执无效')
+        origin = dict(model_source='client_config', client_exit=0, tool_calls=0)
+    else:
+        require(response['http_status'] == 200 and route == deepseek.ROUTE, '接口回执无效')
+        origin = dict(model_source='provider_response')
     usage = {k:v for k,v in response['usage'].items()
              if k in ('prompt_tokens','completion_tokens','total_tokens')
              and type(v) is int and 0 <= v <= 10**8}
-    return dict(model=model, route=route, usage=usage, http_status=200,
+    return dict(model=model, route=route, usage=usage, http_status=response['http_status'], **origin,
                 response_sha256=response['response_sha256'])
 
 
 def _answer(facts, raw):
-    answer = json.loads(raw.decode('utf-8'), object_pairs_hook=_object)
+    text = raw.decode('utf-8').strip()
+    if text.startswith(chr(96)*3):
+        lines = text.splitlines()
+        require(lines[0] in (chr(96)*3, chr(96)*3+'json') and lines[-1] == chr(96)*3, '回答格式无效')
+        text = '\n'.join(lines[1:-1])
+    answer = json.loads(text, object_pairs_hook=_object)
     require(type(answer) is dict, '返回结构无效')
     verified = assessment.validate(facts, answer)
     require(verified == answer, '输出内容非原始模型结果')
@@ -113,7 +125,8 @@ def dispatch(folder):
         return 2
     start = time.monotonic()
     record = dict(schema=SCHEMA, status='pending', exit_code=2, started=now(),
-                  assignment='核对任务输入', route=deepseek.ROUTE, usage={}, http_status=None)
+                  assignment='核对任务输入', usage={}, http_status=None,
+                  route=deepseek.CLIENT if sys.platform == 'darwin' else deepseek.ROUTE)
     put(public, record)
     try:
         binding, data, facts = _source(folder)

@@ -190,6 +190,9 @@ class PairedTests(unittest.TestCase):
         self.assertIn('旧数据', cases[5]['reason'])
         self.assertNotIn(pp.P + 'input', port.events)
         self.assertNotIn('clear_marker', port.events)
+        self.assertNotIn('long_press', port.events)
+        self.assertNotIn('confirm_delete', port.events)
+        self.assertTrue(port.dirty)
 
     def test_wrong_confirmation_blocks(self):
         port, cases = self.execute(changed=True)
@@ -266,19 +269,21 @@ class PairedTests(unittest.TestCase):
         self.assertRaises(Blocked, pp._probe, ns)
 
     def test_verify_action_chain(self):
-        keys = ('preselect', 'selected', 'options', 'created', 'running', 'stopped',
+        keys = ('preselect', 'selected', 'options', 'created', 'opened', 'saved', 'running', 'stopped', 'reopened',
                 'clear_input', 'cleared', 'delete_row', 'delete_menu', 'delete_dialog', 'removed')
         points = {key: {'name': f'frame-{i:05d}'} for i,key in enumerate(keys, 1)}
         times = {v['name']: {'at': f'2026-01-01T00:00:{i:02d}Z'}
                  for i,v in enumerate(points.values(), 1)}
         actions = []
-        for action, i in zip(('select','create','stop','clear_marker','long_press','delete',
-                              'confirm_delete'), (1,3,5,7,9,10,11)):
+        for action, i in zip(('select','create','open_clone','marker','tap','stop','open_clone',
+                              'marker','clear_marker','long_press','delete','confirm_delete'),
+                              (1,3,4,5,5,7,8,9,10,12,13,14)):
             at = f'2026-01-01T00:00:{i:02d}.500Z'
             actions.append(dict(action=action, acknowledged=True, sent_at=at, ended_at=at))
         pair_verify._action_chain(actions, points, times)
-        for bad in (actions[:-1], actions[:5]+actions[6:], actions+[actions[-1]],
-                    actions[:5]+[dict(actions[4], action='back')]+actions[5:]):
+        for bad in ([actions[:i]+actions[i+1:] for i in range(len(actions))]
+                    + [actions+[actions[-1]], actions+[dict(actions[-1], action='unknown')],
+                       actions[:10]+[dict(actions[9], action='back')]+actions[10:]]):
             with self.assertRaises((ValueError, RuntimeError)):
                 pair_verify._action_chain(bad, points, times)
         points['delete_menu'] = points['delete_dialog']

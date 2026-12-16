@@ -183,6 +183,7 @@ class PairedPort(Port):
         self._next = 'home'
         self._cleanup_started = False
         self._owned = self._saved = False
+        self._empty_at_launch = False
         self._processes = set()
         self._reopened = None
 
@@ -397,6 +398,7 @@ class PairedPort(Port):
 
     def _cleanup(self):
         check(self._owned, '缺少新增项归属')
+        check(self._empty_at_launch, '初始值非空或无法核实，保留现场')
         if self._saved:
             check(self._reopened is not None, '没有换进程重开和写入证明，禁止清除')
             self._enter(self._reopened, self.token)
@@ -473,6 +475,7 @@ class PairedPort(Port):
             return dict(clone=self.clone_name, inventory=home(self.ns))
         if op == 'launch':
             self.process, marker = self._open()
+            self._empty_at_launch = marker == 'EMPTY'
             self._mark('opened')
             return dict(clone=self.clone_name, opened=True, initial_marker=marker)
         if op == 'write':

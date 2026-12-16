@@ -21,6 +21,7 @@ class ReviewFlow(unittest.TestCase):
         apk.with_suffix('.apk.sha256').write_text(sha(apk.read_bytes()))
         self.enterContext(patch.object(paired, 'APK', apk))
         self.enterContext(patch.dict(deepseek.os.environ, ATW_DEEPSEEK_OFFLINE='0'))
+        self.enterContext(patch.object(deepseek.sys, 'platform', 'linux'))
         self.config = self.enterContext(patch.object(deepseek, '_configured', return_value='test-only'))
         self.http = self.enterContext(patch.object(deepseek, 'HTTPSConnection'))
         self.conn = self.http.return_value
@@ -77,6 +78,41 @@ class ReviewFlow(unittest.TestCase):
         self.assertEqual(console.snapshot(folder)['deputy'], dict(status='invalid'))
         self.assertEqual(deputy.dispatch(folder), 2)
         self.conn.request.assert_called_once()
+
+    def test_mac_client_isolated_single_shot_record(self):
+        def fake(argv, **kw):
+            self.assertEqual(argv[0], deepseek.HARNESS)
+            self.assertEqual(argv[-6:], ['--permission-mode','read-only','--approval-policy','never','--json','-'])
+            self.assertEqual(list(kw['cwd'].iterdir()), [])
+            self.assertEqual(Path(argv[argv.index('--patch')+1]).read_text(), deepseek.PATCH)
+            self.assertNotIn('DEEPSEEK_API_KEY', kw['env'])
+            self.assertNotIn(b'ui-', kw['input'])
+            events = [dict(type='session',sessionId='private-ignored'),
+                      dict(type='status',phase='step_end',usage=dict(inputTokens=123,outputTokens=111,totalTokens=234)),
+                      dict(type='final',reason=dict(kind='completed'),text=json.dumps(self.sample))]
+            return deepseek.subprocess.CompletedProcess(argv, 0, b'\n'.join(json.dumps(x).encode() for x in events))
+        with patch.object(deepseek.sys, 'platform', 'darwin'), \
+                patch.object(deepseek.subprocess, 'run', side_effect=fake) as client:
+            folder = self.run_once()
+        client.assert_called_once()
+        self.http.assert_not_called()
+        self.config.assert_not_called()
+        rec = read(folder/'deputy.json')
+        self.assertEqual(rec['result'], self.sample)
+        self.assertEqual(rec['usage']['total_tokens'], 234)
+        self.assertEqual((rec['model_source'],rec['tool_calls'],rec['client_exit'],rec['http_status']),
+                         ('client_config',0,0,None))
+        self.assertFalse(client.call_args.kwargs['cwd'].exists())
+        self.assertEqual(deputy.verify(folder), 0)
+        self.assertNotIn('private-ignored', str(rec))
+
+    def test_mac_reject_tools_extra_final_or_failed_response(self):
+        final = dict(type='final', reason=dict(kind='completed'), text='{}')
+        for events in ([dict(type='tool_call'), final], [final, final],
+                       [dict(final, reason=dict(kind='failed'))],
+                       [dict(type='status',phase='step_end')]*2 + [final]):
+            with self.assertRaises(ValueError):
+                deepseek._client_answer(b'\n'.join(json.dumps(x).encode() for x in events))
 
     def test_offline_smoke_does_not_even_query_the_mac_configuration(self):
         with patch.dict(deepseek.os.environ, ATW_DEEPSEEK_OFFLINE='1'), \

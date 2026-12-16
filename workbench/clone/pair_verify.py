@@ -52,6 +52,20 @@ def _action_chain(actions, points, lookup):
                 '删除证据不连续')
     require(actions and all(a.get('acknowledged') is True for a in actions), '动作未确认')
     ids = [a['action'] for a in actions]
+    require(set(ids) <= {'activate','tap','back','scroll','select','create','open_clone','marker',
+                         'stop','clear_marker','long_press','delete','confirm_delete'}, '存在未知动作')
+    require(ids.count('open_clone') == ids.count('marker') == 2, '缺少双次打开或输入')
+    ordered = [datetime.fromisoformat(a[t]) for a in actions for t in ('sent_at', 'ended_at')]
+    require(ordered == sorted(ordered), '动作次序异常')
+    for label, first, last in (('open_clone','created','opened'), ('marker','opened','saved'),
+                               ('open_clone','stopped','reopened'), ('marker','reopened','clear_input')):
+        lo, hi = (datetime.fromisoformat(lookup[points[k]['name']]['at']) for k in (first,last))
+        hits = [i for i, a in enumerate(actions) if a['action'] == label
+                and lo <= ordered[2*i] <= ordered[2*i+1] <= hi]
+        require(len(hits) == 1, '打开或输入与帧不符')
+        if first == 'opened':
+            i = hits[0]+1
+            require(ids[i:i+1] == ['tap'] and ordered[2*i+1] <= hi, '缺少保存动作')
     require(ids.count('long_press') == 1, '缺少唯一长按动作')
     menu_at = ids.index('long_press')
     require(ids[menu_at:menu_at+3] == ['long_press', 'delete', 'confirm_delete'],
@@ -214,6 +228,8 @@ def check(folder, *, running=False):
             and len({s['alias'] for s in sessions}) == 2, '缺少两个独立会话')
     lookup = _frames(folder, sessions)
     results = []
+    host = sessions[0]['fixture']['host_uid']
+    require(type(host) is int and host > 0, '宿主身份未确认')
     for s in sessions:
         phase = folder/s['stage']
         rec = s['fixture']
@@ -223,6 +239,8 @@ def check(folder, *, running=False):
                 and re.fullmatch('[a-f0-9]{18}', s['alias'])
                 and rec == read(phase/'fixture.json') and rec['sha256'] == task['apk_sha256']
                 and type(rec['uid']) is int and rec['uid'] > 0
+                and type(rec['host_uid']) is int and rec['host_uid'] == host != rec['uid']
+                and rec['uid'] // 100000 == host // 100000
                 and rec['uid_verified'] is True
                 and all(rec[k] is True for k in ('absent_before','installed','removed','absent_after')),
                 '设备、测试包或会话清理未确认')

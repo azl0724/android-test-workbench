@@ -211,7 +211,7 @@ class SyntheticFixture:
 
     def absent(self):
         assert not self.phone.installed
-        self.receipt.update(absent_before=True)
+        self.receipt.update(absent_before=True, host_uid=11000)
 
     def install(self):
         assert self.receipt['absent_before'] and not self.phone.installed
@@ -284,6 +284,17 @@ class TestOperatorFlow(unittest.TestCase):
                 path = folder.parent/'picker-cut'/'first'
                 self.assertIn('abort_home', read(path/'witnesses.json'))
                 self.assertTrue(read(path/'fixture.json')['absent_after'])
+            def changed_user(fixture):
+                fixture.receipt.update(absent_before=True, host_uid=11000 if fixture.phone.stage == 1 else 1011000)
+
+            queue.enqueue(root, 'changed-user', profile='paired')
+            with patch.object(SyntheticFixture, 'absent', changed_user):
+                changed = queue.work(root, only='changed-user')
+                self.assertEqual(changed['status'], 'blocked')
+                self.assertIn('宿主身份变化', changed['error'])
+                phase = folder.parent/'changed-user'/'replay'
+                self.assertFalse(read(phase/'fixture.json').get('installed'))
+                self.assertFalse((phase/'actions.json').exists())
             for bad in ('unconfirmed', 'bad-proof'):
                 def release_or_fail(phase):
                     if phase.name == 'replay':

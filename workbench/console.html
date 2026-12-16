@@ -78,7 +78,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 </section>
 <section id="review">
 <div class="row"><h2>DeepSeek 协作复核</h2><div id="receipt"></div></div>
-<p>仅供人工核对。模型不能操作设备或更改验收结果。</p>
+<p>仅供人工核对。模型意见不触发设备操作或更改验收结果。Mac 使用官方客户端的只读模式，若记录到工具事件则拒收。</p>
 <div id="reviewStatus" role="status"></div><div id="analysis"></div>
 <details id="reviewDetails"><summary>调用与返回记录</summary><div id="reviewMeta"></div></details>
 </section>
@@ -165,7 +165,7 @@ function render(){
  if(received)$('receipt').append(link('deputy.json','↓ deputy.json',true))
  $('reviewDetails').hidden=!received
  $('reviewMeta').replaceChildren(...[
-   ['开始',d.started],['结束',d.ended],['耗时（毫秒）',d.elapsed_ms],['模型',d.model],
+   ['开始',d.started],['结束',d.ended],['耗时（毫秒）',d.elapsed_ms],[d.model_source==='client_config'?'客户端配置模型':'接口返回模型',d.model],['客户端退出码',d.client_exit],['工具调用',d.tool_calls],
    ['路径',d.route],['HTTP',d.http_status],['用量',JSON.stringify(d.usage)],['复核退出码',d.exit_code],
    ['输入 SHA-256',d.input_sha256],['输出 SHA-256',d.output_sha256]
  ].map(([k,v])=>node('div',k+'　'+(v??'—'))))

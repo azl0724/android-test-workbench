@@ -9,14 +9,14 @@
       "boundary": "仅允许步骤序号、两轮状态、原因分类和匿名计数。禁止地址、密钥、会话、包列表、原件、原始报错和用户输入。模型无动作权限，输出不改变验收和设备锁。",
       "interface": "workbench.clone.deputy.dispatch(folder) and verify(folder) returning int 0 or 2. workbench.clone.assessment.facts(folder) -> dict, prompt(facts) -> str, validate(facts, answer:dict) -> dict {focus, diagnosis, counterexample, check}, raises ValueError on invalid. workbench.clone.deepseek.call(prompt:str) -> dict {model, content, usage, http_status, route}; request goes via approved local integration only.",
       "artifacts": "deputy.json {status:pending|running|completed|blocked|unknown|invalid, assignment, model, route, started, ended, elapsed_ms, http_status, input_sha256, output_sha256, usage, exit_code, error?, result?:{focus, diagnosis, counterexample, check}}. Persist whitelisted input and raw model text separately under deputy/ locally. Bind task, revision and hashes offline. No hidden retry. Distinguish terminal score and review.",
-      "acceptance": "新任务须展示本次调用和返回、可离线核验、反例或缺口结论。无 API 回执不得计入。原机同任务 11/11 两轮独立验收，最后 Astra 独立复核。"
+      "acceptance": "新任务须展示本次调用和返回、可离线核验、反例或缺口结论。无真实调用回执不得计入。Mac 用官方客户端退出码、终态、配置路由和零工具事件，不能冒充 HTTP 响应。其他平台记录官方 API 状态。原机同任务 11/11 两轮独立验收，最后 Astra 独立复核。"
     },
     "queue": "root/clone-v1/<key>, shared root/device.lock and queue.lock, explicit paired submission, no historical import, FIFO, no automatic retry",
     "entry": "python3 -m workbench console --root ROOT",
     "status": "已接入本机工作台，原机同任务双轮待验。旧的跨任务成绩不得计入本版。",
     "enrollment": "只读核对 B-01 的原机绑定和版本。未找到唯一登记时不建会话，不导入旧成绩。",
     "verify_console": "python3 -B -m workbench.clone.pair_verify --console \"$ROOT/clone-v1/$KEY\"",
-    "limitations": "当前仅支持指定版本、同一当前用户、唯一安装归属及完整可读的首页和任务列表。机型、弹窗、选取页和停止控件仍须原机核验。",
+    "limitations": "当前仅支持指定版本、跨轮相同宿主 UID、唯一安装归属及完整可读的首页和任务列表。机型、弹窗、选取页和停止控件仍须原机核验。",
     "acceptance": "同一任务与工作台构建、APK、设备及应用版本，first 和 replay 分别全新安装、执行 L01–L11、卸载，独立会话和随机值。每轮完成清理才允许后续操作。22 组前后 XML 和 PNG 与断言重新核验，独立审查。",
     "api": {
       "queue": "enqueue(root, key, profile=\"paired\", origin=\"console\"), work(root, only=key)",

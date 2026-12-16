@@ -125,7 +125,7 @@ class FixtureTests(unittest.TestCase):
         f.check()
         f.remove()
         self.assertFalse(f.owned or f.uncertain)
-        self.assertEqual(f.receipt, dict(sha256=DIGEST, uid=10123, uid_verified=True, absent_before=True,
+        self.assertEqual(f.receipt, dict(sha256=DIGEST, host_uid=23456, uid=10123, uid_verified=True, absent_before=True,
                                          installed=True, removed=True, absent_after=True))
         for action in (f.install, f.remove):
             self.assertRaises(Blocked, action)

@@ -137,6 +137,10 @@ def _round(folder, task, capture, sessions, progress, baseline):
         sessions.append(record)
         put(folder/'sessions.json', sessions)
         fixture.absent()
+        host = fixture.receipt.get('host_uid')
+        if (type(host) is not int or host <= 0 or any(
+                s['fixture'].get('host_uid') != host for s in sessions)):
+            raise lifecycle.Blocked('两轮当前用户或宿主身份变化，未激活或安装')
         ui_clean = False
         phone.action('activate', '/execute/sync',
                      {'script':'mobile: activateApp', 'args':[{'appId': HOST}]})
