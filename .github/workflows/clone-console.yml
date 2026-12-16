@@ -20,6 +20,7 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_operator_flow.py' -v
           python3 -B -m unittest discover -s tests -p 'test_paired*.py' -v
           python3 -B -m unittest discover -s tests -p 'test_workbench_console.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_deputy*.py' -v
       - name: Build and inspect the permission-free fixture
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
@@ -51,7 +52,7 @@ jobs:
       - name: Upload the tested ZIP with launcher permissions preserved
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: clone-console-0.2.0-preview.1-${{ github.event.pull_request.head.sha }}
-          path: dist/workbench-console-0.2.0-preview.1.zip
+          name: clone-console-0.2.0-preview.2-${{ github.event.pull_request.head.sha }}
+          path: dist/workbench-console-0.2.0-preview.2.zip
           if-no-files-found: error
           retention-days: 30

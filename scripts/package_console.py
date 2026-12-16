@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 APK = "fixtures/clone_probe/clone-probe.apk"
 DOC = "docs/workbench-console.md"
-VERSION = "0.2.0-preview.1"
+VERSION = "0.2.0-preview.2"
 NAME = f"workbench-console-{VERSION}"
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 LAUNCHER = """#!/bin/bash
@@ -31,7 +31,7 @@ if [ ! -f "$root/device.lock" ] || [ -L "$root/device.lock" ]; then
     exit 2
 fi
 echo "真机运行需要 adb 和本机 Appium（127.0.0.1:4723）。使用期间请保留此窗口。"
-exec python3 -B -m workbench console --root "$root"
+exec python3 -B -m workbench console --deepseek --root "$root"
 """
 
 

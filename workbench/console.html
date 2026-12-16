@@ -43,16 +43,20 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #exports a{background:#eaf6f3;border-radius:7px;padding:6px 10px;text-decoration:none}
 #frames{max-height:230px;overflow:auto}#frames a{margin-left:15px}
 @media(max-width:800px){main{display:block}header small{display:none}section{padding:15px}th,td{padding:7px 4px}#history{max-height:150px}.meters{gap:8px}.meters div{padding:8px}body{font-size:13px}}
+#scope,#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
+#review{overflow-wrap:anywhere}#review p{white-space:pre-wrap}
+#reviewMeta{font-size:13px;margin-top:8px}
 </style>
-<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.1　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>分身测试工作台</b><small>0.2.0-preview.2　研发候选</small><span id="live">正在连接</span></div></header>
 <main>
 <aside>
 <section>
-<span class="tag">配对测试 · 仅本机</span>
+<span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
 <p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
 <p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
-<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作与采集范围</label>
+<p id="scope"></p>
+<label><input type="checkbox" id="consent">我有设备授权，并同意上述操作、采集与复核范围</label>
 <button id="start" disabled>开始配对测试</button>
 <button id="retry" hidden disabled>重试当前排队任务</button>
 <div id="notice" role="alert"></div>
@@ -71,6 +75,12 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <table><thead><tr><th>ID</th><th>核验步骤</th><th>首轮</th><th>复测</th></tr></thead><tbody id="steps"></tbody></table>
 <details><summary>任务与构建信息</summary><div id="meta"></div></details>
 </section>
+<section id="review">
+<div class="row"><h2>DeepSeek 协作复核</h2><div id="receipt"></div></div>
+<p>仅供人工核对。模型不能操作设备或更改验收结果。</p>
+<div id="reviewStatus" role="status"></div><div id="analysis"></div>
+<details id="reviewDetails"><summary>调用与返回记录</summary><div id="reviewMeta"></div></details>
+</section>
 <section><h2>报告与证据</h2><div id="exports"></div>
 <details><summary id="frameTitle"></summary><div id="frames"></div></details>
 </section>
@@ -82,7 +92,7 @@ const chain=["首页及基线","添加克隆","选择测试应用","创建测试
 const labels={queued:'排队中',running:'执行中',verified:'已验证',passed:'通过',failed:'失败',blocked:'受阻',confirmed:'已确认',unknown:'未确认',not_created:'未创建',first:'首轮',replay:'独立复测',waiting:'待执行'}
 const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
 const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
-let tasks=[],selected='',busy=false,posting=false,online=false,epoch=0,last=''
+let deepseek=false,tasks=[],selected='',busy=false,posting=false,online=false,epoch=0,last=''
 function controls(){
  const t=tasks.find(t=>t.key===selected)
  $('retry').hidden=!t?.retryable
@@ -90,7 +100,7 @@ function controls(){
 }
 function render(){
  controls()
- const signature=JSON.stringify([tasks,selected])
+ const signature=JSON.stringify([tasks,selected,deepseek])
  if(last===signature)return
  const t=tasks.find(t=>t.key===selected)||{}
  $('history').replaceChildren(...tasks.map(item=>{
@@ -135,6 +145,27 @@ function render(){
    else{a.target='_blank';a.rel='noopener'}
    return a
  }
+ $('scope').textContent=deepseek
+   ?'新任务结束并释放设备锁后，自动调用一次 DeepSeek，可能产生费用。仅发送匿名事实（步骤序号、两轮状态、原因类别和统计计数），不发送截图或 XML。未授权的历史任务不会补发。'
+   :'DeepSeek 协作已关闭。本次运行不发送复核请求。'
+ const d=t.deputy||{},result=d.result||{}
+ const states={pending:'待复核',running:'复核中',completed:'已返回',blocked:'复核受阻',unknown:'调用结果未知',invalid:'回执无效'}
+ const waiting=t.review_consent&&deepseek&&(t.active||['queued','running'].includes(t.status))
+ const fallback=!t.key?'尚未选择任务':waiting?'等待任务结束或服务返回':t.review_consent?'暂无回执':'此任务未启用复核'
+ $('reviewStatus').textContent=[Object.hasOwn(states,d.status)?states[d.status]:d.status||fallback,d.assignment,d.error].filter(Boolean).join(' · ')
+ $('analysis').replaceChildren()
+ for(const [field,title] of [['focus','关注步骤'],['diagnosis','诊断'],['counterexample','反例'],['check','建议核查']]){
+   if(d.status==='completed'&&result[field])$('analysis').append(node('h3',title),node('p',result[field]))
+ }
+ const received=Object.keys(d).length>0
+ $('receipt').replaceChildren()
+ if(received)$('receipt').append(link('deputy.json','↓ deputy.json',true))
+ $('reviewDetails').hidden=!received
+ $('reviewMeta').replaceChildren(...[
+   ['开始',d.started],['结束',d.ended],['耗时（毫秒）',d.elapsed_ms],['模型',d.model],
+   ['路径',d.route],['HTTP',d.http_status],['用量',JSON.stringify(d.usage)],['复核退出码',d.exit_code],
+   ['输入 SHA-256',d.input_sha256],['输出 SHA-256',d.output_sha256]
+ ].map(([k,v])=>node('div',k+'　'+(v??'—'))))
  const files=t.artifacts||[]
  $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+name,true)))
  if(files.includes('report.html'))$('exports').prepend(link('report.html','查看报告 ↗'))
@@ -157,7 +188,7 @@ async function refresh(){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(request!==epoch)return
-   tasks=data.tasks;busy=!!data.active;online=true
+   deepseek=!!data.deepseek;tasks=data.tasks;busy=!!data.active;online=true
    if(!tasks.some(t=>t.key===selected))selected=tasks[0]?.key||''
    render()
    $('live').textContent='● 本机在线'

@@ -1,0 +1,101 @@
+"""Exercise real console/queue delivery with only the provider transport substituted."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from workbench import console
+from workbench.blind.common import put, read, sha
+from workbench.clone import deepseek, deputy, paired, queue
+
+
+class ReviewFlow(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root/'device.lock').touch()
+        apk = self.root/'clone-probe.apk'
+        apk.write_bytes(b'offline')
+        apk.with_suffix('.apk.sha256').write_text(sha(apk.read_bytes()))
+        self.enterContext(patch.object(paired, 'APK', apk))
+        self.enterContext(patch.object(deepseek, '_configured', return_value='test-only'))
+        self.http = self.enterContext(patch.object(deepseek, 'HTTPSConnection'))
+        self.conn = self.http.return_value
+        self.reply = self.conn.getresponse.return_value
+        self.reply.status = 200
+        self.sample = dict(focus='L01', diagnosis='需要复查基线登记是否缺失',
+                           counterexample='若登记尚未完成，可能被误判为设备异常',
+                           check='对照基线和任务状态记录')
+        self.answer(self.sample)
+
+    def answer(self, value):
+        self.reply.read.return_value = json.dumps(
+            dict(model='deepseek-flash', usage=dict(total_tokens=230, misc='hidden'),
+                 choices=[dict(finish_reason='stop',
+                               message=dict(role='assistant', content=json.dumps(value)))]),
+            ensure_ascii=False).encode()
+
+    def run_once(self):
+        with console.Console(self.root, deepseek=True) as server:
+            key = server.submit(None)
+            server.worker.join(timeout=10)
+            self.assertFalse(server.worker.is_alive())
+            folder = self.root/'clone-v1'/key
+            self.assertEqual(read(folder/'task.json')['status'], 'blocked')
+            self.assertEqual(server.tasks()['tasks'][0]['deputy'], read(folder/'deputy.json'))
+            return folder
+
+    def test_request_follows_release_and_is_never_repeated(self):
+        def check(*args):
+            with queue.exclusive(self.root/'device.lock'):
+                self.assertEqual(args[:2], ('POST','/chat/completions'))
+                self.assertNotIn('ui-', args[2].decode())
+                self.assertNotIn('tools', json.loads(args[2]))
+        self.conn.request.side_effect = check
+        folder = self.run_once()
+        receipt = read(folder/'deputy.json')
+        self.assertEqual(receipt['status'], 'completed')
+        self.assertEqual(receipt['result'], self.sample)
+        self.assertEqual(receipt['usage'], {'total_tokens':230})
+        self.assertEqual(deputy.verify(folder), 0)
+        self.assertEqual(deputy.dispatch(folder), 0)
+        self.conn.request.assert_called_once()
+        self.assertNotIn('test-only', str(receipt))
+        self.assertNotIn('ui-', str(receipt))
+        path = folder/'deputy'/'result.txt'
+        path.write_bytes(b'{}')
+        self.assertEqual(deputy.verify(folder), 2)
+        self.assertEqual(deputy.dispatch(folder), 2)
+        self.conn.request.assert_called_once()
+
+    def test_missing_consent_cannot_bill(self):
+        with console.Console(self.root) as server:
+            key = server.submit(None)
+            server.worker.join(timeout=10)
+            self.assertEqual(deputy.dispatch(self.root/'clone-v1'/key), 2)
+        self.http.assert_not_called()
+
+    def test_timeout_is_not_retried(self):
+        self.conn.request.side_effect = TimeoutError('hidden')
+        folder = self.run_once()
+        self.assertEqual(read(folder/'deputy.json')['status'], 'unknown')
+        self.assertEqual(deputy.dispatch(folder), 2)
+        self.assertNotIn('hidden', (folder/'deputy.json').read_text())
+        self.conn.request.assert_called_once()
+
+    def test_wrong_step_cannot_become_review(self):
+        self.answer(dict(self.sample, focus='L11'))
+        folder = self.run_once()
+        self.assertEqual(read(folder/'deputy.json')['status'], 'invalid')
+        self.assertEqual(deputy.verify(folder), 2)
+        self.assertFalse('result' in read(folder/'deputy.json'))
+
+    def test_rejection_no_redirect_or_provider_body(self):
+        self.reply.status = 302
+        folder = self.run_once()
+        self.reply.read.assert_not_called()
+        self.conn.request.assert_called_once()
+        self.assertEqual(read(folder/'deputy.json')['http_status'], 302)
+        self.assertEqual(deputy.verify(folder), 2)

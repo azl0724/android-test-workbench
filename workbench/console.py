@@ -53,6 +53,18 @@ def record(folder, name):
     return {}
 
 
+TERMINAL = ('verified', 'failed', 'blocked')
+CONSENT = 'deputy-consent.json'
+
+
+def opted_in(folder, task):
+    consent = record(folder, CONSENT)
+    return (task.get('origin') == 'console' and task.get('key') == folder.name
+            and task.get('profile') == 'paired' and bool(task.get('submission_sha256'))
+            and consent == dict(key=folder.name, submission_sha256=task['submission_sha256'],
+                                review='codex-deputy-v1'))
+
+
 def snapshot(folder):
     key = folder.name
     if not re.fullmatch(KEY, key) or folder.parent.is_symlink() or folder.is_symlink():
@@ -76,12 +88,15 @@ def snapshot(folder):
     names = set(os.listdir(folder)) if not folder.is_symlink() else set()
     frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
                     and n[:-4] + '.xml' in names)
-    return dict(result, key=key, progress=progress, error=error, frames=frames,
+    receipt = record(folder, 'deputy.json') if task.get('status') in TERMINAL else {}
+    return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
+                key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, root, port=0):
+    def __init__(self, root, port=0, *, deepseek=False):
+        self.deepseek = deepseek
         self.root = Path(root).resolve(strict=True)
         lock = self.root / 'device.lock'
         self.folder = self.root / 'clone-v1'
@@ -112,7 +127,7 @@ class Console(ThreadingHTTPServer):
                                and bool(re.fullmatch(OWN, key)))
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
-        return dict(tasks=rows, active=active)
+        return dict(tasks=rows, active=active, deepseek=self.deepseek)
 
     def submit(self, retry):
         with self.guard:
@@ -129,7 +144,12 @@ class Console(ThreadingHTTPServer):
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
                     return None
-                queue.enqueue(self.root, key, profile='paired', origin='console')
+                task = queue.enqueue(self.root, key, profile='paired', origin='console')
+                if self.deepseek:
+                    # Bind consent to this immutable submission, never to a later page load.
+                    queue.frozen(self.folder / key / CONSENT, dict(
+                        key=key, submission_sha256=task['submission_sha256'],
+                        review='codex-deputy-v1'))
             self.active = key
             self.messages.pop(key, None)
             self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
@@ -139,11 +159,27 @@ class Console(ThreadingHTTPServer):
     def run_task(self, key):
         message = ''
         try:
-            queue.work(self.root, only=key)
+            task = queue.work(self.root, only=key)
         except BlockingIOError:
             message = '工作台锁被占用。确认设备空闲后手动重试。'
         except Exception:
             message = '未能执行，请核对前序任务、清理状态与工作台构建。'
+        else:
+            # queue.work has released both leases. Review cannot change the task verdict.
+            if self.deepseek:
+                try:
+                    folder = self.folder / key
+                    saved = record(folder, 'task.json')
+                    if (isinstance(task, dict) and task.get('status') in TERMINAL
+                            and opted_in(folder, task) and opted_in(folder, saved)
+                            and saved.get('status') == task['status']
+                            and not (folder / 'deputy.json').exists()):
+                        from .clone import deputy
+                        deputy.dispatch(folder)
+                        if not record(folder, 'deputy.json'):
+                            message = '协作未生成回执，未自动重试。'
+                except Exception:
+                    message = '协作不可用，请核对本机服务。未自动重试。'
         finally:
             with self.guard:
                 self.active = None
@@ -215,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
                 mime = EXPORTS.get(name)
                 if row and re.fullmatch(FRAME + r'\.(png|xml)', name) and name[:-4] in row['frames']:
                     mime = 'image/png' if name.endswith('.png') else 'text/plain; charset=utf-8'
+                if row and row['deputy'] and mode == 'download' and name == 'deputy.json':
+                    mime = 'application/json'
                 if row and mime:
                     data = read_file(folder, name)
                     return self.reply(200, data, mime, name if mode == 'download' else None)
@@ -228,10 +266,12 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')
+    parser.add_argument('--deepseek', action='store_true', default=os.getenv('ATW_DEEPSEEK') == '1',
+                        help='新任务完成后调用一次 DeepSeek 复核匿名事实，可能产生费用')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        server = Console(args.root, args.port)
+        server = Console(args.root, args.port, deepseek=args.deepseek)
     except (OSError, ValueError, OverflowError):
         parser.error('请检查原工作台目录、device.lock 与端口')
     with server:

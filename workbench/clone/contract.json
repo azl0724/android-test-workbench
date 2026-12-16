@@ -1,7 +1,7 @@
 {
   "version": "clone-v1",
   "operator": {
-    "version": "0.2.0-preview.1",
+    "version": "0.2.0-preview.2",
     "profile": "paired",
     "collaboration": {
       "version": "codex-deputy-v1",
