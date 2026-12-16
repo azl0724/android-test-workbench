@@ -77,9 +77,12 @@ class SyntheticPhone(device.Phone):
             for i, name in enumerate(names):
                 row = widget(box, 'app', cls='LinearLayout')
                 row.set('bounds', f'[0,{100*i+40}][400,{100*i+140}]')
-                widget(row, 'iv_icon', cls='ImageView')
-                widget(widget(row, 'wrapper', cls='LinearLayout'), 'tv_name', name)
-                widget(row, 'iv_btn', cls='ImageView', desc='选择', click=True)
+                y = 100*i+40
+                widget(row, 'iv_icon', cls='ImageView').set('bounds', f'[20,{y+10}][80,{y+90}]')
+                text = widget(widget(row, 'wrapper', cls='LinearLayout'), 'tv_name', name)
+                text.set('bounds', f'[100,{y+20}][280,{y+80}]')
+                button = widget(row, 'iv_btn', cls='ImageView', desc='选择', click=True)
+                button.set('bounds', f'[300,{y+20}][380,{y+80}]')
         elif self.screen == 'options':
             widget(body, 'et_name', LABEL, 'EditText')
             widget(body, 'name', '名称')

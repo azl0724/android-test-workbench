@@ -29,6 +29,8 @@ def _page(port, first):
     check(view.front == HOST and not view.barrier and port.phone.front() == HOST,
           '应用选择页前台或安全条件已改变')
     check(all(n.get('package') in (None, '', HOST, 'com.android.systemui')
+              and (n.get('package') == HOST or not any(n.get(k) == 'true'
+                   for k in ('clickable', 'long-clickable')))
               for n in ET.fromstring(view.xml).iter() if n.get('displayed') != 'false'),
           '选择页出现其他窗口')
     check(sum(n.get('resource-id') == _HISTORY for n in port.ns) <= 1, '最近分区重复')
@@ -129,6 +131,16 @@ class _HeadedList(tuple):
         return self
 
 
+class _WithHistory(tuple):
+    """Verified normal rows under a separately excluded history area."""
+
+    def __new__(cls, names, rows, opening):
+        self = super().__new__(cls, names)
+        self.ordinary = rows
+        self.opening = opening
+        return self
+
+
 def _shape(node, ignored):
     return (node.tag, tuple(sorted((k, v) for k, v in node.items() if k not in ignored)),
             tuple(_shape(child, ignored) for child in node))
@@ -194,8 +206,7 @@ def _single_screen(ns, box, rows, partial):
         if child.get('resource-id') == title_id:
             group = child.get('text', '')
             check(child.get('class') == 'android.widget.TextView' and not len(child)
-                  and child.get('enabled') == 'true' and child.get('clickable') != 'true'
-                  and child.get('long-clickable') != 'true'
+                  and child.get('enabled') == 'true'
                   and not any(child.get(k) for k in
                               ('content-desc', 'hint', 'tooltip-text', 'state-description'))
                   and re.fullmatch('[A-Z#]', group) and group not in groups
@@ -249,6 +260,12 @@ def _walk(port, expected=None, target_name=LABEL):
     seen = set()
     stalls = 0
     sections = ()
+    ordinary = ()
+    opening = None
+
+    def complete():
+        return _WithHistory(inventory, ordinary, opening) if opening else inventory
+
     prior = {}
     confirming = False
     for step in range(_LIMIT + 1):
@@ -260,7 +277,7 @@ def _walk(port, expected=None, target_name=LABEL):
         if confirming:
             check(frame == previous and not partial and box.get('scrollable') == 'true',
                   '末端复读不稳定')
-            return inventory
+            return complete()
         if frame == previous:
             stalls += 1
         else:
@@ -287,6 +304,17 @@ def _walk(port, expected=None, target_name=LABEL):
                 check(section is None or section == sections[pos], '重叠分区变化')
             else:
                 sections += (section or (sections[-1] if sections else None),)
+        if step == 0:
+            if (any(n.get('resource-id') == HOST+':id/ll_his_area' for n in port.ns)
+                    and any(n.get('resource-id') == _HISTORY for n in box[0].iter())):
+                opening = _shape(box, {'window-id'})
+            if isinstance(expected, _WithHistory):
+                check(opening and opening == expected.opening and rows[0][0] == target_name
+                      and rows[0][1] == 'A', '最近区或 A 组首行与安装后不符')
+        if opening:
+            ordinary += tuple((row[0], sections[start+i],
+                               _shape(row[2], {'index', 'bounds', 'drawing-order', 'window-id'}))
+                              for i, row in enumerate(rows) if i >= overlap)
         inventory += names[overlap:]
         check(len(set(inventory)) == len(inventory), '跨页重名或重复')
         fixed = _single_screen(port.ns, box, rows, partial) if step == 0 else None
@@ -320,12 +348,14 @@ def _walk(port, expected=None, target_name=LABEL):
                           and button.get('class') == 'android.widget.ImageView'
                           and all(n in (row, button) or n.get('clickable') != 'true'
                                   for n in parts), '缺少同行唯一选择控件')
+                    # Include excluded history controls when vetoing overlaps.
+                    _check_cells(port.ns, row, parts, label, button)
                     return button
         scrollable = box.get('scrollable')
         check(scrollable in ('true', 'false'), '无法确认列表滚动状态')
         if scrollable == 'false' or stalls >= 2:
             check(not partial and expected is None, '未找到完整目标或未能核实列表末尾')
-            return inventory
+            return complete()
         check(step < _LIMIT, '选择列表超过扫描上限')
         # A full bottom-aligned row plus a motionless drag still needs an
         # independent stable read. Other stalled pages get a second small drag.
@@ -343,7 +373,10 @@ def scan(port):
 def choose(port, before, after, *, target_name=LABEL):
     check(re.fullmatch(re.escape(LABEL)+r'(?: [0-9A-F]{8})?', target_name), '测试标签格式不符')
     if isinstance(before, _HeadedList) or isinstance(after, _HeadedList):
-        check(isinstance(before, _HeadedList) and isinstance(after, _HeadedList)
+        # Reinstalling the fixture can make a history section appear. It
+        # cannot supply the candidate: compare all *ordinary* rows, and
+        # require the same opening again with the regular A group first.
+        check(isinstance(before, _HeadedList) and isinstance(after, (_HeadedList, _WithHistory))
               and after[0] == target_name and after.ordinary[0][1] == 'A'
               and after.ordinary[1:] == before.ordinary, '安装前后完整分区或既有行不符')
     else:

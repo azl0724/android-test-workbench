@@ -22,16 +22,17 @@ def page(*names, section='A', history=False, scroll=False, cut=False, offset=0):
     if history:
         recent = item(box, 'll_his_list', bounds='[0,100][400,160]')
         item(recent, 'tv_name', LABEL)
-        item(recent, 'iv_btn', clickable='true')
+        item(recent, 'iv_btn', clickable='true', bounds='[300,105][380,155]')
     y = 160 + offset
     if section:
         item(box, text=section, bounds=f'[0,{y}][400,{y+20}]')
         y += 20
     for name in names:
         row = item(box, cls='LinearLayout', bounds=f'[0,{y}][400,{y+100}]')
-        item(row, 'iv_icon')
-        item(row, 'tv_name', name)
-        item(row, 'iv_btn', cls='ImageView', clickable='true', **{'content-desc': '选择'})
+        item(row, 'iv_icon', cls='ImageView', bounds=f'[20,{y+20}][80,{y+80}]')
+        item(row, 'tv_name', name, bounds=f'[100,{y+20}][280,{y+80}]')
+        item(row, 'iv_btn', cls='ImageView', clickable='true', bounds=f'[300,{y+20}][380,{y+80}]',
+             **{'content-desc': '选择'})
         y += 100
     if cut:
         item(item(box, bounds='[0,598][400,600]'), 'tv_name', 'Tail')
@@ -156,6 +157,27 @@ class PickerScanTest(unittest.TestCase):
                     page('Alpha', 'Beta', section='B', offset=-10)):
             self.assertRaises(Blocked, picker_scan.scan, Fake(clipped, bad))
 
+    def test_all_picker_targets_require_unobstructed_same_row_geometry(self):
+        for fault in ('no_owner', 'overlay', 'recent', 'other_app', 'out_of_row', 'missing'):
+            with self.subTest(fault=fault), self.assertRaises(Blocked):
+                root = ET.fromstring(page(LABEL, 'Beta', history=True))
+                button = root[1][-2][-1]
+                rect = button.get('bounds')
+                if fault in ('no_owner', 'overlay'):
+                    extra = item(root, text='安装', clickable='true', bounds=rect)
+                    if fault == 'no_owner':
+                        del extra.attrib['package']
+                elif fault == 'recent':
+                    root[1][0][-1].set('bounds', rect)
+                elif fault == 'other_app':
+                    root[1][-1][-1].set('bounds', rect)
+                elif fault == 'out_of_row':
+                    button.set('bounds', '[300,300][380,340]')
+                else:
+                    del button.attrib['bounds']
+                picker_scan.choose(Fake(ET.tostring(root, encoding='unicode')),
+                                   ('Beta',), (LABEL, 'Beta'))
+
     def test_stale_before_drag(self):
         p = Fake(page('Alpha', scroll=True))
         p.source = lambda: page('Other')
@@ -175,7 +197,8 @@ def indexed_page(installed, window):
         groups.insert(0, ('A', LABEL))
     y = 100
     for index, (group, name) in enumerate(groups):
-        item(box if index else area, 'tv_label', group, bounds=f'[0,{y}][400,{y+20}]')
+        item(box if index else area, 'tv_label', group, bounds=f'[0,{y}][400,{y+20}]',
+             clickable='true', **{'long-clickable': 'true'})
         y += 20
         row = item(box, cls='LinearLayout', bounds=f'[0,{y}][400,{y+100}]')
         item(row, 'iv_icon', cls='ImageView', bounds=f'[20,{y+20}][80,{y+80}]')
@@ -214,6 +237,35 @@ class IndexedPickerTest(unittest.TestCase):
         self.assertEqual(target.get('resource-id'), HOST + ':id/iv_btn')
         self.assertFalse(reopened.actions)
 
+    def test_reinstall_with_separate_history_must_select_only_normal_group(self):
+        root = indexed_page(True, 2)
+        area = root[1]
+        box, title = area
+        area.remove(title)
+        box.insert(0, title)
+        recent = ET.Element('node', {'class': 'android.widget.LinearLayout', 'package': HOST,
+                                     'bounds': '[0,0][400,100]'})
+        history = item(recent, 'll_his_area', cls='LinearLayout')
+        item(history, text='最近')
+        group = item(history, 'll_his_list', cls='LinearLayout')
+        item(group, 'tv_name', LABEL)
+        item(group, 'iv_btn', cls='ImageView', clickable='true', bounds='[320,20][380,80]')
+        box.insert(0, recent)
+        root.remove(root[0])
+        item(root, text='选择应用程序')
+        area.set('bounds', '[0,0][400,600]')
+        box.set('bounds', '[0,0][400,600]')
+        prior = picker_scan.scan(self.view(indexed_page(False, 1)))
+        current = picker_scan.scan(self.view(root))
+        fresh = self.view(root)
+        chosen = picker_scan.choose(fresh, prior, current)
+        self.assertIs(chosen, next(n for n in fresh.ns if n.get('bounds')=='[320,140][380,200]'))
+        box[-1][1].set('text', 'Replacement')
+        self.assertRaises(Blocked, picker_scan.choose, self.view(root), prior, current)
+        box[-1][1].set('text', 'Other')
+        box[1].set('text', 'B')
+        self.assertRaises(Blocked, picker_scan.choose, self.view(root), prior, current)
+
     def test_sibling_title_cannot_use_names_alone(self):
         prior, current = self.inventories()
         for a, b in ((tuple(prior), current), (prior, tuple(current)), (tuple(prior), tuple(current))):
@@ -223,7 +275,7 @@ class IndexedPickerTest(unittest.TestCase):
     def test_sibling_title_reopen_rejects_changed_or_incomplete_tree(self):
         prior, current = self.inventories()
         for fault in ('missing', 'wrong_parent', 'wrong_parent_id', 'not_a', 'duplicate',
-                      'hidden', 'disabled', 'clickable', 'clipped_first', 'misaligned_title',
+                      'hidden', 'disabled', 'clipped_first', 'misaligned_title',
                       'gap', 'scrollable', 'lost_tail', 'moved_group', 'changed_old_icon',
                       'recent', 'wrong_name_class', 'duplicate_target'):
             with self.subTest(fault=fault):
@@ -245,8 +297,6 @@ class IndexedPickerTest(unittest.TestCase):
                     header.set('displayed', 'false')
                 elif fault == 'disabled':
                     header.set('enabled', 'false')
-                elif fault == 'clickable':
-                    header.set('clickable', 'true')
                 elif fault == 'clipped_first':
                     box[0].set('bounds', '[0,120][400,195]')
                 elif fault == 'misaligned_title':
