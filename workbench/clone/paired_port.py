@@ -6,15 +6,94 @@ from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 from ..blind.device import W3C, xpath_value
-from ..blind.screen import AUTH
+from ..blind.screen import AUTH, interpret
 from . import controls, picker_scan
 from .lifecycle import Blocked, OPS
-from .port import (ADD, HOST, LABEL, NAME, PROBE, Port, _fixture_identity, by_id, check, one,
+from .port import (ADD, HAZARD, HOST, LABEL, NAME, PROBE, Port, _fixture_identity, by_id, check, one,
                    picker, probe)
 
 H = HOST + ':id/'
 P = PROBE + ':id/'
 DEFAULTS = (LABEL, LABEL + '(1)')
+
+
+def _picker_reference(entry, scanned, inventory):
+    # Only a separately attested, stable first-round viewport can authorize a read.
+    if (isinstance(inventory, picker_scan._HeadedList)
+            and picker_scan._shape(ET.fromstring(entry), set()) ==
+            picker_scan._shape(ET.fromstring(scanned), set())):
+        return scanned
+
+
+def _window(tree):
+    ids = {n.get('window-id') for n in tree.iter() if n is not tree}
+    check(len(ids) == 1 and next(iter(ids)) and tree.tag == 'hierarchy'
+          and tree.get('displayed') != 'false' and tree.get('package') in (None, '', HOST)
+          and all(n.get('package') == HOST and n.get('displayed') == 'true'
+                  for n in tree.iter() if n is not tree), '选择页窗口归属或可见性不明')
+    return ids.pop()
+
+
+def _loading_picker(raw, reference):
+    """Recognize only the non-interactive placeholder under the same picker toolbar."""
+    view = interpret(raw, HOST, HOST)
+    check(reference and not view.barrier and not view.notice, '缺少首轮选择页对照或存在风险')
+    root, full = ET.fromstring(raw), ET.fromstring(reference)
+    window = _window(root)
+    _window(full)
+    ns, prior = list(root.iter()), list(full.iter())
+
+    def structure(tree):
+        items = list(tree.iter())
+        parent = {child: i for i, node in enumerate(items) for child in node}
+        return [(parent[n], n.get('class')) for n in items[1:]]
+
+    shape = [(i, 'android.widget.' + c) for i, c in (
+        (0, 'FrameLayout'), (1, 'LinearLayout'), (2, 'FrameLayout'),
+        (3, 'LinearLayout'), (4, 'FrameLayout'), (5, 'LinearLayout'),
+        (6, 'LinearLayout'), (7, 'ImageView'), (7, 'TextView'),
+        (6, 'LinearLayout'), (10, 'ImageView'), (10, 'TextView'))]
+    check(structure(root) == shape and structure(full)[:9] == shape[:9]
+          and all(a.tag == b.tag and all(a.get(k) == b.get(k) for k in
+                  (*controls.FIELDS, 'bounds', 'enabled', 'clickable'))
+                  for a, b in zip(ns[:10], prior[:10])), '选择页标题栏或占位层级不符')
+    back, title, label = ns[8], ns[9], ns[12]
+    check(title.get('text') == '选择应用程序'
+          and [n for n in ns if n.get('text')] == [title, label]
+          and [n for n in ns if n.get('content-desc')] == [back]
+          and [n for n in ns if n.get('clickable') == 'true'] == [back]
+          and re.search(r'返回|向上导航|\b(?:back|navigate up)\b', controls._words(back), re.I)
+          and label.get('text').strip() and label.get('text').isprintable(),
+          '选择页标题、返回或占位标签不符')
+    for i, n in enumerate(ns[1:], 1):
+        words = normalize('NFKC', controls._words(n))
+        check(n.tag in ('node', n.get('class')) and n.get('enabled') == 'true'
+              and n.get('clickable') in ('true', 'false')
+              and all(n.get(k, 'false') == 'false' for k in (
+                  'password', 'long-clickable', 'scrollable', 'checkable', 'checked', 'editable',
+                  'context-clickable', 'dismissable', 'text-entry-key', 'showing-hint',
+                  'focused', 'selected', 'content-invalid'))
+              and not any(n.get(k) for k in ('hint', 'tooltip-text', 'state-description', 'error'))
+              and n.get('resource-id') not in (ADD, NAME, H+'indexableLayout', H+'ll_his_list')
+              and not any(rule.search(words) for rule in (AUTH, HAZARD, controls.DENY, controls.DESTRUCTIVE))
+              and (i <= 9 or not re.search(r'点击|重试|返回|失败|错误|异常|打开|设置|没有可选|'
+                                            r'\b(?:btn|button|retry|atw|error|continue|proceed)\b', words, re.I))
+              and not re.search(r'确定|确认|取消|拒绝|警告|弹窗|对话框|隐私|协议|开启|继续|广告|'
+                                r'\b(?:dialog|popup|overlay|alert|cancel|confirm|permission|ok|accept)\b',
+                                words, re.I), '占位页存在其他提示或操作')
+    return window
+
+
+def _confirm_picker(raw, reference, window):
+    tree = ET.fromstring(raw)
+    check(_window(tree) == window and picker_scan._shape(tree, {'window-id'}) ==
+          picker_scan._shape(ET.fromstring(reference), {'window-id'}), '复查选择页窗口或完整列表变化')
+
+
+def _no_nested_retry():
+    # Phone.observe calls retry_guard inside its transport exception handler.
+    # Propagate the original error instead of starting another observation.
+    raise
 
 
 def _key(value):
@@ -219,6 +298,7 @@ class PairedPort(Port):
         self._empty_at_launch = False
         self._processes = set()
         self._reopened = None
+        self._picker_confirmation = None
 
     def _mark(self, key):
         self.witnesses[key] = self.proof.copy()
@@ -234,6 +314,8 @@ class PairedPort(Port):
         elif not any(n.get('resource-id', '').startswith(P) for n in ns):
             check(not self.view.barrier and all(n.get('package') == HOST for n in ns),
                   '页面存在风险或其他窗口')
+        if self._picker_confirmation:
+            _confirm_picker(self.view.xml, *self._picker_confirmation)
         return ns
 
     def _fresh(self):
@@ -297,6 +379,21 @@ class PairedPort(Port):
     def _add(self):
         check(home(self.ns) == self.inventory, '首页清单变化')
         self._act(by_id(self.ns, ADD))
+        if (self.op == 'home' and self.required_baseline is not None
+                and not any(n.get('class', '').endswith(('RecyclerView', 'EditText')) for n in self.ns)):
+            check(self.required_baseline[0] == self.inventory
+                  and self.required_baseline[2] == self.initial_tasks
+                  and 'baseline_loading' not in self.witnesses, '复测基线变化或已复查')
+            reference = getattr(self.capture, 'first_picker', None)
+            window = _loading_picker(self.view.xml, reference)
+            self._mark('baseline_loading')
+            self._picker_confirmation = reference, window
+            guard = self.phone.retry_guard
+            try:
+                self.phone.retry_guard = _no_nested_retry
+                self._sample()
+            finally:
+                self.phone.retry_guard = guard
         picker(self.ns)
 
     def _baseline(self):
@@ -307,8 +404,16 @@ class PairedPort(Port):
         self._mark('initial_tasks')
         check(set(self.initial_tasks) <= set(self.inventory), '存在来源不明的既有任务')
         check(self._leave_tasks() == self.inventory, '任务检查后首页变化')
-        self._add()
-        self.before_install = picker_scan.scan(self)
+        self._mark('baseline_add')
+        try:
+            self._add()
+            self._mark('baseline_picker')
+            entry = getattr(self.view, 'xml', None)
+            self.before_install = picker_scan.scan(self)
+        finally:
+            self._picker_confirmation = None
+        if self.required_baseline is None and self.capture is not None:
+            self.capture.first_picker = _picker_reference(entry, self.view.xml, self.before_install)
         check(not any(_key(name).startswith(_key(LABEL)) for name in self.before_install),
               '安装前存在同名候选')
         picker(self.ns)

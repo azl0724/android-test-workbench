@@ -360,3 +360,61 @@ class IndexedPickerTest(unittest.TestCase):
                     prior = tuple(prior)
                 current = picker_scan.scan(self.view(root))
                 picker_scan.choose(self.view(root), prior, current)
+
+
+def baseline_picker(window, *, loading=False, installed=False):
+    """Synthetic test labels. The loading placeholder is a toolbar sibling."""
+    root = ET.Element('hierarchy')
+    body = root
+    for name in ('FrameLayout', 'LinearLayout') * 3:
+        body = item(body, cls=name)
+    toolbar = item(body, cls='LinearLayout')
+    item(toolbar, 'iv_btn_back', cls='ImageView', clickable='true',
+         bounds='[0,0][48,48]', **{'content-desc': '返回'})
+    title, area = indexed_page(installed, window)
+    toolbar.append(title)
+    if loading:
+        placeholder = item(body, 'placeholder', cls='LinearLayout')
+        item(placeholder, cls='ImageView')
+        item(placeholder, text='Synthetic')
+    else:
+        body.append(area)
+    for n in root.iter('node'):
+        n.attrib.update({'displayed': 'true', 'window-id': str(window)})
+        for k in ('clickable', 'long-clickable', 'password', 'scrollable', 'checked', 'checkable'):
+            n.attrib.setdefault(k, 'false')
+    return ET.tostring(root, encoding='unicode')
+
+
+class BaselinePickerTest(unittest.TestCase):
+    def test_placeholder_never_qualifies_as_a_picker(self):
+        from workbench.clone import paired_port as pp
+        raw = baseline_picker(2, loading=True)
+        reference = baseline_picker(1)
+        self.assertRaises(Blocked, pp.picker, nodes(raw))
+        self.assertRaises(Blocked, picker_scan.scan, Fake(raw))
+        self.assertEqual(pp._loading_picker(raw, reference), '2')
+        self.assertRaises(Blocked, pp._loading_picker, raw, None)
+        self.assertRaises(Blocked, pp._loading_picker, raw, reference.replace('iv_btn_back', 'other'))
+        self.assertIsNone(pp._picker_reference(reference, reference, ('Beta', 'Other')))
+        for i, key, value in (
+                (1, 'window-id', '3'), (1, 'displayed', 'false'), (2, 'package', 'other'),
+                (2, 'clickable', 'true'), (3, 'password', 'true'), (4, 'checkable', 'true'),
+                (5, 'checked', 'true'), (6, 'scrollable', 'true'), (7, 'long-clickable', 'true'),
+                (8, 'content-desc', 'Other'), (9, 'text', 'Other'), (10, 'hint', 'Other'),
+                (10, 'resource-id', HOST+':id/indexableLayout'), (10, 'resource-id', HOST+':id/dialog'),
+                (11, 'content-desc', 'Continue'), (11, 'tooltip-text', 'Hidden'),
+                (12, 'state-description', 'Other'), (12, 'class', 'android.widget.EditText'),
+                (12, 'context-clickable', 'true'), (12, 'dismissable', 'true'),
+                (12, 'selected', 'true'), (12, 'focused', 'true'), (12, 'error', '登录失败'),
+                (12, 'text', '加载失败'), (12, 'text', '网络异常'), (12, 'text', '请重试'),
+                (12, 'text', '打开隐私设置'), (12, 'text', 'Continue'), (12, 'text', 'Agree and proceed'),
+                (12, 'text', ''), (12, 'text', '账户'), (12, 'text', '登录'), (12, 'text', '授权'),
+                (12, 'text', '确认'), (12, 'text', '删除'), (12, 'text', 'allow access')):
+            with self.subTest(index=i, key=key, value=value), self.assertRaises(Blocked):
+                tree = ET.fromstring(raw)
+                list(tree.iter())[i].set(key, value)
+                pp._loading_picker(ET.tostring(tree, encoding='unicode'), reference)
+        tree = ET.fromstring(raw)
+        item(tree, text='Extra')
+        self.assertRaises(Blocked, pp._loading_picker, ET.tostring(tree, encoding='unicode'), reference)

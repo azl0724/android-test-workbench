@@ -130,3 +130,174 @@ class ReviewTest(unittest.TestCase):
                     path.write_bytes(original)
             self.assertEqual(read(folder/'task.json')['status'], 'verified')
             self.assertEqual(self.audit(folder, 'ok'), summary)
+
+
+class LoadingPickerReviewTest(unittest.TestCase):
+    def run_pair(self, fault=''):
+        from test_picker_scan import baseline_picker
+        from workbench.clone import queue
+
+        class Phone(flow.SyntheticPhone):
+            observations = 0
+
+            def observe(self, launching=False):
+                if self.screen == 'picker' and not self.installed:
+                    self.observations += 1
+                    if fault == 'timeout' and self.stage == 2 and self.observations == 2:
+                        with patch.object(self, '_observe', side_effect=TimeoutError()):
+                            return device.Phone.observe(self)
+                return super().observe(launching)
+
+            def source(self):
+                if self.screen != 'picker':
+                    return super().source()
+                count = self.observations
+                stage = 1 if fault == 'first' else 2
+                loading = self.stage == stage and not self.installed and (
+                    count == 1 or (fault == 'twice' and count == 2))
+                raw = baseline_picker(self.stage, loading=loading, installed=self.installed)
+                if loading and fault == 'unsafe':
+                    return raw.replace('Synthetic', '账户')
+                if self.stage == 2 and not self.installed:
+                    if fault == 'changed' and count == 2:
+                        return raw.replace('Other', 'Changed')
+                    if fault == 'window' and count == 2:
+                        return raw.replace('window-id="2"', 'window-id="3"')
+                    if fault == 'drift' and count == 3:
+                        return raw.replace('scrollable="false"', 'scrollable="true"')
+                return raw
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root/'device.lock').touch()
+        apk = root/'clone-probe.apk'
+        apk.write_bytes(b'synthetic')
+        apk.with_suffix('.apk.sha256').write_text(sha(apk.read_bytes()), encoding='ascii')
+        target = dict(package=HOST, app_version='4.1.0', version_code='763',
+                      activity=HOST+'/.MainActivity', model='offline', sdk='33')
+
+        def release(phase):
+            put(phase/'session.private.json', dict(closed=True, at=device.now()))
+            return 'confirmed'
+
+        with patch.multiple(paired, APK=apk, Phone=Phone, Fixture=flow.SyntheticFixture,
+                            release=release, identify=lambda p: ('synthetic', target),
+                            enrollment=lambda r: (sha(b'synthetic'), target)):
+            queue.enqueue(root, 'demo', profile='paired')
+            task = queue.work(root, only='demo')
+        return root/'clone-v1'/'demo', task
+
+    def test_one_read_same_actions_and_independent_verification(self):
+        from workbench.clone import pair_verify
+        folder, task = self.run_pair()
+        self.assertEqual(task['status'], 'verified', task.get('error'))
+        pair_verify.check(folder)
+        first, replay = folder/'first', folder/'replay'
+        self.assertNotIn('baseline_loading', read(first/'witnesses.json'))
+        points = read(replay/'witnesses.json')
+        scan = read(replay/'picker.json')[0]
+        self.assertEqual(len(scan), 1)
+        sequence = [points[k] for k in ('baseline_add', 'baseline_loading', 'baseline_picker')] + scan
+        positions = [int(p['name'].split('-')[-1]) for p in sequence]
+        self.assertEqual(positions, list(range(positions[0], positions[0]+4)))
+        self.assertEqual([a['action'] for a in read(first/'actions.json')],
+                         [a['action'] for a in read(replay/'actions.json')])
+        self.assertEqual(read(folder/'progress.json')['counts'], dict(first=11, replay=11))
+
+    def test_absent_reference_risk_timeout_or_changed_list_never_passes(self):
+        from workbench.clone import pair_verify
+        for fault in ('first', 'unsafe', 'timeout', 'twice', 'changed', 'window', 'drift'):
+            with self.subTest(fault=fault):
+                folder, task = self.run_pair(fault)
+                self.assertEqual(task['status'], 'blocked')
+                self.assertEqual(pair_verify.verify(folder), 2)
+                phase = folder / ('first' if fault == 'first' else 'replay')
+                points = read(phase/'witnesses.json')
+                self.assertEqual('baseline_loading' in points, fault not in ('first', 'unsafe'))
+                self.assertNotIn('original', points)
+                self.assertFalse((phase/'observation-retries.json').exists())
+                actions = [a['action'] for a in read(phase/'actions.json')]
+                # Only existing recovery may return home. It cannot complete L01.
+                self.assertEqual(actions, ['activate', 'tap', 'tap', 'back', 'tap', 'back'])
+                self.assertIn('abort_home', points)
+                self.assertEqual(read(folder/'progress.json')['counts'][phase.name], 0)
+
+    def test_rehashed_mismatched_picker_evidence_is_rejected(self):
+        from workbench.clone import pair_verify
+        folder, task = self.run_pair()
+        self.assertEqual(task['status'], 'verified')
+        replay = folder/'replay'
+        for fault in ('duplicate', 'back', 'scroll', 'early', 'missing', 'swapped', 'partial',
+                      'recovery', 'unsafe', 'changed', 'unstable_first', 'extra_after_activate',
+                      'pre_task', 'pre_replay', 'replay_before_start', 'closed_early'):
+            with self.subTest(fault=fault):
+                phase = folder/'first' if fault in ('unstable_first', 'pre_task') else replay
+                points = read(phase/'witnesses.json')
+                actions = read(phase/'actions.json')
+                frames = read(folder/'frames.json')
+                index = read(folder/'evidence.json')
+                changed = {}
+
+                def save(path, value):
+                    changed[path] = path.read_bytes()
+                    put(path, value)
+
+                try:
+                    if fault in ('duplicate', 'back', 'scroll'):
+                        actions.insert(5, dict(actions[4], action='tap' if fault == 'duplicate' else fault))
+                    elif fault == 'extra_after_activate':
+                        stamp = actions[7]['ended_at']
+                        actions.insert(8, dict(actions[8], requested_at=stamp, sent_at=stamp, ended_at=stamp))
+                    elif fault in ('pre_task', 'pre_replay', 'replay_before_start'):
+                        stamp = '2001-01-01T00:00:00.000+00:00'
+                        if fault == 'pre_replay':
+                            stamp = task['started']
+                        if fault == 'replay_before_start':
+                            for frame in frames:
+                                if frame['session'] == frames[-1]['session']:
+                                    frame['at'] = '2001' + frame['at'][4:]
+                            for action in actions:
+                                for key in ('requested_at', 'sent_at', 'ended_at'):
+                                    action[key] = '2001' + action[key][4:]
+                        else:
+                            actions[0].update(requested_at=stamp, sent_at=stamp, ended_at=stamp)
+                    elif fault == 'closed_early':
+                        path = phase/'session.private.json'
+                        save(path, dict(closed=True, at=task['started']))
+                        index['files'][phase.name+'/'+path.name] = sha(path.read_bytes())
+                    elif fault == 'early':
+                        actions[5]['requested_at'] = actions[4]['ended_at']
+                    elif fault == 'missing':
+                        points.pop('baseline_loading')
+                    elif fault == 'swapped':
+                        points['baseline_picker'] = read(phase/'picker.json')[0][0]
+                    elif fault == 'partial':
+                        points['baseline_loading'].pop('png')
+                    elif fault == 'recovery':
+                        points['abort_home'] = points['baseline_add']
+                    else:
+                        proof = points['baseline_loading' if fault == 'unsafe' else 'baseline_picker']
+                        path = folder/(proof['name'] + '.xml')
+                        raw = path.read_bytes().replace(b'Synthetic', b'account').replace(b'Beta', b'Changed')
+                        self.assertNotEqual(sha(raw), proof['xml'])
+                        save(path, raw)
+                        frame = next(f for f in frames if f['name'] == proof['name'])
+                        frame['xml'] = proof['xml'] = sha(raw)
+                    for name, data in (('actions.json', actions), ('witnesses.json', points)):
+                        save(phase/name, data)
+                        index['files'][phase.name+'/'+name] = sha((phase/name).read_bytes())
+                    save(folder/'frames.json', frames)
+                    index['frames'] = sha((folder/'frames.json').read_bytes())
+                    save(folder/'evidence.json', index)
+                    updated = read(folder/'task.json')
+                    for name in ('frames.json', 'evidence.json'):
+                        updated['artifacts'][name] = sha((folder/name).read_bytes())
+                    save(folder/'task.json', updated)
+                    with self.assertRaisesRegex((RuntimeError, paired.lifecycle.Blocked),
+                                                '选择页|占位页|首轮对照|安装前后存在额外操作|动作次序|会话时间'):
+                        pair_verify.check(folder)
+                finally:
+                    for path, original in changed.items():
+                        path.write_bytes(original)
+        pair_verify.check(folder)
