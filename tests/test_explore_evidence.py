@@ -20,6 +20,8 @@ PNG = base64.b64decode(
 
 
 class Fixture:
+    scoped = True
+
     def __init__(self, labels, receipts):
         self.labels, self.receipts = labels, receipts
         self.page = 0
@@ -105,6 +107,78 @@ class Evidence(unittest.TestCase):
         self.assertFalse(summary['minimum_met'])
         self.assertEqual(summary['failed'], 1)
         self.assertEqual(read(self.folder/'cases.json')['results']['F0002']['status'], 'different')
+        self.assertNotIn('恢复首屏', [e['stage'] for e in self.run_data['events']])
+
+    def test_home_return_is_separate_from_navigation_and_cases(self):
+        summary = self.build()
+        run = self.run_data
+        event = run['events'][-1]
+        self.assertEqual((summary['actions'], run['actions'], summary['passed']), (3, 3, 2))
+        self.assertEqual((event['stage'], event['kind'], event['matched']), ('恢复首屏', 'launch', True))
+        self.assertEqual(event['before'], run['frames'][-2]['name'])
+        self.assertEqual(event['after'], run['frames'][-1]['name'])
+        self.assertEqual(event['target'], run['frames'][0]['state'])
+        self.assertEqual(run['frames'][-1]['page'], run['frames'][0]['page'])
+        for result in read(self.folder/'cases.json')['results'].values():
+            self.assertTrue({event['before'], event['after']}.isdisjoint(result.get('proof', [])))
+
+    def test_removed_home_return_with_rebuilt_exports_is_rejected(self):
+        self.build()
+        run = self.run_data
+        run['events'].pop()
+        for _ in range(2):
+            name = run['frames'].pop()['name']
+            for ext in ('.xml', '.png'):
+                (self.folder/(name+ext)).unlink()
+        put(self.folder/'actions.json', read(self.folder/'actions.json')[:-1])
+        self.export(run)
+        with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
+            verify(self.folder)
+
+    def test_forged_home_return_with_rebuilt_exports_is_rejected(self):
+        self.build()
+        for key, value in (('matched', False), ('expected', {}), ('stage', '探索')):
+            with self.subTest(key=key):
+                run = deepcopy(self.run_data)
+                run['events'][-1][key] = value
+                self.export(run)
+                with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
+                    verify(self.folder)
+        # Replace even the final XML and event target consistently with the leaf.
+        run = deepcopy(self.run_data)
+        leaf, final = run['frames'][-2:]
+        put(self.folder/(final['name']+'.xml'), read(self.folder/(leaf['name']+'.xml')))
+        final.update(leaf, name=final['name'])
+        run['events'][-1]['target'] = final['state']
+        self.export(run)
+        with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
+            verify(self.folder)
+
+    def test_return_checks_first_state_even_if_leaf_is_already_home(self):
+        labels = ('菜单', '帮助', '支付')
+        run, receipts = blank(), []
+        Engine(self.folder, run, Fixture(labels, receipts), lambda: None).discover()
+        plan = seal(self.folder, run, TARGET)
+
+        class Resumed(Fixture):
+            def observe(self, launching=False):
+                # Once the last assertion is recorded, the app goes home itself.
+                if self.page == 2 and not launching and run['phase'] == '恢复首屏':
+                    self.page = 0
+                return super().observe(launching)
+
+            def operate(self, operation, current):
+                super().operate(operation, current)
+                if run['phase'] == '恢复首屏':
+                    self.page = 1  # The cold launch itself reopened a different state.
+
+        with self.assertRaisesRegex(RuntimeError, '与首次启动不一致'):
+            Engine(self.folder, run, Resumed(labels, receipts), lambda: None).replay(plan)
+        final = run['events'][-1]
+        self.assertEqual(final['source'], run['frames'][0]['state'])
+        self.assertEqual(receipts[-1]['action'], 'launch')
+        self.assertFalse(final['matched'])
+        self.assertEqual(final['error'], run['end'])
 
     def test_recomputed_hashes_do_not_replace_assertions(self):
         self.build()

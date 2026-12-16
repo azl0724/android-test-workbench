@@ -295,6 +295,10 @@ class TestHandoff(unittest.TestCase):
             with self.assertRaises(m.Hold):
                 m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit=bad))
         source.write_text('a'*40+'\n')
+        contract.write_bytes(m.canonical(dict(operator=dict(version=m.PRIOR_EXPLORER))))
+        m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
+        with self.assertRaises(m.Hold):
+            m.verify_distribution(paths, approved)
         contract.write_bytes(m.canonical(dict(operator=dict(version='wrong'))))
         with self.assertRaises(m.Hold):
             m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
@@ -376,6 +380,91 @@ class TestHandoff(unittest.TestCase):
             changed = dict(receipt, **{key: value})
             m.atomic(self.root/'deputy/receipt.json', m.canonical(changed))
             self.assertFalse(m.terminal(self.root, changed))
+
+    def test_pinned_idle_module_packaged_and_checkout(self):
+        source = Path(m.__file__).resolve().parents[1]/'workbench/clone/idle_evidence.py'
+        data = source.read_bytes()
+        self.assertEqual(m.digest(data), m.IDLE_EVIDENCE_SHA256)
+        missing = self.root/'missing'
+        self.assertFalse(m.no_change(missing))
+        launcher = self.root/'mac_start.py'
+        launcher.touch()
+        local = self.root/'idle_evidence.py'
+        with patch.object(m, '__file__', str(launcher)):
+            with self.assertRaises(m.Hold):
+                m.no_change(missing)
+            local.symlink_to(source)
+            with self.assertRaises(m.Hold):
+                m.no_change(missing)
+            local.unlink()
+            local.write_bytes(data)
+            self.assertFalse(m.no_change(missing))
+            local.write_bytes(data+b'\n')
+            with self.assertRaisesRegex(m.Hold, '未核准'):
+                m.no_change(missing)
+
+    def test_unchanged_activation_allows_handoff_without_regrading(self):
+        self.disk_baseline()
+        key = 'ui-'+'7'*16
+        folder = self.root/'clone-v1'/key
+        (folder/'deputy').mkdir(parents=True)
+        task = dict(key=key, profile='paired', origin='console', phase='first',
+                    version=m.PRIOR_EXPLORER, revision='d'*40, build='b'*64,
+                    status='blocked', exit_code=2, cleanup='confirmed', restored=False)
+        data = m.canonical(task)
+        m.atomic(folder/'task.json', data)
+        receipt = dict(status='invalid', ended='done', exit_code=2, client_exit=0,
+                       tool_calls=0, task_sha256=m.digest(data))
+        for name in ('deputy.json', 'deputy/receipt.json'):
+            m.atomic(folder/name, m.canonical(receipt))
+        visible = dict(task, active=False, deputy=dict(status='invalid'), review_consent=True)
+        visible.pop('version')  # Only on disk in the actual console.
+        api = dict(active=None, deepseek=True, tasks=[visible])
+        with patch.object(m, 'no_change', return_value=True) as proof:
+            m.idle_queue(self.root)
+            m.drained(api, self.root)
+            self.assertEqual(proof.call_count, 2)
+            self.assertEqual(proof.call_args.args, (folder,))
+            self.assertEqual((folder/'task.json').read_bytes(), data)
+            self.assertFalse(visible['restored'])
+            self.assertEqual(visible['deputy']['status'], 'invalid')
+            with self.assertRaises(m.Hold):
+                m.drained(api)
+            for field, bad in (('phase','replay'), ('cleanup','unknown'), ('revision','e'*40),
+                               ('active',True), ('exit_code',0), ('status','verified')):
+                with patch.dict(visible, {field:bad}), self.assertRaises(m.Hold):
+                    m.drained(api, self.root)
+            proof.return_value = False
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+            with self.assertRaises(m.Hold):
+                m.drained(api, self.root)
+            proof.return_value = True
+            m.atomic(folder/'deputy/receipt.json', m.canonical(dict(receipt, tool_calls=1)))
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+            with self.assertRaises(m.Hold):
+                m.drained(api, self.root)
+
+    def test_only_prior_console_l01_candidates_load_the_extra_evidence_reader(self):
+        self.disk_baseline()
+        key = 'ui-'+'8'*16
+        folder = self.root/'clone-v1'/key
+        folder.mkdir(parents=True)
+        task = dict(key=key, profile='paired', origin='console', phase='first',
+                    version=m.PRIOR_EXPLORER, status='blocked', exit_code=2,
+                    cleanup='confirmed', restored=False)
+        with patch.object(m, 'no_change', return_value=True) as proof:
+            m.atomic(folder/'task.json', m.canonical(dict(task, restored=True)))
+            m.idle_queue(self.root)
+            for field, bad in (('key','ui-'+'9'*16), ('cleanup','unknown'), ('restored',0),
+                               ('status','verified'), ('phase','replay'), ('active',True),
+                               ('origin','cli'), ('exit_code',1), ('checking',True),
+                               ('profile','legacy'), ('version',m.EXPLORER_VERSION)):
+                m.atomic(folder/'task.json', m.canonical(dict(task, **{field:bad})))
+                with self.subTest(field=field), self.assertRaises(m.Hold):
+                    m.idle_queue(self.root)
+            proof.assert_not_called()
 
     def test_lock_blank_needs_independent_conflict(self):
         rows = ['p55', 'l']

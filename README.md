@@ -1,6 +1,6 @@
 # Android Test Workbench
 
-[通用探索与 Clone App 双轮 · 0.3.0-preview.1](docs/workbench-exploration.md) · 在同一工作台输入已安装应用的包名，启动只读探索，查看进度和三份报告。另可选择 [Clone App 双轮回归](docs/workbench-console.md)。本版的真机结论只看本次构建的记录。
+[通用探索与 Clone App 双轮 · 0.3.0-preview.2](docs/workbench-exploration.md) · 在同一工作台输入已安装应用的包名，启动只读探索，查看进度和三份报告。另可选择 [Clone App 双轮回归](docs/workbench-console.md)。本版的真机结论只看本次构建的记录。
 
 给出一个已安装 Android App 的包名，工作台会探索可访问的页面，生成**功能覆盖清单**和**问题清单**。为关键业务提供预期后，还能执行多步操作、核对结果，并在 App 更新后复测同一个问题。目标 App 可以没有源码。
 

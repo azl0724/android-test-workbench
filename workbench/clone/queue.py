@@ -14,7 +14,7 @@ import traceback
 from ..blind import device
 from ..blind.common import canonical, put, read, require, sha
 from ..blind.device import Phone, identify, release, now
-from . import baseline, lifecycle, navigation, report, verify
+from . import idle_evidence, baseline, lifecycle, navigation, report, verify
 from .port import HOST, PROBE, Port, home, nodes
 
 HERE = Path(__file__).resolve().parent
@@ -332,7 +332,10 @@ def work(root, *, only=None):
                 for p in root.glob(pattern):
                     t = read(p)
                     require(t.get('status') not in ('running','starting','stopping') and not t.get('checking')
-                            and t.get('cleanup') != 'unknown' and t.get('restored') is not False,
+                            and t.get('cleanup') != 'unknown'
+                            and (t.get('restored', True) is True or (
+                                p.parent.parent == queue and t.get('restored') is False
+                                and idle_evidence.no_change(p.parent) and read(p) == t)),
                             '其他任务运行中或清理未确认')
                     if p.parent.parent == queue and t['status']=='queued':
                         tasks.append((t['queued'],p,t))

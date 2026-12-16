@@ -146,6 +146,8 @@ def snapshot(folder, active=False):
     frames = sorted(n[:-4] for n in names if re.fullmatch(FRAME + r'\.png', n)
                     and n[:-4] + '.xml' in names)
     receipt = checked_receipt(folder, active) if task.get('status') in TERMINAL else {}
+    if task.get('restored') is False and task.get('status') == 'blocked':
+        result['activation_only'] = queue.idle_evidence.no_change(folder)
     return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])

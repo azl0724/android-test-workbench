@@ -275,3 +275,28 @@ class Engine:
             self.save()
             if failure:
                 raise failure
+        replayed = [r['replay'] for r in by_id.values() if 'replay' in r]
+        if (getattr(self.phone, 'scoped', False) and replayed
+                and all(r['status'] == 'passed' for r in replayed)):
+            self._return_to_start()
+
+    def _return_to_start(self):
+        # A new driver session does not reset the foreground activity. Relaunch
+        # once under the current lease, outside all frozen cases and DFS counts.
+        run = self.run
+        run['phase'] = '恢复首屏'
+        initial = run['frames'][0]
+        expected = {k: initial[k] for k in ('name', 'page', 'state')}
+        try:
+            event = self.move('launch', '恢复首屏', refresh=True)
+        except Exception:
+            run['end'] = '恢复首屏受阻，未确认启动回执或页面证据'
+            self.save()
+            raise
+        matched = (not self.current.barrier and self.current.page == initial['page']
+                   and self.current.state == initial['state'])
+        event.update(expected=expected, matched=matched)
+        if not matched:
+            event['error'] = run['end'] = '恢复首屏后页面或状态与首次启动不一致'
+        self.save()
+        require(matched, run['end'])

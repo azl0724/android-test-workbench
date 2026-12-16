@@ -1,10 +1,10 @@
-# Clone App 双轮工作台 · 0.3.0-preview.1
+# Clone App 双轮工作台 · 0.3.0-preview.2
 
 本模式适用于已登记设备上的 Clone App 4.1.0（763）与仓库的 ATW Probe。选择「Clone App 双轮」。要在同一控制台对其他获准应用只读导航，见[通用探索](workbench-exploration.md)。两种任务分开授权和统计，历史成绩不移入本版。旧报告中的同包重建读到旧标记问题仍单列保留。
 
 ## 在 Mac 上开始
 
-1. 从本提交对应的 GitHub Actions「Clone App console candidate」下载产物。外层压缩包内是保留启动器权限的 `workbench-console-0.3.0-preview.1.zip`。解压后可在 `SOURCE_COMMIT` 查看原始提交。
+1. 从本提交对应的 GitHub Actions「Clone App console candidate」下载产物。外层压缩包内是保留启动器权限的 `workbench-console-0.3.0-preview.2.zip`。解压后可在 `SOURCE_COMMIT` 查看原始提交。
 2. 使用原来的工作台目录、已接通的测试手机和本机 Appium UiAutomator2。需要 Python 3.11 或更高版本、adb 和已启动的 Appium，默认端口 4723。只连接获准的测试机。若旧版工作台持续占有设备锁，先核实没有在途任务和未关闭会话，再正常退出旧版服务。新工作台不会抢锁。测试后可按原参数恢复旧服务。
 3. 双击 `Start.command`，选择含原有 `device.lock` 和 `exploration` 的工作台根目录。程序只读核对原机登记与版本，不导入旧成绩。可通过 `AT01_ROOT` 预设。页面只监听本机回环地址。启动器不会自行测试，也不会接管其他服务。
 4. 核对范围，勾选确认，点「开始配对测试」。每次提交只新建一个任务。查看两列 L01–L11、当前步骤、任务号、截图与 XML。完成后可打开 HTML、下载功能需求表和用例。要保留所有证据，请保留原任务目录，单独下载 HTML 无法携带相对路径指向的原件。

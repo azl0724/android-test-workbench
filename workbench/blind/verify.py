@@ -142,8 +142,20 @@ def _check_navigation(folder, task, run, cases, rows):
             replay = replay[len(actions):]
         else:
             require('replay' not in row and row['reason'], '未覆盖原因缺失或违规复测')
+    repeated = [r['replay'] for r in rows if 'replay' in r]
+    if task['status'] == 'completed' or (repeated and all(r['status'] == 'passed' for r in repeated)):
+        require(len(replay) == 1 and repeated and discovery[0].get('session_start') is True
+                and discovery[0]['after'] == run['frames'][0]['name'], '缺少独立的恢复首屏记录')
+        event = replay.pop()
+        start = discovery[0]['after']
+        initial, final = views[start], views[event['after']]
+        require(event['stage'] == '恢复首屏' and event['kind'] == event['label'] == 'launch'
+                and not event.get('session_start') and event['before'] and not final.barrier
+                and event.get('expected') == dict(name=start, page=initial.page, state=initial.state)
+                and event.get('matched') is True and final.page == initial.page
+                and final.state == initial.state, '恢复首屏证据或断言不符')
     require(not taps and not replay, '存在未登记入口或复测动作')
-    phases = ['自主探索'] + (['独立复测'] if any('replay' in r for r in rows) else [])
+    phases = ['自主探索'] + (['独立复测'] if repeated else [])
     sessions = run['sessions']
     require([s['phase'] for s in sessions] == phases and
             len({s['alias'] for s in sessions}) == len(phases) and
