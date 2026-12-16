@@ -56,6 +56,14 @@ def tasks(ns):
     check('任务管理' in _texts(ns) and not any(n.get('resource-id') in
           (ADD, H + 'll_task', H + 'tv_btn_ok') for n in ns), '未确认任务管理页')
     names = _inventory(ns)
+    if any(n.get('resource-id') == H+'tv_empty_tip' for n in ns):
+        tip = by_id(ns, H+'tv_empty_tip')
+        check(not names and tip.get('text') == '没有运行克隆的应用程序'
+              and tip.get('class') == 'android.widget.TextView'
+              and not any(n.get('resource-id') in (H+'ll_main', H+'tv_btn') or
+                          (n.get('clickable') == 'true' and n.get('resource-id') != H+'iv_back')
+                          for n in ns), '空任务证据冲突')
+        return []
     check(names or any(n.get('class', '').endswith(('RecyclerView', 'ListView'))
                        for n in ns) or _texts(ns) & {'暂无任务', '暂无运行中的应用', '暂无运行任务',
                        '没有正在运行的应用', '暂无运行中的分身'}, '缺少任务清单证据')
@@ -64,26 +72,64 @@ def tasks(ns):
 
 def _row(ns, name):
     label = one(n for n in ns if n.get('resource-id') == NAME and n.get('text') == name)
-    row = one(n for n in ns if label in list(n))
-    check(not row.get('class', '').endswith(('RecyclerView', 'ListView', 'GridView'))
-          and by_id(list(row.iter()), NAME) is label and all(n in ns for n in row.iter()),
+    cards = [n for n in ns if n.get('resource-id') == H+'ll_main' and label in n.iter()]
+    row = one(cards)
+    check(by_id(list(row.iter()), NAME) is label and all(n in ns for n in row.iter())
+          and sum(n.get('resource-id') == H+'ll_main' for n in row.iter()) == 1,
           '无法核实分身行')
     return row
 
 
-def _options(ns, token):
+def _logo(row):
+    icon = by_id(list(row.iter()), H+'iv_logo')
+    check(icon.get('clickable') == icon.get('long-clickable') == icon.get('enabled') == 'true'
+          and icon.get('class') == 'android.widget.ImageView', '缺少同卡启动图标')
+    return icon
+
+
+def _stop(row):
+    button = by_id(list(row.iter()), H+'tv_btn')
+    check(button.get('text') == '停止' and not button.get('content-desc') and button.get('enabled') == 'true'
+          and one(n for n in row.iter() if n.get('clickable') == 'true') is button,
+          '停止按钮不属于唯一任务行')
+    return button
+
+
+def _options(ns, token, *, expected=LABEL):
     check(all(n.get('package') == HOST and n.get('resource-id') not in
-              (ADD, H + 'tv_btn_ok', H + 'tv_btn_no') for n in ns), '配置窗口不明确')
+              (ADD, NAME, H+'tv_btn_no', H+'tv_btn_del') for n in ns), '配置窗口不明确')
     _fixture_identity(ns, required=False)
-    named = [n for n in ns if n.get('resource-id') == NAME]
-    check(len(named) <= 1, '存在多个应用名称字段')
-    labels = _texts(ns)
-    check(len(labels.intersection((*DEFAULTS, token))) == 1 and '选择应用程序' not in labels,
-          '未确认本次测试应用配置')
-    check(all(n.get('text') in (*DEFAULTS, token) for n in ns
-              if n.get('resource-id') == NAME or n.get('class', '').endswith('EditText')),
-          '分身名称不明确')
-    return one(n for n in ns if '克隆' in _texts([n]) and n.get('clickable') == 'true')
+    name = by_id(ns, H+'et_name')
+    ok = by_id(ns, H+'tv_btn_ok')
+    for rid in ('iv_icon', 'iv_btn_clear_name', 'tv_btn_select_icon'):
+        by_id(ns, H+rid)
+    check(re.fullmatch(re.escape(LABEL)+r'(?: [0-9A-F]{8})?', expected)
+          and {'名称', '图标', '选择图标'} <= _texts(ns)
+          and '选择应用程序' not in _texts(ns)
+          and one(n for n in ns if n.get('class') == 'android.widget.EditText') is name
+          and name.get('enabled') == 'true' and name.get('text') in (expected, expected+'(1)')
+          and ok.get('text') == '克隆' and ok.get('class') == 'android.widget.TextView'
+          and ok.get('enabled') == ok.get('clickable') == 'true'
+          and all(n.get('resource-id') in {H+x for x in ('iv_back','iv_btn_clear_name',
+                  'tv_btn_select_icon','tv_btn_ok','et_name')} for n in ns
+                  if n.get('clickable') == 'true'), '未确认本次测试应用配置')
+    return ok
+
+
+def _delete_menu(ns):
+    menu = by_id(ns, H+'ll_menu')
+    item = by_id(ns, H+'ll_btn_delete')
+    root = by_id(ns, H+'fl_main')
+    check(menu in list(root) and item in list(menu) and by_id(ns, H+'iv_logo') in list(root)
+          and item.get('clickable') == item.get('enabled') == 'true'
+          and _texts(item.iter()) == {'删除'}
+          and not any(re.search('全部|批量|所有|全局', t) for t in _texts(ns))
+          and one(n for n in ns if n.get('text') == '删除') in item.iter()
+          and all(n is item or n.get('clickable') != 'true' for n in item.iter())
+          and all(n.get('package') == HOST and n.get('resource-id') not in
+                  (ADD, NAME, H+'tv_btn_del', H+'tv_btn_ok') for n in ns),
+          '单项菜单或删除父控件不明确')
+    return item
 
 
 def _probe(ns, status='READY', entered=''):
@@ -100,27 +146,28 @@ def _probe(ns, status='READY', entered=''):
     return pid, marker
 
 
-def deletion_confirmation(ns, clone_name, inventory):
-    ok = by_id(ns, H + 'tv_btn_ok')
-    cancel = by_id(ns, H + 'tv_btn_no')
-    labels = _texts(ns)
-    check(ok.get('text') in ('确认', '确定', '删除', '确认删除')
-          and cancel.get('text') == '取消'
-          and all(n is ok or n is cancel or n.get('clickable') != 'true' for n in ns)
-          and all(n.get('package') == HOST for n in ns)
-          and not any(n.get('resource-id') in (ADD, NAME) for n in ns)
-          and not labels.intersection(inventory), '不是独立删除确认框')
-    message = labels - _texts([ok, cancel]) - {'提示', '删除', '删除分身', '删除克隆'}
-    named = {f'{verb}删除{obj}{left}{clone_name}{right}{end}'
-             for verb in ('确定', '确认', '是否') for obj in ('', '分身', '克隆', '应用')
-             for left, right in (('', ''), ('“', '”'), (' ', ''))
-             for end in ('？', '吗？', '?', '吗?')}
-    check(len(message) == 1 and all(s in named or s in {
-          '确定删除该分身吗？', '确定删除该克隆吗？', '是否删除该分身？',
-          '确定删除此分身吗？', '确定删除该应用吗？'} for s in message)
-          and not any(controls.DENY.search(s) or AUTH.search(s)
-                      or re.search('全部|所有|同时|其他', s) for s in labels),
-          '确认框未唯一指向该分身')
+def deletion_confirmation(ns, clone_name, inventory, *, menu=None):
+    # The warning contains no name. It is valid only after the dedicated
+    # menu of the single new card, never as a free-standing confirmation.
+    check(menu is not None, '缺少单项菜单来源')
+    _delete_menu(menu)
+    ok = by_id(ns, H+'tv_btn_del')
+    cancel = by_id(ns, H+'tv_btn_cancel')
+    buttons = one(n for n in ns if ok in list(n))
+    parent = one(n for n in ns if buttons in list(n))
+    warning = '这将删除CloneApp中应用的所有数据,并且无法恢复。'
+    check(clone_name and clone_name not in inventory
+          and cancel.get('text') == '取消' and ok.get('text') == '删除'
+          and all(n.get('class') == 'android.widget.TextView' for n in (cancel, ok))
+          and parent.get('class') == 'android.widget.LinearLayout'
+          and buttons.get('class') == 'android.widget.RelativeLayout'
+          and len(parent) == 3 and parent[2] is buttons and list(buttons) == [cancel, ok]
+          and [n.get('text') for n in ns if n.get('text')] == ['警告', warning, '取消', '删除']
+          and parent[0].get('text') == '警告' and parent[1].get('text') == warning
+          and [n for n in ns if n.get('clickable') == 'true'] == [cancel, ok]
+          and all(n.get('enabled') == 'true' and not n.get('content-desc')
+                  and n.get('package') == HOST and n.get('resource-id') not in (ADD, NAME)
+                  for n in ns), '单项删除警告结构不符')
     return ok
 
 
@@ -188,18 +235,7 @@ class PairedPort(Port):
                  if node.get(k)]
         terms.extend([f"@{prop}='true'", "@enabled='true'", "not(@displayed='false')"])
         if row is not None:
-            check(node in list(row.iter()) and row in self.ns, '不是已核实行')
-            label = by_id(list(row.iter()), NAME).get('text')
-            witness = f"./*[@resource-id='{NAME}' and @text={xpath_value(label)}]"
-            if row is node:
-                terms.append(witness)
-            else:
-                distance = 0
-                current = node
-                while current is not row:
-                    current = one(n for n in self.ns if current in list(n))
-                    distance += 1
-                terms.append(f'ancestor::*[{distance}][{witness}]')
+            terms.append(controls.row_witness(self.ns, node, row, NAME))
         if action == 'select':
             terms.append(f"not(ancestor-or-self::*[@resource-id='{H}ll_his_list'])")
         result = self.phone.cmd('POST', '/elements',
@@ -266,26 +302,27 @@ class PairedPort(Port):
         row = one(row for container in self.ns
                   if container.get('class', '').endswith('RecyclerView')
                   for row in container if target in list(row.iter()))
-        check(by_id(list(row.iter()), NAME).get('text') == LABEL and
-              (target is row or target is by_id(list(row.iter()), H + 'iv_btn')),
+        check(by_id(list(row.iter()), NAME).get('text') == LABEL,
               '候选行不符')
+        check(target is by_id(list(row.iter()), H+'iv_btn'), '必须点击同行选择按钮')
         self._mark('preselect')
         self._click(target, 'select', row)
         _options(self.ns, self.token)
+        self.config_name = by_id(self.ns, H+'et_name').get('text')
         self._mark('selected')
         return dict(fixture=PROBE, selected=True)
 
     def _delta(self):
         names = home(self.ns)
         name = one(n for n in names if n not in self.inventory)
-        check(name in (*DEFAULTS, self.token) and self.clone_name in (None, name)
+        check(name == self.config_name and self.clone_name in (None, name)
               and names == sorted(self.inventory + [name]), '不是唯一新增测试分身')
         self.clone_name = name
         return _row(self.ns, name)
 
     def _open(self):
         row = self._delta()
-        self._click(row, 'open_clone', row)
+        self._click(_logo(row), 'open_clone', row)
         pid, marker = _probe(self.ns)
         check(pid != self.original_process, '分身进程与原应用冲突')
         self._processes.add(pid)
@@ -323,10 +360,7 @@ class PairedPort(Port):
         running = self._tasks()
         self._mark('running')
         row = self._delta_task(running)
-        stop = one(n for n in row.iter() if n.get('clickable') == 'true' and
-                   (_texts([n]) & {'停止', '结束', '停止运行', '结束任务', '关闭'}
-                    or not _texts([n]) and n.get('resource-id') in (H + 'iv_stop', H + 'iv_kill', H + 'iv_close',
-                                               H + 'iv_btn_stop', H + 'iv_btn_close')))
+        stop = _stop(row)
         self._click(stop, 'stop', row)
         check(tasks(self.ns) == [s for s in running if s != self.clone_name], '任务未精确停止')
         self._mark('stopped')
@@ -345,15 +379,16 @@ class PairedPort(Port):
 
     def _delete(self):
         row = self._delta()
+        check(self._owned and not self.input_dirty, '缺少本轮单项归属')
         self._mark('delete_row')
-        self._click(row, 'long_press', row, long=True)
-        if not any(n.get('resource-id') == H + 'tv_btn_ok' for n in self.ns):
-            check(self.clone_name in _texts(self.ns) and not _texts(self.ns).intersection(
-                  self.inventory), '删除菜单未关联测试分身')
-            delete = one(n for n in self.ns if n.get('text') in ('删除', '删除分身', '删除克隆')
-                         and n.get('clickable') == 'true')
-            self._click(delete, 'delete')
-        ok = deletion_confirmation(self.ns, self.clone_name, self.inventory)
+        self.fixture.check()
+        self._click(_logo(row), 'long_press', row, long=True)
+        menu = self.ns
+        item = _delete_menu(menu)
+        self._mark('delete_menu')
+        self._click(item, 'delete')
+        self.fixture.check()
+        ok = deletion_confirmation(self.ns, self.clone_name, self.inventory, menu=menu)
         self._mark('delete_dialog')
         self._click(ok, 'confirm_delete')
         check(home(self.ns) == self.inventory, '删除后首页未恢复')
@@ -365,6 +400,7 @@ class PairedPort(Port):
         if self._saved:
             check(self._reopened is not None, '没有换进程重开和写入证明，禁止清除')
             self._enter(self._reopened, self.token)
+            self._mark('clear_input')
             clear = by_id(self.ns, P + 'clear_marker')
             check(clear.get('text') == 'Clear matching test marker', '清除控件不明确')
             self._click(clear, 'clear_marker')
@@ -417,6 +453,7 @@ class PairedPort(Port):
             return self._select()
         if op == 'create':
             create = _options(self.ns, token)
+            check(by_id(self.ns, H+'et_name').get('text') == self.config_name, '配置名称变化')
             self._mark('options')
             try:
                 self._click(create, 'create')

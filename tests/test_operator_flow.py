@@ -59,8 +59,9 @@ class SyntheticPhone(device.Phone):
             widget(body, 'btn_menu', '菜单', 'Button')
             widget(widget(body, 'existing', cls='LinearLayout'), 'tv_name', '既有项')
             if self.created:
-                card = widget(body, 'card', cls='LinearLayout', click=True)
-                card.set('long-clickable', 'true')
+                card = widget(body, 'll_main', cls='LinearLayout')
+                icon = widget(card, 'iv_logo', cls='ImageView', click=True)
+                icon.set('long-clickable', 'true')
                 widget(card, 'tv_name', LABEL)
         elif self.screen == 'picker':
             widget(body, 'title', '选择应用程序')
@@ -70,31 +71,45 @@ class SyntheticPhone(device.Phone):
                 recent = widget(box, 'll_his_list', cls='LinearLayout')
                 widget(recent, 'tv_name', LABEL)
                 widget(recent, 'iv_btn', cls='ImageButton', click=True)
+            section = widget(box, 'section', 'A')
+            section.set('bounds', '[0,0][400,40]')
             names = ['Alpha', LABEL] if self.installed else ['Alpha']
             for i, name in enumerate(names):
                 row = widget(box, 'app', cls='LinearLayout')
-                row.set('bounds', f'[0,{100*i}][400,{100*i+100}]')
-                widget(row, 'section', 'A')
+                row.set('bounds', f'[0,{100*i+40}][400,{100*i+140}]')
                 widget(row, 'iv_icon', cls='ImageView')
-                widget(row, 'tv_name', name)
-                widget(row, 'iv_btn', cls='ImageButton', click=True)
+                widget(widget(row, 'wrapper', cls='LinearLayout'), 'tv_name', name)
+                widget(row, 'iv_btn', cls='ImageView', desc='选择', click=True)
         elif self.screen == 'options':
-            widget(body, 'tv_name', LABEL)
-            widget(body, 'create', '克隆', 'Button')
+            widget(body, 'et_name', LABEL, 'EditText')
+            widget(body, 'name', '名称')
+            widget(body, 'icon', '图标')
+            widget(body, 'iv_icon', cls='ImageView')
+            widget(body, 'iv_btn_clear_name', cls='ImageView')
+            widget(body, 'tv_btn_select_icon', '选择图标')
+            widget(body, 'tv_btn_ok', '克隆', click=True)
         elif self.screen == 'menu':
             widget(body, 'll_task', '任务管理', 'Button')
         elif self.screen == 'tasks':
             widget(body, 'title', '任务管理')
             if self.running:
-                row = widget(body, 'task', cls='LinearLayout')
-                widget(row, 'tv_name', LABEL)
-                widget(row, 'iv_stop', '停止', 'Button')
+                row = widget(body, 'll_main', cls='LinearLayout')
+                widget(widget(row, 'sub', cls='LinearLayout'), 'tv_name', LABEL)
+                widget(row, 'tv_btn', '停止', 'Button')
             else:
-                widget(body, 'empty', '暂无任务')
+                widget(body, 'tv_empty_tip', '没有运行克隆的应用程序')
+        elif self.screen == 'single':
+            frame = widget(body, 'fl_main', cls='FrameLayout')
+            widget(frame, 'iv_logo', cls='ImageView')
+            menu = widget(frame, 'll_menu', cls='LinearLayout')
+            item = widget(menu, 'll_btn_delete', cls='LinearLayout', click=True)
+            widget(item, 'label', '删除')
         elif self.screen == 'dialog':
-            widget(body, 'message', f'确定删除分身“{LABEL}”？')
-            widget(body, 'tv_btn_ok', '确定', 'Button')
-            widget(body, 'tv_btn_no', '取消', 'Button')
+            widget(body, 'title', '警告')
+            widget(body, 'message', '这将删除CloneApp中应用的所有数据,并且无法恢复。')
+            buttons = widget(body, 'buttons', cls='RelativeLayout')
+            widget(buttons, 'tv_btn_cancel', '取消', click=True)
+            widget(buttons, 'tv_btn_del', '删除', click=True)
         else:
             assert self.screen in ('original', 'clone') and self.installed
             original = self.screen == 'original'
@@ -121,13 +136,13 @@ class SyntheticPhone(device.Phone):
         if "not(ancestor-or-self::" in xpath:
             assert "ll_his_list" in xpath
             matches = [n for n in matches if not parents[n].get('resource-id','').endswith('ll_his_list')]
-        witness = re.search(r"\./\*\[@resource-id='([^']+)' and @text='([^']+)'\]", xpath)
+        witness = re.search(r"\.//?\*\[@resource-id='([^']+)' and @text='([^']+)'\]", xpath)
         if witness:
             rid, label = witness.groups()
 
             def bound(node):
                 row = parents[node] if 'ancestor::*[1]' in xpath else node
-                return any(n.get('resource-id') == rid and n.get('text') == label for n in row)
+                return any(n.get('resource-id') == rid and n.get('text') == label for n in row.iter())
 
             matches = [n for n in matches if bound(n)]
         return [{device.W3C: n.get('resource-id').split('/')[-1]} for n in matches]
@@ -143,8 +158,8 @@ class SyntheticPhone(device.Phone):
                 self.screen = {HOST: 'home', PROBE: 'original'}[args['appId']]
             else:
                 assert payload['script'] == 'mobile: longClickGesture'
-                assert args['elementId'] == 'card' and self.screen == 'home' and self.created
-                self.screen = 'dialog'
+                assert args['elementId'] == 'iv_logo' and self.screen == 'home' and self.created
+                self.screen = 'single'
             return
         if path == '/back':
             assert self.screen in ('clone', 'picker', 'tasks')
@@ -157,10 +172,10 @@ class SyntheticPhone(device.Phone):
             self.value = payload['text']
             return
         assert verb == 'click'
-        if rid == 'create':
+        if rid == 'tv_btn_ok':
             assert self.installed and not self.created
             self.created = True
-        elif rid == 'card':
+        elif rid == 'iv_logo':
             assert self.created and not self.running
             self.opens += 1
             self.running = True
@@ -168,21 +183,22 @@ class SyntheticPhone(device.Phone):
         elif rid == 'save':
             assert self.value and self.marker == 'EMPTY'
             self.marker, self.status = self.value, 'SAVED'
-        elif rid == 'iv_stop':
+        elif rid == 'tv_btn':
             assert self.running
             self.running = False
         elif rid == 'clear_marker':
             assert self.marker == self.value and self.opens == 2
             self.marker, self.value, self.status = 'EMPTY', '', 'CLEARED'
-        elif rid == 'tv_btn_ok':
+        elif rid == 'tv_btn_del':
             assert self.status == 'CLEARED'
             self.created = self.running = False
         self.screen = {
             ('home', 'iv_btn_create'): 'picker', ('picker', 'iv_btn'): 'options',
-            ('options', 'create'): 'home', ('home', 'card'): 'clone',
+            ('options', 'tv_btn_ok'): 'home', ('home', 'iv_logo'): 'clone',
             ('clone', 'save'): 'clone', ('home', 'btn_menu'): 'menu',
-            ('menu', 'll_task'): 'tasks', ('tasks', 'iv_stop'): 'tasks',
-            ('clone', 'clear_marker'): 'clone', ('dialog', 'tv_btn_ok'): 'home',
+            ('menu', 'll_task'): 'tasks', ('tasks', 'tv_btn'): 'tasks',
+            ('clone', 'clear_marker'): 'clone', ('single', 'll_btn_delete'): 'dialog',
+            ('dialog', 'tv_btn_del'): 'home',
         }[self.screen, rid]
 
 
@@ -200,7 +216,7 @@ class SyntheticFixture:
     def install(self):
         assert self.receipt['absent_before'] and not self.phone.installed
         self.owned = self.phone.installed = True
-        self.receipt.update(uid=10123, installed=True)
+        self.receipt.update(uid=10123, installed=True, uid_verified=True)
 
     def check(self):
         assert self.owned and self.phone.installed
@@ -377,7 +393,7 @@ class TestOperatorFlow(unittest.TestCase):
         backup = {path: path.read_bytes() for path in
                   (raw, points_file, index_file, frames_file, folder/'task.json')}
         try:
-            raw.write_bytes(backup[raw].replace(LABEL.encode(), b'Another App'))
+            raw.write_bytes(backup[raw].replace('应用的所有数据'.encode(), '所有应用的数据'.encode()))
             frames = read(frames_file)
             next(f for f in frames if f['name'] == stem)['xml'] = sha(raw.read_bytes())
             put(frames_file, frames)
@@ -392,7 +408,7 @@ class TestOperatorFlow(unittest.TestCase):
             for path in (index_file, frames_file):
                 changed['artifacts'][path.name] = sha(path.read_bytes())
             put(folder/'task.json', changed)
-            with self.assertRaisesRegex(paired.lifecycle.Blocked, '确认框'):
+            with self.assertRaisesRegex(paired.lifecycle.Blocked, '单项删除警告'):
                 pair_verify.check(folder)
         finally:
             for path, data in backup.items():

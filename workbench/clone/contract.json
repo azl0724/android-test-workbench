@@ -16,7 +16,7 @@
     "status": "已接入本机工作台，原机同任务双轮待验。旧的跨任务成绩不得计入本版。",
     "enrollment": "只读核对 B-01 的原机绑定和版本。未找到唯一登记时不建会话，不导入旧成绩。",
     "verify_console": "python3 -B -m workbench.clone.pair_verify --console \"$ROOT/clone-v1/$KEY\"",
-    "limitations": "当前仅支持指定版本、唯一主用户及完整可读的首页和任务列表。机型、弹窗、选取页和停止控件仍须原机核验。",
+    "limitations": "当前仅支持指定版本、同一当前用户、唯一安装归属及完整可读的首页和任务列表。机型、弹窗、选取页和停止控件仍须原机核验。",
     "acceptance": "同一任务与工作台构建、APK、设备及应用版本，first 和 replay 分别全新安装、执行 L01–L11、卸载，独立会话和随机值。每轮完成清理才允许后续操作。22 组前后 XML 和 PNG 与断言重新核验，独立审查。",
     "api": {
       "queue": "enqueue(root, key, profile=\"paired\", origin=\"console\"), work(root, only=key)",

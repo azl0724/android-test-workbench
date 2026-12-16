@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
-from workbench.clone import paired_port as pp
+from workbench.clone import paired_port as pp, pair_verify
 from workbench.clone.lifecycle import Blocked, run
 
 TOKEN = 'ATW' + 'a' * 16
@@ -25,9 +25,39 @@ def screen(*children):
     return [item for n in children for item in n.iter()]
 
 
-def card(name):
-    return node('', '', node(pp.NAME, name), node(pp.H + 'iv_stop', role='Button'),
+def card(name, task=False):
+    label = node(pp.NAME, name)
+    if task:
+        action = node(pp.H+'tv_btn', '停止', role='Button')
+        return node(pp.H+'ll_main', '', node('', '', label), action, role='LinearLayout')
+    icon = node(pp.H+'iv_logo', role='ImageView')
+    icon.attrib.update({'clickable': 'true', 'long-clickable': 'true'})
+    return node(pp.H+'ll_main', '', node('', '', icon, role='FrameLayout'), label,
                 role='LinearLayout')
+
+
+def config():
+    ok = node(pp.H+'tv_btn_ok', '克隆')
+    ok.set('clickable', 'true')
+    return screen(node(pp.H+'et_name', NAME, role='EditText'), node('', '名称'),
+                  node('', '图标'), node(pp.H+'iv_btn_clear_name'), node(pp.H+'iv_icon'),
+                  node(pp.H+'tv_btn_select_icon', '选择图标'), ok)
+
+
+def menu():
+    item = node(pp.H+'ll_btn_delete', '', node('', '删除'), role='LinearLayout')
+    item.set('clickable', 'true')
+    return screen(node(pp.H+'fl_main', '', node(pp.H+'iv_logo'), node(pp.H+'ll_menu', '', item)))
+
+
+def dialog(changed=False):
+    msg = '删除全部分身' if changed else '这将删除CloneApp中应用的所有数据,并且无法恢复。'
+    cancel = node(pp.H+'tv_btn_cancel', '取消')
+    ok = node(pp.H+'tv_btn_del', '删除')
+    for n in (ok, cancel):
+        n.set('clickable', 'true')
+    buttons = node('', '', cancel, ok, role='RelativeLayout')
+    return screen(node('', '', node('', '警告'), node('', msg), buttons, role='LinearLayout'))
 
 
 def home(*items):
@@ -92,7 +122,7 @@ class Replay(pp.PairedPort):
         elif key == pp.H + 'btn_menu':
             self.page = screen(node(pp.H + 'll_task', '任务管理'))
         elif key == pp.H + 'll_task':
-            self.page = screen(node('', '任务管理'), card(NAME) if self._owned else node('', '暂无任务'))
+            self.page = screen(node('', '任务管理'), card(NAME, True) if self._owned else node('', '暂无任务'))
         else:
             raise AssertionError(key)
         self._sample()
@@ -100,7 +130,7 @@ class Replay(pp.PairedPort):
     def _click(self, n, action, row=None, long=False):
         self.events.append(action)
         if action == 'select':
-            self.page = screen(node(pp.NAME, NAME), node('', '克隆', role='Button'))
+            self.page = config()
         elif action == 'create':
             self.dirty = True
             self.page = home('other', NAME)
@@ -113,9 +143,9 @@ class Replay(pp.PairedPort):
         elif action == 'clear_marker':
             self.page = fixture('3', status='CLEARED')
         elif action == 'long_press':
-            self.page = screen(node(pp.H+'tv_btn_ok', '确定', role='Button'),
-                               node(pp.H+'tv_btn_no', '取消', role='Button'),
-                               node('', '确定删除分身“other”吗？' if self.changed else '确定删除该分身吗？'))
+            self.page = menu()
+        elif action == 'delete':
+            self.page = dialog(self.changed)
         elif action == 'confirm_delete':
             self.page = home('other')
         else:
@@ -192,6 +222,68 @@ class PairedTests(unittest.TestCase):
         port.initial_tasks = [NAME]
         with self.assertRaises(Blocked):
             port._delta_task([NAME])
+
+    def test_nested_card_binding(self):
+        ns = screen(card(NAME, True), card('other', True))
+        row = pp._row(ns, NAME)
+        button = pp._stop(row)
+        expression = pp.controls.row_witness(ns, button, row, pp.NAME)
+        self.assertIn('ancestor::*[1]', expression)
+        self.assertIn('ll_main', expression)
+        self.assertIn(NAME, expression)
+        for wrong in (pp._row(ns, 'other'), card(NAME, True)):
+            self.assertRaises(Blocked, pp.controls.row_witness, ns, button, wrong, pp.NAME)
+        button.set('text', '全部停止')
+        self.assertRaises(Blocked, pp._stop, row)
+
+    def test_empty_requires_consistency(self):
+        tip = node(pp.H+'tv_empty_tip', '没有运行克隆的应用程序')
+        ns = screen(node('', '任务管理'), tip)
+        self.assertEqual(pp.tasks(ns), [])
+        self.assertRaises(Blocked, pp.tasks, ns+screen(card(NAME, True)))
+        tip.set('text', '加载中')
+        self.assertRaises(Blocked, pp.tasks, ns)
+
+    def test_exact_single_menu_and_warning(self):
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [])
+        for bad in (menu()+[node('', '批量删除')], menu()+menu(), []):
+            self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [], menu=bad)
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(), NAME, [NAME], menu=menu())
+        self.assertRaises(Blocked, pp.deletion_confirmation, dialog(True), NAME, [], menu=menu())
+
+    def test_default_name_and_controls(self):
+        ns = config()
+        for rid, attr, value in [('et_name','text','other'), ('tv_btn_ok','text','删除'),
+                                 ('tv_btn_ok','enabled','false')]:
+            ns = config()
+            pp.by_id(ns, pp.H+rid).set(attr, value)
+            self.assertRaises(Blocked, pp._options, ns, TOKEN)
+
+    def test_clear_control_must_share_root(self):
+        ns = fixture('1', TOKEN)
+        clear = pp.by_id(ns, pp.P+'clear_marker')
+        ns[0].remove(clear)
+        self.assertRaises(Blocked, pp._probe, ns)
+
+    def test_verify_action_chain(self):
+        keys = ('preselect', 'selected', 'options', 'created', 'running', 'stopped',
+                'clear_input', 'cleared', 'delete_row', 'delete_menu', 'delete_dialog', 'removed')
+        points = {key: {'name': f'frame-{i:05d}'} for i,key in enumerate(keys, 1)}
+        times = {v['name']: {'at': f'2026-01-01T00:00:{i:02d}Z'}
+                 for i,v in enumerate(points.values(), 1)}
+        actions = []
+        for action, i in zip(('select','create','stop','clear_marker','long_press','delete',
+                              'confirm_delete'), (1,3,5,7,9,10,11)):
+            at = f'2026-01-01T00:00:{i:02d}.500Z'
+            actions.append(dict(action=action, acknowledged=True, sent_at=at, ended_at=at))
+        pair_verify._action_chain(actions, points, times)
+        for bad in (actions[:-1], actions[:5]+actions[6:], actions+[actions[-1]],
+                    actions[:5]+[dict(actions[4], action='back')]+actions[5:]):
+            with self.assertRaises((ValueError, RuntimeError)):
+                pair_verify._action_chain(bad, points, times)
+        points['delete_menu'] = points['delete_dialog']
+        with self.assertRaises((ValueError, RuntimeError)):
+            pair_verify._action_chain(actions, points, times)
 
     def test_race_after_lookup(self):
         port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())

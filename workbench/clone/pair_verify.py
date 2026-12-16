@@ -10,7 +10,8 @@ from . import lifecycle, queue, report, picker_scan, verify as legacy
 from types import SimpleNamespace
 from .audit import _get, _png
 from .paired import STAGES, VERSION, program, submission
-from .paired_port import DEFAULTS, _options, _probe, deletion_confirmation, home, tasks
+from .paired_port import (DEFAULTS, H, _logo, _options, _probe, _row, _stop, by_id,
+                          deletion_confirmation, home, tasks)
 from .port import HOST, PROBE, LABEL, NAME, nodes, picker
 
 
@@ -42,6 +43,31 @@ def _frames(folder, sessions):
     return lookup
 
 
+def _action_chain(actions, points, lookup):
+    # The warning names no target. Both the frames and dispatched actions
+    # must be contiguous from the new card through the single confirmation.
+    for a, b in (('delete_row','delete_menu'), ('delete_menu','delete_dialog'),
+                 ('delete_dialog','removed')):
+        require(int(points[a]['name'].split('-')[-1])+1 == int(points[b]['name'].split('-')[-1]),
+                '删除证据不连续')
+    require(actions and all(a.get('acknowledged') is True for a in actions), '动作未确认')
+    ids = [a['action'] for a in actions]
+    require(ids.count('long_press') == 1, '缺少唯一长按动作')
+    menu_at = ids.index('long_press')
+    require(ids[menu_at:menu_at+3] == ['long_press', 'delete', 'confirm_delete'],
+            '单项删除经过其他操作')
+    for label, a, b in (('select','preselect','selected'), ('create','options','created'),
+                         ('stop','running','stopped'), ('clear_marker','clear_input','cleared'),
+                         ('long_press','delete_row','delete_menu'), ('delete','delete_menu','delete_dialog'),
+                         ('confirm_delete','delete_dialog','removed')):
+        hits = [event for event in actions if event['action'] == label]
+        require(len(hits) == 1, '关键动作缺失或重复')
+        left, right = [lookup[points[k]['name']]['at'] for k in (a,b)]
+        require(datetime.fromisoformat(left) <= datetime.fromisoformat(hits[0]['sent_at'])
+                <= datetime.fromisoformat(hits[0]['ended_at']) <= datetime.fromisoformat(right),
+                '动作时间与证据不匹配')
+
+
 def _proofs(folder, session, lookup, rows):
     stage, token, alias = session['stage'], session['token'], session['alias']
     phase = folder / stage
@@ -60,13 +86,16 @@ def _proofs(folder, session, lookup, rows):
     require(checked == read(phase/'chain.json'), '重算断言不符')
     points = read(phase/'witnesses.json')
     name = session['clone_name']
-    require(name in (*DEFAULTS, token) and trace[3]['facts']['clone'] == name, '新增项名称无效')
+    require(name in DEFAULTS and trace[3]['facts']['clone'] == name, '新增项名称无效')
 
     def xml(proof, front=HOST):
         frame = lookup[proof['name']]
         require(frame['session'] == alias and frame['front'] == front and proof.items() <= frame.items(),
                 '跨会话或夹具前台冲突')
-        return nodes(_get(folder, proof['name']+'.xml').decode(), picker_inventory=True)
+        ns = nodes(_get(folder, proof['name']+'.xml').decode(), picker_inventory=True)
+        if front == PROBE:
+            require(all(n.get('package') == PROBE for n in ns), '原应用窗口不独立')
+        return ns
 
     previous = ''
     for case, row in zip(checked, rows):
@@ -85,7 +114,7 @@ def _proofs(folder, session, lookup, rows):
         return xml(points[key], PROBE if key in ('original', 'isolated', 'final_original') else HOST)
 
     order = ('baseline', 'initial_tasks', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
-             'saved', 'isolated', 'running', 'stopped', 'reopened', 'cleared', 'delete_row',
+             'saved', 'isolated', 'running', 'stopped', 'reopened', 'clear_input', 'cleared', 'delete_row', 'delete_menu',
              'delete_dialog', 'removed', 'final_tasks', 'final_original', 'final_home')
     names = [points[key]['name'] for key in order]
     require(names == sorted(set(names)), '业务中间帧顺序不符')
@@ -97,7 +126,7 @@ def _proofs(folder, session, lookup, rows):
     original = home(witness('baseline'))
     require(name not in original and home(after(1)) == original == home(witness('removed'))
             == home(after(11)), '首页清单未还原')
-    deletion_confirmation(witness('delete_dialog'), name, original)
+    deletion_confirmation(witness('delete_dialog'), name, original, menu=witness('delete_menu'))
     picker(after(2))
     prior = picker_scan.listed(witness('preselect'))
     picker(prior)
@@ -134,37 +163,31 @@ def _proofs(folder, session, lookup, rows):
     before, post, selected = [PickerReplay(scan) for scan in scans]
     picker_scan.choose(selected, picker_scan.scan(before), picker_scan.scan(post))
     require(not (before.frames or post.frames or selected.frames), '选择页出现未核对记录')
-    _options(after(3), token)
-    _options(witness('options'), token)
+    for ns in (after(3), witness('options')):
+        _options(ns, token)
+        require(by_id(ns, H+'et_name').get('text') == name, '配置名不一致')
     for ns in (after(4), after(5), after(8), witness('delete_row')):
         require(home(ns) == sorted(original+[name]), '不是唯一新增项')
+        _logo(_row(ns, name))
 
     opened, empty = _probe(after(6))
     saved, value = _probe(after(7), 'SAVED', token)
     reopened, persisted = _probe(after(10))
     require(empty == 'EMPTY' and opened == saved != reopened and value == persisted == token
+            and _probe(witness('clear_input'), entered=token) == (reopened, token)
             and _probe(witness('cleared'), 'CLEARED') == (reopened, 'EMPTY'), '写入、重开或清除不符')
     originals = [_probe(witness(k)) for k in ('original', 'isolated', 'final_original')]
     require(all(m == 'EMPTY' and pid not in (opened, reopened) for pid, m in originals),
             '原应用与分身未隔离')
     initial = tasks(witness('initial_tasks'))
     running = tasks(witness('running'))
+    _stop(_row(witness('running'), name))
     stopped = tasks(witness('stopped'))
     require(set(initial) <= set(original) and running == sorted(initial+[name]) and stopped == initial
             and tasks(witness('final_tasks')) == stopped, '任务停止或最终任务清单变化')
 
     actions = read(phase/'actions.json')
-    require(actions and all(a.get('acknowledged') is True for a in actions), '动作未确认')
-    for label, a, b in (('select','preselect','selected'), ('create','options','created'),
-                         ('stop','running','stopped'), ('clear_marker','reopened','cleared'),
-                         ('long_press','delete_row','delete_dialog'),
-                         ('confirm_delete','delete_dialog','removed')):
-        hits = [event for event in actions if event['action'] == label]
-        require(len(hits) == 1, '关键动作缺失或重复')
-        left, right = [lookup[points[k]['name']]['at'] for k in (a,b)]
-        require(datetime.fromisoformat(left) <= datetime.fromisoformat(hits[0]['sent_at'])
-                <= datetime.fromisoformat(hits[0]['ended_at']) <= datetime.fromisoformat(right),
-                '动作时间与证据不匹配')
+    _action_chain(actions, points, lookup)
     return (original, initial), {opened, reopened}, {points[k]['png'] for k in ('opened','saved','reopened')}
 
 
@@ -199,7 +222,8 @@ def check(folder, *, running=False):
                 and all(s[k] == task[k] for k in ('key','build','plan_sha256','device_key'))
                 and re.fullmatch('[a-f0-9]{18}', s['alias'])
                 and rec == read(phase/'fixture.json') and rec['sha256'] == task['apk_sha256']
-                and type(rec['uid']) is int and 10000 <= rec['uid'] < 20000
+                and type(rec['uid']) is int and rec['uid'] > 0
+                and rec['uid_verified'] is True
                 and all(rec[k] is True for k in ('absent_before','installed','removed','absent_after')),
                 '设备、测试包或会话清理未确认')
         results.append(_proofs(folder, s, lookup, rows))
