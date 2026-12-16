@@ -125,7 +125,7 @@ class Engine:
             result = self.phone.operate(op, self.current)
             if kind == 'scroll' and getattr(self.phone, 'scoped', False):
                 require(type(result) is bool, '缺少滚动终点回执')
-                event.update(can_scroll_more=result, entry_key=op['key'])
+                event.update(can_scroll_more=result, entry_key=op['key'], container=op['container'])
         except OutsideTarget:
             outside = True
             event['error'] = '已离开采集范围'

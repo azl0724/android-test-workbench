@@ -146,14 +146,19 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '恢复首屏'):
             verify(self.folder)
 
-    def scroll_fixture(self, *, still_more=False, changed=False, moved=False):
+    def scroll_fixture(self, *, still_more=False, changed=False, moved=False, panel=False):
         class ScrollPhone(Fixture):
             def observe(self, launching=False):
                 if self.page not in (1, 9):
                     return super().observe(launching)
                 suffix = 'second' if moved and self.page == 9 else 'list'
-                xml = (f'<hierarchy><node package="{PKG}" class="ListView" resource-id="{suffix}" '
-                       'scrollable="true" enabled="true"/>'
+                active = 'B' if panel and self.page == 9 else 'A'
+                panels = ''.join(
+                    f'<node package="{PKG}" resource-id="panel_{name}">'
+                    f'<node package="{PKG}" class="ListView" resource-id="{suffix}" '
+                    f'scrollable="{str(name == active).lower()}" enabled="true"/></node>'
+                    for name in ('A', 'B'))
+                xml = (f'<hierarchy>{panels}'
                        f'<node package="{PKG}" class="TextView" text="{self.page}"/></hierarchy>')
                 return navigation_view(xml, PKG, PKG), xml.encode(), PNG, PKG
 
@@ -167,7 +172,7 @@ class Evidence(unittest.TestCase):
                     return more
                 return result
 
-        status = ('failed', 1) if still_more or changed or moved else ('completed', 0)
+        status = ('failed', 1) if still_more or changed or moved or panel else ('completed', 0)
         return self.build(('菜单', 'sample', '帮助', '支付'),
                           ('菜单', 'replay', '关于' if changed else '帮助', '支付'), status, ScrollPhone)
 
@@ -187,7 +192,8 @@ class Evidence(unittest.TestCase):
         report_case = read(self.folder/'cases.json')['results']['F0003']
         self.assertIn(tail[3]['after'], report_case['proof'])
         self.assertEqual(report_case['status'], 'matched')
-        for flag, value in (('continuation', False), ('can_scroll_more', 0), ('entry_key','altered')):
+        for flag, value in (('continuation', False), ('can_scroll_more', 0), ('entry_key','altered'),
+                            ('container', 'altered')):
             new = deepcopy(run)
             extra = next(e for e in new['events'] if e.get('continuation'))
             extra[flag] = value
@@ -204,6 +210,11 @@ class Evidence(unittest.TestCase):
 
     def test_different_container_never_gets_second_gesture(self):
         self.assertEqual(self.scroll_fixture(moved=True)['failed'], 1)
+        case = [e['kind'] for e in self.run_data['events'] if e['stage']=='C0003']
+        self.assertEqual(case, ['launch','tap','scroll'])
+
+    def test_same_list_id_in_another_panel_is_not_a_continuation(self):
+        self.assertEqual(self.scroll_fixture(panel=True)['failed'], 1)
         case = [e['kind'] for e in self.run_data['events'] if e['stage']=='C0003']
         self.assertEqual(case, ['launch','tap','scroll'])
 

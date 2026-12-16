@@ -266,7 +266,16 @@ def interpret(xml, package, front, *, navigation=False):
                 reason = '不可安全滚动'
             if not re.search('ScrollView|RecyclerView|ListView|GridView|LazyColumn', n.get('class','')):
                 reason = '滚动控件行为不明'
-            items.append(dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason))
+            item = dict(kind='scroll', label='向下滚动', selector={'attrs': attrs}, reason=reason)
+            if navigation:
+                # Keep locator ambiguity separate. A lone scrollable match can
+                # move to an identically named list in a different panel.
+                item['container'] = signature([
+                    (c.get('package'), c.get('class'), c.get('resource-id'),
+                     c.get('content-desc'), c.get('index'), c.get('enabled'),
+                     list(parents[c]).index(c) if c in parents else -1)
+                    for c in [n, *ancestors]])
+            items.append(item)
     keys = Counter(signature([e['kind'], e['selector']]) for e in items)
     for e in items:
         e['key'] = signature([e['kind'], e['selector']])
@@ -281,6 +290,7 @@ def interpret(xml, package, front, *, navigation=False):
             selector = item['selector']
             attrs = {k: (_dynamic(v) if k in ('text', 'content-desc') else v)
                      for k, v in selector['attrs'].items()}
-            policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')), item['reason']))
+            policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')),
+                           item.get('container'), item['reason']))
         state = signature([state, policy])
     return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)

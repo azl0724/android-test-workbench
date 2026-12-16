@@ -92,6 +92,7 @@ def _check_frames(folder, task, run):
             choices = [c for c in before.choices if c['kind'] == 'scroll'
                        and c['key'] == event.get('entry_key')]
             require(len(choices) == 1 and not choices[0]['reason'] and
+                    choices[0]['container'] == event.get('container') and
                     choices[0]['label'] == event['label'], '滚动容器不唯一、不可用或有风险')
         cursor += 1
     require(cursor == len(names), '存在无动作证据')
