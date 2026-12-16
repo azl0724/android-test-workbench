@@ -1,0 +1,419 @@
+"""Only synthetic files, process tickets and receipts. No service, device or signals."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts import mac_start as m
+
+
+class Fake:
+    scope = 'fixed'
+
+    def __init__(self):
+        self.live = {'old': [30, 'original']}
+        self.history = []
+        self.busy = False
+        self.fail = None
+
+    def prepare(self):
+        return dict(scope=self.scope, old=self.live['old'], alias='sample')
+
+    def guard(self, role, state):
+        m.check(not self.busy and self.live[role] == state[role], 'busy or reused')
+
+    def stop(self, role, state):
+        self.guard(role, state)
+        del self.live[role]
+        self.history.append('-'+role)
+
+    def gone(self, role, state):
+        return role not in self.live
+
+    def vacant(self, role, state):
+        m.check(set(self.live) == ({'driver'} if role == 'console' else set()), 'conflict')
+
+    def spawn(self, role, state):
+        if self.fail == role:
+            raise m.NoChild('exec')
+        self.history.append('+'+role)
+        self.live[role] = [100+len(self.history), 'fresh']
+        return self.live[role]
+
+    def ready(self, role, state):
+        self.guard(role, state)
+
+    def check_exit(self, state):
+        m.check('driver' not in self.live, 'not gone')
+
+    def drain(self, state):
+        self.guard('console', state)
+
+
+class TestHandoff(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.record = self.root/'record'
+        self.host = Fake()
+        self.flow = m.Handoff(self.host, self.record)
+
+    def reopen(self):
+        return m.Handoff(self.host, self.record)
+
+    def test_normal_recovery_is_readback_only(self):
+        self.flow.start(lambda: self.assertEqual(self.reopen().s['phase'], 'console'))
+        self.reopen().recover()
+        self.assertEqual(self.host.history, ['-old', '+driver', '+console', '-console', '-driver', '+old'])
+        self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+
+    def test_busy_before_stop(self):
+        self.host.busy = True
+        with self.assertRaises(m.Hold):
+            self.flow.start(None)
+        self.assertFalse(self.host.history)
+
+    def test_delegate_wait_and_reopen(self):
+        with self.assertRaises(m.Hold):
+            self.flow.start(lambda: setattr(self.host, 'busy', True))
+        self.assertEqual(set(self.host.live), {'console', 'driver'})
+        with self.assertRaises(m.Hold):
+            self.reopen().start(None)
+        self.host.busy = False
+        self.reopen().recover()
+        self.assertEqual(set(self.host.live), {'old'})
+
+    def test_pid_reuse(self):
+        with self.assertRaises(m.Hold):
+            self.flow.start(lambda: self.host.live.update(console=[103, 'other']))
+        self.assertEqual(self.host.history[-1], '+console')
+
+    def test_exec_failure_restore(self):
+        for role in ('driver', 'console'):
+            self.host.fail = role
+            with self.assertRaises(m.NoChild):
+                self.reopen().start(None)
+            self.assertEqual(set(self.host.live), {'old'})
+
+    def test_unknown_never_redispatched(self):
+        with patch.object(self.host, 'spawn', side_effect=OSError):
+            with self.assertRaises(m.Hold):
+                self.flow.start(None)
+        with self.assertRaises(m.Hold):
+            self.reopen().recover()
+        self.assertEqual(self.host.history, ['-old'])
+
+    def test_failed_intent_write_no_stop(self):
+        with patch.object(m, 'atomic', side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.flow.start(None)
+        self.assertFalse(self.host.history)
+
+    def test_interrupt_restores(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.flow.start(lambda: self.fail_interrupt())
+        self.assertEqual(set(self.host.live), {'old'})
+
+    def fail_interrupt(self):
+        raise KeyboardInterrupt
+
+    def test_lock_identity(self):
+        mac = m.Mac.__new__(m.Mac)
+        mac.lock = self.root/'dummy'
+        mac.lock.touch()
+        state = dict(inode=mac.inode())
+        with patch.object(m, 'lsof', return_value=['p77', 'lW']):
+            mac.lock_owner(state, 77)
+            with self.assertRaises(m.Hold):
+                mac.lock_owner(state, 78)
+            mac.lock.rename(self.root/'former')
+            mac.lock.touch()
+            with self.assertRaises(m.Hold):
+                mac.lock_owner(state, 77)
+
+    def test_deputy(self):
+        task = dict(status='verified', review_consent=True, active=False, deputy={})
+        data = dict(tasks=[task], deepseek=True, active=None)
+        for status in ('running', 'unknown', 'invalid', 'pending'):
+            task['deputy']['status'] = status
+            with self.assertRaises(m.Hold):
+                m.drained(data)
+        task['deputy']['status'] = 'completed'
+        m.drained(data)
+
+    def test_disk_activity(self):
+        folder = self.root/'exploration'/'sample'
+        folder.mkdir(parents=True)
+        for status in ('queued', 'running', 'unexpected'):
+            m.atomic(folder/'task.json', m.canonical(dict(status=status)))
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+        m.atomic(folder/'task.json', m.canonical(dict(status='completed', cleanup='confirmed')))
+        m.idle_queue(self.root)
+        m.atomic(folder/'session.private.json', b'{}')
+        with self.assertRaises(m.Hold):
+            m.idle_queue(self.root)
+
+    def test_session_trace(self):
+        trace = ('Welcome to Appium\nAppium REST http interface listener started\n--> POST /session {}\n'
+                 'New driver session created successfully, session aabb\n'
+                 '<-- POST /session 200 OK\n--> DELETE /session/aabb {}\n'
+                 'Removing session aabb from session list\n<-- DELETE /session/aabb 200 OK\n')
+        m.trace_idle(trace)
+        for bad in (trace.split('Removing')[0], trace.replace('Removing session aabb', 'Removing session cc'),
+                    trace.replace('200', '500'), trace+trace, ''):
+            with self.assertRaises(m.Hold):
+                m.trace_idle(bad)
+
+    def test_report_no_handoff(self):
+        report = self.root/'report.html'
+        report.touch()
+        m.atomic(self.root/'paths.json', m.canonical(dict(report=str(report))))
+        with patch.object(m, 'STORE', self.root), patch('builtins.input', return_value='1'), \
+                patch.object(m, 'Mac') as host, patch.object(m.subprocess, 'run') as call, \
+                patch.object(m.os, 'umask'):
+            m.main()
+            host.assert_not_called()
+            call.assert_called_once_with(['/usr/bin/open', report.as_uri()], check=True)
+
+    def test_exact_console(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        argv, cwd = host.command('console', {})
+        self.assertEqual(argv[1:6], ['-B', '-m', 'workbench', 'console', '--deepseek'])
+        self.assertEqual(cwd, host.p['bundle'])
+        self.assertIn('--no-open', argv)
+
+    def test_dead_console_resume_without_resignal(self):
+        with self.assertRaises(m.Hold):
+            self.flow.start(lambda: setattr(self.host, 'busy', True))
+        self.host.busy = False
+        del self.host.live['console']
+        self.reopen().recover()
+        self.assertNotIn('-console', self.host.history)
+        self.assertEqual(self.host.history[-2:], ['-driver', '+old'])
+
+    def test_exit_not_confirmed_no_restore_or_resignal(self):
+        with patch.object(self.host, 'check_exit', side_effect=m.Hold('unknown')):
+            with self.assertRaises(m.Hold):
+                self.flow.start(lambda: None)
+        self.assertEqual(self.reopen().s['phase'], 'stop:driver')
+        self.assertNotIn('+old', self.host.history)
+        self.reopen().recover()
+        self.assertEqual(self.host.history.count('-driver'), 1)
+
+    def test_changed_scope(self):
+        self.flow.start(lambda: None)
+        self.host.scope = 'other'
+        with self.assertRaises(m.Hold):
+            self.reopen().recover()
+
+    def test_foreign_driver_link(self):
+        dist = self.root/'dist'
+        dist.mkdir()
+        (dist/'entry').symlink_to(self.root)
+        with self.assertRaises(m.Hold):
+            m.inventory(dist)
+
+    def test_other_listener_and_nonloopback(self):
+        for rows in (['p2', 'n*:8711'], ['p2', 'n127.0.0.1:8711', 'p3']):
+            with patch.object(m, 'lsof', return_value=rows), self.assertRaises(m.Hold):
+                m.listener(8711)
+
+    def test_console_devnull(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        host.env, host.proc = {}, {}
+        with patch.object(m.subprocess, 'Popen') as popen, patch.object(m, 'token'):
+            host.spawn('console', {'log': 'unused'})
+            self.assertEqual(popen.call_args.kwargs['stdout'], m.subprocess.DEVNULL)
+            self.assertEqual(popen.call_args.kwargs['stderr'], m.subprocess.DEVNULL)
+
+    def test_policy_rejection_only_before_creation(self):
+        header = 'Welcome to Appium\nAppium REST http interface listener started\n--> POST /session {}\n'
+        error = 'Encountered internal error running command: Error: policy_profile: unsupported capability\n'
+        end = '<-- POST /session 500 failed\n'
+        m.trace_idle(header+error+end)
+        for invalid in (header+end, header+error, header+error+'New driver session created successfully, session aa\n'+end):
+            with self.assertRaises(m.Hold):
+                m.trace_idle(invalid)
+
+    def test_invalid_terminal_needs_matching_completed_client(self):
+        m.atomic(self.root/'task.json', b'{}')
+        (self.root/'deputy').mkdir()
+        receipt = dict(status='invalid', ended='done', exit_code=2, client_exit=0,
+                       tool_calls=0, task_sha256=m.digest(b'{}'))
+        m.atomic(self.root/'deputy/receipt.json', m.canonical(receipt))
+        self.assertTrue(m.terminal(self.root, receipt))
+        for key, value in [('client_exit', 2), ('tool_calls', 1), ('ended', ''), ('status', 'unknown'),
+                           ('task_sha256', 'other')]:
+            changed = dict(receipt, **{key: value})
+            m.atomic(self.root/'deputy/receipt.json', m.canonical(changed))
+            self.assertFalse(m.terminal(self.root, changed))
+
+    def test_lock_blank_needs_independent_conflict(self):
+        rows = ['p55', 'l']
+        with patch.object(m.os, 'O_SHLOCK', 16, create=True), patch.object(m.os, 'open') as op, \
+                patch.object(m.os, 'close'), patch.object(m, 'lsof', return_value=rows):
+            with self.assertRaises(m.Hold):
+                m.exclusive_owner(self.root/'dummy', 55, rows)
+            op.side_effect = BlockingIOError
+            m.exclusive_owner(self.root/'dummy', 55, rows)
+            with self.assertRaises(m.Hold):
+                m.exclusive_owner(self.root/'dummy', 56, rows)
+
+    def test_log_quoted_identity(self):
+        self.assertTrue(m.removal("Removing session 'abc' from our master session list", 'abc'))
+        self.assertFalse(m.removal("Removing session 'abcd' from our master session list", 'abc'))
+
+    def test_driver_relative_cli_bound_to_exact_directory(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        host.p['appium'] /= 'index.js'
+        argv, cwd = host.command('driver', {})
+        self.assertEqual(cwd/argv[1], host.p['appium'])
+        self.assertEqual(argv[2:4], ['--address', '127.0.0.1'])
+
+    def test_cwd_vnode(self):
+        s = self.root.stat()
+        rows = ['p99', 'D'+hex(s.st_dev), 'i'+str(s.st_ino)]
+        with patch.object(m, 'lsof', return_value=rows):
+            self.assertTrue(m.cwd_matches(99, self.root))
+            self.assertFalse(m.cwd_matches(98, self.root))
+            self.assertFalse(m.cwd_matches(99, self.root.parent))
+
+    def test_prior_completed_client_is_inactive_even_if_current_console_rejects_it(self):
+        key = 'ui-'+'b'*16
+        folder = self.root/'clone-v1'/key
+        private = folder/'deputy'
+        private.mkdir(parents=True)
+        self.disk_baseline()
+        task = dict(key=key, profile='paired', status='verified', cleanup='confirmed', restored=True)
+        m.atomic(folder/'task.json', m.canonical(task))
+        receipt = dict(status='completed', ended='done', exit_code=0, client_exit=0, tool_calls=0,
+                       task_sha256=m.digest(m.canonical(task)))
+        for name, field in (('request.txt', 'input'), ('result.txt', 'output')):
+            raw = name.encode('ascii')
+            m.atomic(private/name, raw)
+            receipt.update({field+'_sha256': m.digest(raw), field+'_bytes': len(raw)})
+        for p in (private/'receipt.json', folder/'deputy.json'):
+            m.atomic(p, m.canonical(receipt))
+        visible = dict(task, active=False, review_consent=True, deputy=dict(status='invalid'))
+        data = dict(active=None, deepseek=True, tasks=[visible])
+        m.idle_queue(self.root)
+        m.drained(data, self.root)
+        self.assertEqual(visible['deputy']['status'], 'invalid')
+        for path in (private/'result.txt', private/'request.txt', private/'receipt.json',
+                     folder/'task.json'):
+            saved = path.read_bytes()
+            m.atomic(path, b'{}')
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+            with self.assertRaises(m.Hold):
+                m.drained(data, self.root)
+            m.atomic(path, saved)
+
+    def disk_baseline(self):
+        folder = self.root/'exploration'/'enrolled'
+        folder.mkdir(parents=True)
+        m.atomic(folder/'task.json', m.canonical(dict(status='completed', cleanup='confirmed')))
+
+    def test_partial_console_submission_blocks_before_handoff(self):
+        self.disk_baseline()
+        folder = self.root/'clone-v1'/('ui-'+'e'*16)
+        folder.mkdir(parents=True)
+        with self.assertRaises(m.Hold):
+            m.idle_queue(self.root)
+        m.atomic(folder/'submission.json', b'{}')
+        with self.assertRaises(m.Hold):
+            m.idle_queue(self.root)
+
+    def test_checked_driver_exit_requires_log_before_restoring(self):
+        self.flow.s = self.host.prepare()
+        self.flow.s.update(previous=30, log='a'*32+'.log', driver=[300, 'gone'])
+        self.flow.mark('check:driver')
+        self.host.live.clear()
+        with patch.object(self.host, 'check_exit', side_effect=m.Hold('missing log')):
+            with self.assertRaises(m.Hold):
+                self.reopen().recover()
+        self.assertEqual(self.reopen().s['phase'], 'check:driver')
+        self.assertFalse(self.host.history)
+        self.reopen().recover()
+        self.assertEqual(self.host.history, ['+old'])
+
+    def test_failed_final_stop_guard_can_be_rechecked_before_signal(self):
+        for target in ('old', 'driver', 'console'):
+            host = m.Mac.__new__(m.Mac)
+            with (patch.object(host, 'guard', side_effect=m.Hold('busy')),
+                  patch.object(m.os, 'kill') as signal):
+                with self.assertRaises(m.NotSignalled):
+                    host.stop(target, {})
+                signal.assert_not_called()
+            real = self.host.stop
+            def stop(role, state):
+                if role == target:
+                    raise m.NotSignalled('not sent')
+                real(role, state)
+            with patch.object(self.host, 'stop', side_effect=stop):
+                with self.assertRaises(m.NotSignalled):
+                    self.reopen().start(lambda: None)
+            self.assertEqual(self.reopen().s['phase'], 'restored' if target == 'old' else target)
+            self.assertIn(target, self.host.live)
+            self.reopen().recover()
+            self.assertEqual(set(self.host.live), {'old'})
+
+    def test_ambiguous_stop_is_never_reissued(self):
+        real = self.host.stop
+        def stop(role, state):
+            if role == 'console':
+                raise OSError('ambiguous signal')
+            real(role, state)
+        with patch.object(self.host, 'stop', side_effect=stop):
+            with self.assertRaises(OSError):
+                self.flow.start(lambda: None)
+        self.assertEqual(self.reopen().s['phase'], 'stop:console')
+        with patch.object(m, 'wait_for', side_effect=m.Hold('timeout')):
+            with self.assertRaises(m.Hold):
+                self.reopen().recover()
+        self.assertNotIn('-console', self.host.history)
+
+    def test_restored_never_repairs_pid(self):
+        host = m.Mac.__new__(m.Mac)
+        host.oldpid = self.root/'service.pid'
+        host.proc = {}
+        m.atomic(host.oldpid, b'30\n')
+        ticket = [40, 'replacement']
+        state = dict(old=ticket, previous=30, phase='restored')
+        with (patch.object(m, 'listener', return_value=40),
+              patch.object(host, 'old', return_value=ticket),
+              patch.object(host, 'ticket', return_value=ticket),
+              patch.object(host, 'verify'), patch.object(host, 'shared')):
+            with self.assertRaises(m.Hold):
+                host.ready('old', state)
+            self.assertEqual(host.oldpid.read_bytes(), b'30\n')
+            state['phase'] = 'check:old'
+            host.ready('old', state)
+            self.assertEqual(host.oldpid.read_bytes(), b'40\n')
+
+    def test_historical_exit_needs_associated_removal_and_events(self):
+        folder = self.root/'first'
+        folder.mkdir()
+        marker = folder/'session.private.json'
+        key = 'a'*32
+        m.atomic(marker, m.canonical(dict(id=key)))
+        events = m.canonical(dict(event='private_exit', rc=0, no_listener=True))
+        m.atomic(self.root/'events.jsonl', events)
+        m.atomic(self.root/'terminal.json', m.canonical(dict(events=m.digest(events))))
+        log = self.root/'appium.log'
+        text = ("Removing session '"+key+"' from our master session list\n"
+                "Got response with status 200\nforward --remove\nsuccessfully closed\n")
+        log.write_text(text)
+        self.assertTrue(m.historical_exit(marker))
+        for bad in (text.replace(key, 'b'*32), text.replace('forward --remove', ''),
+                    text.replace('Got response', '--> POST /session {}\nGot response')):
+            log.write_text(bad)
+            self.assertFalse(m.historical_exit(marker))
+        log.write_text(text)
+        m.atomic(self.root/'events.jsonl', events+b'\n')
+        self.assertFalse(m.historical_exit(marker))
