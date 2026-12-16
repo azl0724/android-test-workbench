@@ -191,6 +191,11 @@ def _walk(port, expected=None, target_name=LABEL):
                                   and n.get('scrollable') != 'true' for n in parts)
                           and set(parts) == set(row.iter()), '无法核实 A 组中的测试应用行')
                     _fixture_identity(parts, required=False)
+                    from .port import PROBE
+                    check(all(n.get(k, '') in ('', target_name, PROBE, '选择')
+                              for n in parts for k in ('text', 'content-desc', 'hint',
+                                                       'tooltip-text', 'state-description')),
+                          '选择行包含其他身份')
                     check(button.get('clickable') == 'true'
                           and button.get('content-desc') == '选择'
                           and button.get('class') == 'android.widget.ImageView'

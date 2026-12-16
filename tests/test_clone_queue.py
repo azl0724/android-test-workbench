@@ -218,10 +218,10 @@ class TestQueue(unittest.TestCase):
         original = FakePhone.__init__
         def with_query(phone,*a,**kw):
             original(phone,*a,**kw)
-            phone.query = 'ATW Probe'
+            phone.query = 'ATW V03 Probe'
         with patch.object(FakePhone,'__init__',with_query):
             self.assertEqual(queue.work(self.root)['exit_code'],2)
-        self.assertEqual(self.phones[0].query,'ATW Probe')
+        self.assertEqual(self.phones[0].query,'ATW V03 Probe')
         self.assertNotIn(('search','clear'),self.phones[0].log)
 
     def test_lease_and_fifo_one_job_only(self):

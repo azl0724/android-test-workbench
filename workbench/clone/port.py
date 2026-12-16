@@ -14,8 +14,8 @@ from . import controls
 from .lifecycle import Blocked
 
 HOST = 'com.pengyou.cloneapp'
-PROBE = 'dev.workbench.fixture.cloneprobe'
-LABEL = 'ATW Probe'
+PROBE = controls.PROBE
+LABEL = controls.FIXTURE
 NAME = HOST + ':id/tv_name'
 ADD = HOST + ':id/iv_btn_create'
 HAZARD = re.compile(r'获取已安装的应用程序|授予|允许访问|同意并|请输入密码|请登录|付费|支付|发送给|'

@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 APK = "fixtures/clone_probe/clone-probe.apk"
 DOCS = ("docs/workbench-console.md", "docs/workbench-exploration.md")
-VERSION = "0.3.0-preview.4"
+VERSION = "0.3.0-preview.5"
 NAME = f"workbench-console-{VERSION}"
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 LAUNCHER = """#!/bin/bash

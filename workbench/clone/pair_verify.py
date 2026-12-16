@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from .audit import _get, _png
 from .paired import STAGES, VERSION, program, submission
 from .paired_port import (DEFAULTS, H, _logo, _options, _probe, _row, _stop, by_id,
-                          deletion_confirmation, home, tasks)
+                          check_available, deletion_confirmation, home, tasks)
 from .port import HOST, PROBE, LABEL, NAME, nodes, picker
 
 
@@ -138,6 +138,7 @@ def _proofs(folder, session, lookup, rows):
                       (10,'reopened'), (11,'final_home')):
         require(points[key] == rows[step-1][stage]['after'], '关键证据未绑定到步骤')
     original = home(witness('baseline'))
+    check_available(original, token)
     require(name not in original and home(after(1)) == original == home(witness('removed'))
             == home(after(11)), '首页清单未还原')
     deletion_confirmation(witness('delete_dialog'), name, original, menu=witness('delete_menu'))
@@ -195,7 +196,7 @@ def _proofs(folder, session, lookup, rows):
             '原应用与分身未隔离')
     initial = tasks(witness('initial_tasks'))
     running = tasks(witness('running'))
-    _stop(_row(witness('running'), name))
+    _stop(_row(witness('running'), name, original))
     stopped = tasks(witness('stopped'))
     require(set(initial) <= set(original) and running == sorted(initial+[name]) and stopped == initial
             and tasks(witness('final_tasks')) == stopped, '任务停止或最终任务清单变化')

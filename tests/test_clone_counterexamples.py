@@ -9,7 +9,7 @@ import unittest
 import zlib
 
 PACKAGE = "com.pengyou.cloneapp"
-PROBE = "dev.workbench.fixture.cloneprobe"
+PROBE = "dev.workbench.fixture.probev03"
 # The remaining F9xxx slots are deliberately synthetic, never claims about B-01.
 BASELINE = ["F0002", "F0003", "F0007", "F0008", "F0017", "F0028", "F0033"] + [
     f"F{9000 + n}" for n in range(25)

@@ -1,8 +1,9 @@
 {
   "version": "clone-v1",
   "operator": {
-    "version": "0.3.0-preview.4",
+    "version": "0.3.0-preview.5",
     "profile": "paired",
+    "probe": {"package": "dev.workbench.fixture.probev03", "label": "ATW V03 Probe", "permissions": []},
     "collaboration": {
       "version": "codex-deputy-v1",
       "trigger": "每次新任务单独勾选付费复核，确认绑定提交摘要后，控制台任务到达终态且释放设备锁，Codex 自动按情况派发一次。正常双轮做反例分析，失败或受阻做缺口归因。界面轮询不触发。重复任务不可重新计费。",
@@ -427,7 +428,7 @@
     "scope": "开发样本，绝不探查 App B。历史结果仅供对账。",
     "historical": "F0002 首页到搜索、F0003 首页到用户中心、F0008 搜索到用户中心、F0017 任务管理、F0028 常见问题、F0033 关于我们仅复现导航。F0007 未见变化。其余 25 项未点击，控件和路径见 workbench/experience/index.json。",
     "synthetic": "tests/test_clone_baseline.py 创建本地模拟 44 对，仅供反例测试。tests/test_clone_port.py 使用模拟 UI 及 Appium 传输。",
-    "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。仅在已确认有 dev.workbench.fixture.cloneprobe 1.0 时使用。别名 ATW Probe。队列不安装、卸载或替换任何包，原应用仅观察。",
+    "fixture": "fixtures/clone_probe 是自有无网络权限测试应用源码。旧版 dev.workbench.fixture.cloneprobe（ATW Probe）仅作历史说明。当前以 operator.probe 为准。普通队列只观察已登记夹具。双轮队列仅临时安装已确认缺席的本版夹具，验证恢复后移除。",
     "real_device": "原机私有工作台任务在原锁下运行。安装前后绑定新增行，进入配置后点“克隆”。单项停止在任务管理的本轮行，删除从本轮分身长按菜单进入。确认框未重复显示目标名。分段试验和公共代码的完整队列验收分开计数。",
     "segmented_pairs": 39,
     "navigation_replay": {

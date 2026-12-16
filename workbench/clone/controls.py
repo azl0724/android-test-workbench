@@ -13,8 +13,8 @@ from ..blind.screen import AUTH
 from .lifecycle import Blocked, check_input
 
 HOST = 'com.pengyou.cloneapp'
-PROBE = 'dev.workbench.fixture.cloneprobe'
-FIXTURE = 'ATW Probe'
+PROBE = 'dev.workbench.fixture.probev03'
+FIXTURE = 'ATW V03 Probe'
 FIELDS = ('package', 'class', 'resource-id', 'text', 'content-desc')
 DENY = re.compile(
     r'账号|帐号|账户|付款|支付|转账|购买|续费|订阅|开通|充值|提现|发送|分享|发布|上传|授权|权限|'

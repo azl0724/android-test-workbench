@@ -88,7 +88,7 @@ class TestRecheck(unittest.TestCase):
     def test_structure_does_not_authorize_app_selection(self):
         apps = self.picker()
         self.assertEqual(self.run_check(), dict(view='picker', complete_rows=5))
-        apps[0][1].set('text', 'ATW Probe')
+        apps[0][1].set('text', 'ATW V03 Probe')
         with self.assertRaises(Blocked):
             fixture_row(nodes(ET.tostring(self.root)))
 

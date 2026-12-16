@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.workbench.fixture.cloneprobe"
+    package="dev.workbench.fixture.probev03"
     android:versionCode="1" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-    <application android:label="ATW Probe" android:allowBackup="false"
+    <application android:label="ATW V03 Probe" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.Light">
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="stateAlwaysHidden|adjustResize">

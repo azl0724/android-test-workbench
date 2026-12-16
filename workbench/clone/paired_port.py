@@ -18,7 +18,31 @@ DEFAULTS = (LABEL, LABEL + '(1)')
 
 
 def _key(value):
-    return normalize('NFKC', value).strip().casefold()
+    # Conflict detection only. All dispatch locators still use original text.
+    return ' '.join(normalize('NFKC', value).casefold().split())
+
+
+def check_available(names, token):
+    check(not any(_key(s).startswith(_key(LABEL)) or _key(s) == _key(token)
+                  for s in names), '已有同名或近似测试分身')
+
+
+def _consistent(nodes, name, existing):
+    # A card can expose an accessibility label independent of its text.
+    # Never let a matching title override a contradictory name or package.
+    others = {_key(x) for x in existing if x != name}
+    for n in nodes:
+        for field in ('text', 'content-desc', 'hint', 'tooltip-text', 'state-description'):
+            value = n.get(field, '').strip()
+            if not value:
+                continue
+            key = _key(value)
+            check(key not in others and not any(x in key for x in others if len(x) >= 2),
+                  '控件身份指向既有分身')
+            check(not re.search(r'(?i)[a-z]\w*(?:\.[a-z]\w*){2,}', value)
+                  or value == PROBE, '控件存在其他应用身份')
+            if re.search(r'(?<![a-z0-9])atw\s+', key):
+                check(value in (name, LABEL), '控件身份与目标名称冲突')
 
 
 def _texts(ns):
@@ -33,6 +57,10 @@ def _inventory(ns):
     check(all(s.isprintable() and s.strip() == s and s and '…' not in s for s in names)
           and len({_key(s) for s in names}) == len(names), '清单名称缺失或冲突')
     for container in ns:
+        if container.get('resource-id') == H+'ll_main':
+            check(sum(n in labels for n in container.iter()) == 1 and
+                  not any(c.get('resource-id') == H+'ll_main' for c in list(container.iter())[1:]),
+                  '存在未命名或嵌套的分身卡片')
         if container.get('class', '').endswith(('RecyclerView', 'ListView', 'GridView')):
             for row in container:
                 check(row in ns and sum(n in labels for n in row.iter()) == 1,
@@ -70,13 +98,15 @@ def tasks(ns):
     return names
 
 
-def _row(ns, name):
+def _row(ns, name, existing=()):
     label = one(n for n in ns if n.get('resource-id') == NAME and n.get('text') == name)
     cards = [n for n in ns if n.get('resource-id') == H+'ll_main' and label in n.iter()]
     row = one(cards)
     check(by_id(list(row.iter()), NAME) is label and all(n in ns for n in row.iter())
           and sum(n.get('resource-id') == H+'ll_main' for n in row.iter()) == 1,
           '无法核实分身行')
+    prior = existing or [n.get('text', '') for n in ns if n.get('resource-id') == NAME]
+    _consistent(row.iter(), name, prior)
     return row
 
 
@@ -100,6 +130,7 @@ def _options(ns, token, *, expected=LABEL):
               (ADD, NAME, H+'tv_btn_no', H+'tv_btn_del') for n in ns), '配置窗口不明确')
     _fixture_identity(ns, required=False)
     name = by_id(ns, H+'et_name')
+    _consistent(ns, name.get('text', ''), ())
     ok = by_id(ns, H+'tv_btn_ok')
     for rid in ('iv_icon', 'iv_btn_clear_name', 'tv_btn_select_icon'):
         by_id(ns, H+rid)
@@ -116,7 +147,8 @@ def _options(ns, token, *, expected=LABEL):
     return ok
 
 
-def _delete_menu(ns):
+def _delete_menu(ns, name, existing):
+    _consistent(ns, name, existing)
     menu = by_id(ns, H+'ll_menu')
     item = by_id(ns, H+'ll_btn_delete')
     root = by_id(ns, H+'fl_main')
@@ -150,7 +182,8 @@ def deletion_confirmation(ns, clone_name, inventory, *, menu=None):
     # The warning contains no name. It is valid only after the dedicated
     # menu of the single new card, never as a free-standing confirmation.
     check(menu is not None, '缺少单项菜单来源')
-    _delete_menu(menu)
+    _delete_menu(menu, clone_name, inventory)
+    _consistent(ns, clone_name, inventory)
     ok = by_id(ns, H+'tv_btn_del')
     cancel = by_id(ns, H+'tv_btn_cancel')
     buttons = one(n for n in ns if ok in list(n))
@@ -269,15 +302,14 @@ class PairedPort(Port):
     def _baseline(self):
         self.inventory = home(self.ns)
         self._mark('baseline')
-        check(not any(_key(s).startswith(_key(LABEL)) or _key(s) == _key(self.token)
-                      for s in self.inventory), '已有同名或近似测试分身')
+        check_available(self.inventory, self.token)
         self.initial_tasks = self._tasks()
         self._mark('initial_tasks')
         check(set(self.initial_tasks) <= set(self.inventory), '存在来源不明的既有任务')
         check(self._leave_tasks() == self.inventory, '任务检查后首页变化')
         self._add()
         self.before_install = picker_scan.scan(self)
-        check(not any(_key(name) == _key(LABEL) for name in self.before_install),
+        check(not any(_key(name).startswith(_key(LABEL)) for name in self.before_install),
               '安装前存在同名候选')
         picker(self.ns)
         self._return()
@@ -376,7 +408,7 @@ class PairedPort(Port):
     def _delta_task(self, running):
         check(self.clone_name not in self.initial_tasks and
               running == sorted(self.initial_tasks + [self.clone_name]), '任务列表与首页不符')
-        return _row(self.ns, self.clone_name)
+        return _row(self.ns, self.clone_name, self.inventory)
 
     def _delete(self):
         row = self._delta()
@@ -385,7 +417,7 @@ class PairedPort(Port):
         self.fixture.check()
         self._click(_logo(row), 'long_press', row, long=True)
         menu = self.ns
-        item = _delete_menu(menu)
+        item = _delete_menu(menu, self.clone_name, self.inventory)
         self._mark('delete_menu')
         self._click(item, 'delete')
         self.fixture.check()

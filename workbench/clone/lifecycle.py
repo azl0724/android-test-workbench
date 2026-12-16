@@ -109,7 +109,8 @@ def _assess(op, facts, token, base):
         _expect(facts, 'selected', True, '唯一测试夹具已选中')
     if op == 'create' and base.get('paired'):
         label = facts.get('clone')
-        if label not in ('ATW Probe', 'ATW Probe(1)', token) or label in base['inventory']:
+        from .controls import FIXTURE
+        if label not in (FIXTURE, FIXTURE+'(1)', token) or label in base['inventory']:
             raise Blocked('新增分身身份不明确')
         base['label'] = label
     if op in ('create', 'visible', 'launch', 'write', 'restart', 'cleanup'):

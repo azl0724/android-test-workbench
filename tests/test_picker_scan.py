@@ -133,6 +133,16 @@ class PickerScanTest(unittest.TestCase):
         row[1].set('enabled', 'false')
         self.assertRaises(Blocked, choose)
 
+    def test_other_identity_in_current_picker_row_is_blocked(self):
+        for key in ('hint', 'content-desc', 'text', 'tooltip-text', 'state-description'):
+            root = ET.fromstring(page('Other', LABEL))
+            for icon in root.iter():
+                if icon.get('resource-id', '').endswith('/iv_icon'):
+                    icon.set(key, 'ATW Probe')
+            xml = ET.tostring(root, encoding='unicode')
+            with self.assertRaises(Blocked):
+                picker_scan.choose(Fake(xml), ('Other',), ('Other', LABEL))
+
     def test_fine_drag_and_stable_end(self):
         clipped = page('Alpha', 'Beta', scroll=True, cut=True)
         bottom = page('Alpha', 'Beta', 'Tail', scroll=True, offset=-20)

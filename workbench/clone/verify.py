@@ -7,7 +7,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from ..blind.common import sha, require
-from . import report
+from . import controls, report
 from .audit import _get, _png, verify_queue
 
 
@@ -154,8 +154,8 @@ def _check(folder, *, queue_required, check_task):
             filename = chain[step][stage]['after']['name'] + '.xml'
             root = ET.fromstring(_get(folder, filename))
             values = [n.get('text') for n in root.iter()
-                      if n.get('resource-id') == 'dev.workbench.fixture.cloneprobe:id/' + name
-                      and n.get('package') in ('dev.workbench.fixture.cloneprobe', report.CONTRACT['target']['package'])
+                      if n.get('resource-id') == controls.PROBE + ':id/' + name
+                      and n.get('package') in (controls.PROBE, report.CONTRACT['target']['package'])
                       and n.get('class') == 'android.widget.TextView' and n.get('displayed') != 'false']
             require(len(values) == 1, '缺少唯一夹具字段')
             return values[0]
