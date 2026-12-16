@@ -62,11 +62,10 @@ CONSENT = 'deputy-consent.json'
 
 
 def opted_in(folder, task):
-    consent = record(folder, CONSENT)
-    return (task.get('origin') == 'console' and task.get('key') == folder.name
-            and task.get('profile') == 'paired' and bool(task.get('submission_sha256'))
-            and consent == dict(key=folder.name, submission_sha256=task['submission_sha256'],
-                                review='codex-deputy-v1', explicit=True))
+    try:
+        return task.get('key') == folder.name and queue.matches_review(task, read_file(folder, CONSENT))
+    except (OSError, ValueError):
+        return False
 
 
 def checked_receipt(folder, active):
@@ -154,7 +153,7 @@ def snapshot(folder, active=False):
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, root, port=0, *, deepseek=False):
+    def __init__(self, root, port=0, *, deepseek=True):
         self.deepseek = deepseek
         self.root = Path(root).resolve(strict=True)
         lock = self.root / 'device.lock'
@@ -200,8 +199,11 @@ class Console(ThreadingHTTPServer):
                 pass
             return True
 
-    def submit(self, retry, consent=False, *, package=None):
-        if consent and (retry or not self.deepseek):
+    def submit(self, retry, consent=None, *, package=None):
+        # An omitted preference uses the server default on new paired tasks only.
+        if consent is not None and (type(consent) is not bool or retry or package is not None):
+            return None
+        if consent and not self.deepseek:
             return None
         with self.guard:
             if self.active or self.folder.is_symlink():
@@ -224,11 +226,9 @@ class Console(ThreadingHTTPServer):
                 if (self.folder / key).exists():
                     return None
                 task = queue.enqueue(self.root, key, profile='paired', origin='console')
-                if consent is True:
-                    # Bind consent to this immutable submission, never to a later page load.
-                    queue.frozen(self.folder / key / CONSENT, dict(
-                        key=key, submission_sha256=task['submission_sha256'],
-                        review='codex-deputy-v1', explicit=True))
+                if self.deepseek and consent is not False:
+                    policy = queue.review_record(task, automatic=consent is None)
+                    queue.frozen(self.folder / key / CONSENT, policy)
             self.active = key
             self.messages.pop(key, None)
             self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
@@ -315,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not re.fullmatch('[0-9]{1,3}', lengths[0]) or 'Transfer-Encoding' in self.headers:
                 raise ValueError
             length = int(lengths[0])
-            consent = False
+            consent = None
             package = None
             if explore:
                 if not length or self.headers.get_content_type() != 'application/json':
@@ -406,8 +406,9 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')
-    parser.add_argument('--deepseek', action='store_true', default=os.getenv('ATW_DEEPSEEK') == '1',
-                        help='提供可选的 DeepSeek 复核，每次新提交须单独授权，可能产生费用')
+    parser.add_argument('--deepseek', action=argparse.BooleanOptionalAction,
+                        default=os.getenv('ATW_DEEPSEEK', '1') == '1',
+                        help='新配对任务默认自动复核一次，可能产生费用。可用 --no-deepseek 关闭')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:

@@ -57,6 +57,8 @@ class Engine:
     def __init__(self, folder, run, phone, guard, limits=POLICY):
         self.folder, self.run, self.phone, self.guard = folder, run, phone, guard
         self.limits = limits
+        if getattr(phone, 'scoped', False) and hasattr(phone, 'retry_guard'):
+            phone.retry_guard = self.budget
         self.current = self.frame = None
         self.start = time.monotonic()
         self.times = {}

@@ -49,6 +49,23 @@ def exclusive(path):
         raise
 
 
+def review_record(task, *, automatic):
+    """Bind a new paired review to the submission, preserving old explicit opt-ins."""
+    data = dict(key=task['key'], submission_sha256=task['submission_sha256'],
+                review='codex-deputy-v1')
+    if automatic:
+        return dict(data, source='paired-default')
+    return dict(data, explicit=True)
+
+
+def matches_review(task, raw):
+    # Compare canonical bytes so duplicate keys and integers posing as booleans fail.
+    return (task.get('origin') == 'console' and task.get('profile') == 'paired'
+            and bool(task.get('key')) and bool(task.get('submission_sha256'))
+            and any(raw == canonical(review_record(task, automatic=auto))
+                    for auto in (True, False)))
+
+
 def frozen(path, data):
     raw = canonical(data)
     with path.open('xb') as out:

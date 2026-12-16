@@ -65,17 +65,20 @@ def execute(folder, owner):
     except OutsideTarget as exc:
         reason = CAPTURE_REASONS[exc.code]
         run.update(phase='受阻', end=reason, error=reason, capture_code=exc.code)
-        retry_log = folder/'observation-retries.json'
-        if retry_log.is_file() and not retry_log.is_symlink():
-            run['observation_retries_sha256'] = sha(retry_log.read_bytes())
         return 2
     except Stopped:
         run.update(phase='已停止', error='收到停止信号')
         return 2
     except Exception as ex:
-        run.update(phase='失败', error=type(ex).__name__+' · '+str(ex)[:400])
+        message = type(ex).__name__
+        if task.get('profile') != 'explore':
+            message += ' · ' + str(ex)[:400]
+        run.update(phase='失败', error=message)
         return 1
     finally:
+        retry_log = folder/'observation-retries.json'
+        if task.get('profile') == 'explore' and retry_log.is_file() and not retry_log.is_symlink():
+            run['observation_retries_sha256'] = sha(retry_log.read_bytes())
         persist()
         put(folder/'run.json',run)
 

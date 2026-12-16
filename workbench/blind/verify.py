@@ -9,8 +9,9 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
-from .common import canonical, read, require, sha, manifest
-from .device import CAPTURE_REASONS, OBSERVATION_RETRY_MS, target_tree
+from .common import POLICY, canonical, read, require, sha, manifest
+from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
+                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
 from .screen import navigation_view
@@ -36,6 +37,49 @@ def _check_submission(folder, task):
             and not (folder/'stop').exists(), '探索进程或会话未正常结束')
 
 
+def _retry_times(raw):
+    rows = json.loads(raw)
+    errors = {'TimeoutError', 'RemoteError', 'ConnectionError', 'ConnectionResetError',
+              'BrokenPipeError', 'ConnectionAbortedError', 'ConnectionRefusedError', 'RemoteDisconnected'}
+    require(isinstance(rows, list) and rows and all(row['error'] in errors for row in rows)
+            and raw == canonical([dict(at=r['at'], error=r['error'], message='') for r in rows]),
+            '只读重试回执异常')
+    return [r['at'] for r in rows]
+
+
+def _check_retries(folder, run):
+    path = folder/'observation-retries.json'
+    key = 'observation_retries_sha256'
+    if not path.exists():
+        require(key not in run, '缺少只读重试回执')
+        return
+    require(path.is_file() and path.stat().st_nlink == 1, '只读重试回执文件异常')
+    raw = path.read_bytes()
+    require(run.get(key) == sha(raw), '只读重试回执摘要不符')
+    retries = _retry_times(raw)
+    # A refresh before a relaunch also produces a frame. Assign retries to
+    # individual capture intervals, excluding frames that already spent a resample.
+    def millis(value):
+        require(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00', value), '时间格式异常')
+        return round(datetime.fromisoformat(value).timestamp()*1000)
+    actions = {e['after']: (e, a) for e, a in zip(run['events'], read(folder/'actions.json'))}
+    previous = 0
+    cursor = 0
+    for frame in run['frames']:
+        end = millis(frame['at'])
+        if cursor < len(retries) and millis(retries[cursor]) <= end:
+            at = millis(retries[cursor])
+            event, receipt = actions.get(frame['name'], ({}, {}))
+            start = millis(receipt['ended_at']) if receipt else previous
+            wait = LAUNCH_WAIT_MS if event.get('kind') == 'launch' else OBSERVATION_WAIT_MS
+            require('resampled' not in event and at + 2 >= max(previous, start) + wait
+                    and end + 2 >= at + OBSERVATION_RETRY_MS + OBSERVATION_WAIT_MS + STABILITY_WAIT_MS,
+                    '只读重试与采样不符')
+            cursor += 1
+        previous = end
+    require(cursor == len(retries), '存在多余只读重试')
+
+
 def _check_frames(folder, task, run):
     names = ['frame-%04d' % n for n in range(1, len(run['frames'])+1)]
     require(names and [f['name'] for f in run['frames']] == names and
@@ -47,9 +91,11 @@ def _check_frames(folder, task, run):
         xml = (folder/(key+'.xml')).read_bytes()
         require(frame['front'] == task['package'] and target_tree(xml, task['package']),
                 '证据超出目标应用范围')
-        png = (folder/(key+'.png')).read_bytes()
+        path = folder/(key+'.png')
+        require(path.stat().st_size <= MAX_PNG_BYTES, '现场截图过大')
+        png = path.read_bytes()
         require(sha(xml) == frame['xml'] and sha(png) == frame['png'] and
-                png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '现场证据未匹配')
+                valid_screenshot(png), '现场证据未匹配')
         view = navigation_view(xml.decode('utf-8'), task['package'], frame['front'])
         require(not view.barrier and view.page and view.state and
                 all(getattr(view, field) == frame[field]
@@ -281,9 +327,9 @@ def verify(folder):
     explore = task.get('profile') == 'explore'
     if explore or folder.name.startswith('ex-'):
         _check_submission(folder, task)
-        blocked_fields = {'capture_code', 'observation_retries_sha256'}
+        _check_retries(folder, run)
         require(run['phase'] == task.get('phase', '完成') == '完成' and 'error' not in run
-                and blocked_fields.isdisjoint(run) and blocked_fields.isdisjoint(task)
+                and 'capture_code' not in run and {'capture_code', 'observation_retries_sha256'}.isdisjoint(task)
                 and run['end'] not in CAPTURE_REASONS.values()
                 and task.get('error') not in CAPTURE_REASONS.values()
                 and (task['status'] != 'completed' or task.get('error', '') == ''),
@@ -360,14 +406,9 @@ def _blocked_trace(folder, task):
     retries = folder/'observation-retries.json'
     if retries.exists():
         raw = retries.read_bytes()
-        retry, = json.loads(raw)
-        errors = {'TimeoutError', 'RemoteError', 'ConnectionError', 'ConnectionResetError',
-                  'BrokenPipeError', 'ConnectionAbortedError', 'ConnectionRefusedError', 'RemoteDisconnected'}
-        require('resampled' not in event and retry['error'] in errors and
-                raw == canonical([dict(at=retry['at'], error=retry['error'], message='')]),
-                '只读重试回执异常')
+        retry_at = _retry_times(raw)
+        require(len(retry_at) == 1 and 'resampled' not in event, '只读重试回执异常')
         expected['observation_retries_sha256'] = sha(raw)
-        retry_at.append(retry['at'])
     require(type(elapsed) is float and math.isfinite(elapsed) and elapsed >= 0
             and re.fullmatch('[0-9a-f]{18}', first['alias'])
             and (folder/'run.json').read_bytes() == canonical(expected), '非单次无帧受阻')
@@ -403,7 +444,17 @@ def _blocked_trace(folder, task):
     require(times == sorted(times), '回执顺序异常')
     # Discovery encloses the launch and any retry, inside the session. Both clocks
     # have millisecond precision, one rounded and the other truncated.
-    earliest_end = ms[-3] + (OBSERVATION_RETRY_MS if retry_at else 0)
+    # Only post-screenshot failures necessarily completed a stability interval.
+    earliest_end = ms[5] + LAUNCH_WAIT_MS  # acknowledged launch ended
+    if retry_at:
+        require(ms[6] + 2 >= earliest_end, '只读重试早于首次采集')
+        earliest_end = max(ms[6], earliest_end) + OBSERVATION_RETRY_MS + OBSERVATION_WAIT_MS
+    elif 'resampled' in event:
+        earliest_end += STABILITY_WAIT_MS + OBSERVATION_WAIT_MS
+    elif run['capture_code'] == 'drift':
+        require(elapsed >= POLICY['max_exploration_seconds'], '首次漂移缺少补采记录')
+    if run['capture_code'] in ('post_barrier', 'drift'):
+        earliest_end += STABILITY_WAIT_MS
     require(elapsed == round(elapsed, 3) and earliest_end <= ms[-2] + 2 and
             (earliest_end - ms[2] - 2)/1000 <= elapsed <= (ms[-2] - ms[1] + 2)/1000, '探索耗时异常')
     return run

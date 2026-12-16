@@ -29,8 +29,13 @@ codes = iter(sys.argv.pop().split(','))
 device.adb = None
 device.identify = lambda package: ('fixture', target.copy())
 device.rpc = lambda *a, **k: dict(sessionId='session', ready=True)
-def observe(*args):
+def observe(self, launching, pending):
     code = next(codes)
+    device.time.sleep(1.35 if launching else .24)
+    if code in ('drift', 'post_barrier'):
+        device.time.sleep(.34)
+    if code == 'remote':
+        raise device.RemoteError('500 Appium error: SYNTHETIC_DO_NOT_RETAIN')
     if code == 'timeout':
         raise TimeoutError('private')
     raise device.OutsideTarget(code)
@@ -40,7 +45,7 @@ runpy.run_module('workbench.blind.worker', run_name='__main__')
 
 
 class BlockedLaunch(unittest.TestCase):
-    def build(self, codes='drift,post_barrier'):
+    def build(self, codes='drift,post_barrier', expected_exit=2):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root/'device.lock').touch()
         pkg, key = 'org.example.private', 'ex-'+'a'*16
@@ -56,7 +61,7 @@ class BlockedLaunch(unittest.TestCase):
              patch.object(exploration, '_run', run):
             result = queue.work(root, only=key)
         self.folder = root/'clone-v1'/key
-        self.assertEqual(result['worker_exit'], 2, (self.folder/'worker.log').read_bytes())
+        self.assertEqual(result['worker_exit'], expected_exit, (self.folder/'worker.log').read_bytes())
         self.original = {p.name:p.read_bytes() for p in self.folder.iterdir()}
 
     def cli(self):
@@ -95,7 +100,7 @@ class BlockedLaunch(unittest.TestCase):
         self.assertEqual(run['observation_retries_sha256'], sha(path.read_bytes()))
         self.assertNotIn('resampled', run['events'][0])
         self.assertEqual(self.cli().returncode, 2)
-        for seconds in (0.01, 0.9, 1.001):
+        for seconds in (0.01, 0.9, 1.001, 1.101, 2.69, 3.02):
             with self.subTest(too_short=seconds):
                 self.reexport(dict(run, elapsed=seconds))
                 self.reject()
@@ -115,6 +120,30 @@ class BlockedLaunch(unittest.TestCase):
         put(path, [retry])
         run['events'][0]['resampled'] = True
         self.reexport(run)
+        self.reject()
+
+    def test_drift_requires_resample_and_both_stability_waits(self):
+        self.build('drift,drift')
+        run = read(self.folder/'run.json')
+        for seconds in (0.0, 1.69, 2.26):
+            self.reexport(dict(run, elapsed=seconds))
+            self.reject()
+        del run['events'][0]['resampled']
+        self.reexport(run)
+        self.reject()
+        self.reexport(dict(run, elapsed=0.0))
+        self.reject()
+
+    def test_remote_error_detail_is_never_persisted(self):
+        self.build('drift,remote', expected_exit=1)
+        self.assertEqual(read(self.folder/'run.json')['error'], 'RemoteError')
+        for data in self.original.values():
+            self.assertNotIn(b'SYNTHETIC_DO_NOT_RETAIN', data)
+
+    def test_post_barrier_needs_time_after_launch_acknowledgement(self):
+        self.build('post_barrier')
+        action, = read(self.folder/'actions.json')
+        put(self.folder/'actions.json', [dict(action, ended_at=read(self.folder/'session.private.json')['at'])])
         self.reject()
 
     def test_elapsed_is_bounded_by_session_even_when_report_regenerated(self):

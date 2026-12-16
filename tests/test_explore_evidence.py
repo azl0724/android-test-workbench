@@ -114,6 +114,48 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     verify(self.folder)
 
+    def test_transport_retries_bound_to_distinct_non_resampled_frames(self):
+        self.build()
+        run = self.run_data
+        path = self.folder/'observation-retries.json'
+        actions = read(self.folder/'actions.json')
+        def stamp(second):
+            return f'2026-01-01T00:00:{second:02d}.000+00:00'
+        for i, frame in enumerate(run['frames']):
+            frame['at'] = stamp(i * 5 + 4)
+        for i in range(2):
+            actions[i]['ended_at'] = stamp(i * 5)
+        put(self.folder/'actions.json', actions)
+        rows = [dict(at=stamp(i * 5 + 2), error='TimeoutError', message='') for i in range(2)]
+        put(path, rows)
+        self.export(run)
+        with self.assertRaisesRegex(RuntimeError, '重试'):
+            verify(self.folder)
+        def bind(data):
+            put(path, data)
+            run['observation_retries_sha256'] = sha(path.read_bytes())
+            self.export(run)
+        bind(rows)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+        for bad in ([rows[0]] * 3, [dict(rows[0], message='private')], [dict(rows[0], at=stamp(1))]):
+            bind(bad)
+            with self.assertRaisesRegex(RuntimeError, '重试'):
+                verify(self.folder)
+        run['events'][0]['resampled'] = True
+        bind(rows)
+        with self.assertRaisesRegex(RuntimeError, '重试'):
+            verify(self.folder)
+
+    def test_recomputed_hashes_and_reports_cannot_accept_undecodable_screenshot(self):
+        self.assertTrue(self.build()['minimum_met'])
+        frame = self.run_data['frames'][0]
+        invalid = PNG[:8] + b'IEND'
+        (self.folder/(frame['name'] + '.png')).write_bytes(invalid)
+        frame['png'] = sha(invalid)
+        self.export(self.run_data)
+        with self.assertRaisesRegex(RuntimeError, '现场证据'):
+            verify(self.folder)
+
     def test_no_runnable_case_does_not_require_second_session(self):
         summary = self.build(labels=('发送',), result=('insufficient', 2))
         self.assertEqual((summary['passed'], summary['uncovered']), (0, 1))

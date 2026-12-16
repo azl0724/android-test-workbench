@@ -57,8 +57,12 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.7', page)
+        self.assertIn('0.3.0-preview.8', page)
         self.assertNotIn('__TOKEN__', page)
+        self.assertNotIn('deputyConsent', page)
+        self.assertNotIn('id="scope"', page)
+        self.assertNotIn('付费复核', page)
+        self.assertTrue(json.loads(self.request('/api/tasks'))['deepseek'])
         self.assertEqual(json.loads(self.request('/api/tasks'))['tasks'], [])
         self.request('/', 403, Host='other.example')
         self.request('/api/tasks', 403, Origin='null')
@@ -156,6 +160,7 @@ class ConsoleTests(unittest.TestCase):
 
     @patch('workbench.clone.deputy.dispatch')
     def test_disabled_and_old_queue_do_not_dispatch(self, dispatch):
+        self.server.deepseek = False
         self.assertFalse(json.loads(self.request('/api/tasks'))['deepseek'])
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=self.finish):
@@ -168,9 +173,8 @@ class ConsoleTests(unittest.TestCase):
             self.post('/api/start', 400, 1)
             self.post('/api/start', 400, 'true')
             self.post('/api/retry/' + key, 400, True)
-            for consent in (None, False):
-                folder = self.submit_and_wait(consent=consent)
-                self.assertFalse((folder / console.CONSENT).exists())
+            folder = self.submit_and_wait(consent=False)
+            self.assertFalse((folder / console.CONSENT).exists())
             self.submit_and_wait('/api/retry/' + key)
             self.request('/api/tasks')
             dispatch.assert_not_called()
@@ -194,7 +198,10 @@ class ConsoleTests(unittest.TestCase):
         dispatch.side_effect = review
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=BlockingIOError) as work:
-            folder = self.submit_and_wait(consent=True)
+            folder = self.submit_and_wait()
+            self.assertEqual(console.record(folder, console.CONSENT), dict(
+                key=folder.name, submission_sha256='a' * 64,
+                source='paired-default', review='codex-deputy-v1'))
             self.assertTrue(json.loads(self.request('/api/tasks'))['tasks'][0]['review_consent'])
             dispatch.assert_not_called()
             work.side_effect = self.finish
@@ -236,6 +243,34 @@ class ConsoleTests(unittest.TestCase):
             self.assertIn('协作不可用', row['message'])
             self.assertNotIn('private', row['message'])
         dispatch.assert_called_once_with(folder)
+
+    def test_cli_defaults_and_explicit_shutdown(self):
+        for args, environment, expected in [
+                ([], {}, True), (['--no-deepseek'], {}, False),
+                ([], {'ATW_DEEPSEEK': '0'}, False),
+                (['--deepseek'], {'ATW_DEEPSEEK': '0'}, True)]:
+            with self.subTest(args=args, env=environment), patch.dict(console.os.environ, environment, clear=True), \
+                    patch.object(console, 'Console') as server, patch.object(console.os, 'umask'):
+                server.return_value.__enter__.return_value.host = 'localhost'
+                self.assertEqual(console.main(['--root', str(self.root), '--no-open', *args]), 0)
+                self.assertIs(server.call_args.kwargs['deepseek'], expected)
+
+    @patch('workbench.clone.deputy.dispatch')
+    def test_changed_review_record_does_not_dispatch_on_retry(self, dispatch):
+        with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
+                patch.object(console.queue, 'work', side_effect=BlockingIOError) as work:
+            folder = self.submit_and_wait()
+            path = folder / console.CONSENT
+            original = path.read_bytes()
+            for wrong in (original.replace(b'paired-default', b'unknown'),
+                          original.replace(b'"source":', b'"source":0,"source":'),
+                          original.replace(b'a' * 64, b'b' * 64)):
+                path.chmod(0o600)
+                path.write_bytes(wrong)
+                self.assertFalse(console.opted_in(folder, console.record(folder, 'task.json')))
+            work.side_effect = self.finish
+            self.submit_and_wait('/api/retry/' + folder.name)
+        dispatch.assert_not_called()
 
     def test_requires_original_root(self):
         with self.assertRaises(ValueError):

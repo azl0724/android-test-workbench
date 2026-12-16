@@ -4,9 +4,11 @@ import http.client
 import json
 import os
 import re
+import struct
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -15,6 +17,9 @@ from .common import put as dump, read as load, sha as digest, require
 from .screen import interpret, navigation_view
 
 
+LAUNCH_WAIT_MS = 1350
+OBSERVATION_WAIT_MS = 240
+STABILITY_WAIT_MS = 340
 OBSERVATION_RETRY_MS = 1100
 CAPTURE_REASONS = {
     'foreground': '前台应用与目标不一致，已停止采集',
@@ -38,6 +43,81 @@ class OutsideTarget(RuntimeError):
 def target_tree(xml, package):
     packages = {n.get('package') for n in ET.fromstring(xml).iter() if n.get('package')}
     return packages == {package}
+
+
+MAX_PNG_BYTES = 16 * 1024 * 1024
+
+
+def _inflate(data, limit):
+    decoder = zlib.decompressobj()
+    try:
+        raw = decoder.decompress(data, limit + 1)
+    except zlib.error:
+        return b''
+    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail or len(raw) > limit:
+        return b''
+    return raw
+
+
+def valid_screenshot(png):
+    """Check static 8-bit Android screenshots, including grayscale test frames.
+
+    Keep this within the audited blind runtime. Unlike page_png's RGB-only
+    format, Android screenshots may include color and density information.
+    """
+    if (type(png) is not bytes or len(png) > MAX_PNG_BYTES
+            or not png.startswith(b'\x89PNG\r\n\x1a\n')):
+        return False
+    data = memoryview(png)
+    pos, parts, metadata = 8, [], set()
+    while pos + 12 <= len(data):
+        size, tag = struct.unpack_from('>I4s', data, pos)
+        end = pos + 8 + size
+        if end + 4 > len(data) or zlib.crc32(data[pos+4:end]) != struct.unpack_from('>I', data, end)[0]:
+            return False
+        chunk = data[pos+8:end]
+        if pos == 8:
+            if tag != b'IHDR' or size != 13:
+                return False
+            width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', chunk)
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+            if (not channels or depth != 8 or compression or filtering or interlace
+                    or not 0 < width <= 8192 or not 0 < height <= 8192 or width * height > 12_000_000):
+                return False
+            stride = 1 + width * channels
+        elif tag == b'IDAT':
+            if len(parts) >= 4096:
+                return False
+            parts.append(chunk)
+        elif tag == b'IEND':
+            if not parts or size or end + 4 != len(data):
+                return False
+            raw = _inflate(b''.join(parts), stride * height)
+            # At 8 bits all scanline filters 0..4 are invertible for every
+            # byte string of the right length. No pixel conversion is needed.
+            return len(raw) == stride * height and max(raw[::stride]) <= 4
+        elif parts or tag in metadata:
+            return False
+        elif tag == b'iCCP':
+            if b'sRGB' in metadata or size > 4 * 1024 * 1024:
+                return False
+            name, _, profile = bytes(chunk).partition(b'\0')
+            if not 1 <= len(name) <= 79 or not profile.startswith(b'\0'):
+                return False
+            icc = _inflate(profile[1:], 4 * 1024 * 1024)
+            if len(icc) < 132 or icc[36:40] != b'acsp' or int.from_bytes(icc[:4], 'big') != len(icc):
+                return False
+            metadata.add(tag)
+        else:
+            sizes = {b'sRGB': 1, b'sBIT': channels, b'pHYs': 9, b'cHRM': 32, b'gAMA': 4, b'cICP': 4}
+            if (sizes.get(tag) != size or tag == b'sRGB' and (chunk[0] > 3 or b'iCCP' in metadata)
+                    or tag == b'sBIT' and not all(1 <= n <= 8 for n in chunk)
+                    or tag == b'pHYs' and chunk[8] > 1 or tag == b'gAMA' and not any(chunk)):
+                return False
+            metadata.add(tag)
+        pos = end + 4
+    return False
+
 
 W3C = "element-6066-11e4-a52e-4f735466cecf"
 MAIN = "android.intent.action.MAIN"
@@ -129,6 +209,8 @@ class Phone:
     def __init__(self, folder, guard=lambda: None, *, interpreter=interpret):
         self.folder = Path(folder)
         self.guard = guard
+        self.retry_guard = guard
+        self._retrying = False
         self.interpret = interpreter
         self.scoped = interpreter is navigation_view
         self.route = None
@@ -173,6 +255,8 @@ class Phone:
 
     def cmd(self, method, suffix, body=None):
         self.guard()
+        if self._retrying and method == 'GET':
+            self.retry_guard()
         timeout = 90 if suffix == '/screenshot' else 45
         try:
             return rpc(method, self.route + suffix, body, timeout=timeout)
@@ -212,14 +296,24 @@ class Phone:
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
 
-    def source(self):
+    def source(self, *, barrier_code=None):
         if self.scoped:
             self.require_foreground()
         xml = self.cmd("GET", "/source")
         if self.scoped:
-            if not target_tree(xml, self.package):
-                raise OutsideTarget('tree')
-            self.require_foreground()
+            try:
+                if not target_tree(xml, self.package):
+                    raise OutsideTarget('tree')
+            except (ET.ParseError, TypeError, ValueError, LookupError):
+                raise OutsideTarget() from None
+            try:
+                self.require_foreground()
+            except (TimeoutError, ConnectionError, RemoteError):
+                # A failed foreground recheck cannot erase an already received
+                # barrier. The tree is only used to veto a retry, never saved.
+                if barrier_code and self.interpret(xml, self.package, self.package).barrier:
+                    raise OutsideTarget(barrier_code) from None
+                raise
         else:
             ET.fromstring(xml)
         return xml
@@ -234,13 +328,20 @@ class Phone:
         # A resample consumes the same second attempt as a transport retry.
         for attempt in range(int(after_drift), 2):
             try:
-                return self._observe(launching and not attempt, pending)
+                # Guard every retry read after waits and slow RPCs. Never apply
+                # the exploration budget to initial reads or session cleanup.
+                self._retrying = self.scoped and bool(attempt)
+                result = self._observe(launching and not attempt, pending)
+                if self._retrying:
+                    self.retry_guard()
+                return result
             except OutsideTarget as exc:
                 exc.retry_spent = bool(attempt)
                 raise
             except (TimeoutError, ConnectionError, RemoteError) as error:
                 if attempt:
                     raise
+                self.retry_guard()
                 log = self.folder / 'observation-retries.json'
                 retries = load(log) if log.exists() else []
                 retries.append(dict(at=now(), error=type(error).__name__,
@@ -248,48 +349,61 @@ class Phone:
                 dump(log, retries)
                 self.guard()
                 time.sleep(OBSERVATION_RETRY_MS / 1000)
+                self.retry_guard()
+            finally:
+                self._retrying = False
         raise RuntimeError('页面采样失败')
 
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
-        time.sleep(1.35 if launching else .24)
+        time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
         last = None
         for i in range(6):
-            xml = self.source()
-            if not self.scoped:
-                dump(pending, xml.encode())
-            front = self.front()
-            view = self.interpret(xml, self.package, front)
             if self.scoped:
-                if front != self.package:
-                    raise OutsideTarget('foreground')
+                xml = self.source(barrier_code='barrier')
                 if not target_tree(xml, self.package):
                     raise OutsideTarget('tree')
+                view = self.interpret(xml, self.package, self.package)
                 if view.barrier:
                     raise OutsideTarget('barrier')
                 if not view.page or not view.state:
                     raise OutsideTarget()
+                front = self.front()
+                if front != self.package:
+                    raise OutsideTarget('foreground')
+            else:
+                xml = self.source()
+                dump(pending, xml.encode())
+                front = self.front()
+                view = self.interpret(xml, self.package, front)
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
             last = (view.state, view.barrier)
-            time.sleep(.34)
+            time.sleep(STABILITY_WAIT_MS / 1000)
         if self.scoped:
             self.require_foreground()
-        png = base64.b64decode(self.cmd('GET', '/screenshot'), validate=True)
-        image_ok = png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:]
+        encoded = self.cmd('GET', '/screenshot')
         if self.scoped:
             self.require_foreground()
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
-            fresh = self.interpret(self.source(), self.package, self.package)
+            fresh = self.interpret(self.source(barrier_code='post_barrier'), self.package, self.package)
             if fresh.barrier:
                 raise OutsideTarget('post_barrier')
             if not fresh.page or not fresh.state:
                 raise OutsideTarget()
-            if not image_ok:
+            if not isinstance(encoded, (bytes, str)) or len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
+                raise OutsideTarget()
+            try:
+                png = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                raise OutsideTarget() from None
+            if not valid_screenshot(png):
                 raise OutsideTarget()
             if fresh.state != view.state:
                 raise OutsideTarget('drift')
-        require(image_ok, '无效截图')
+        else:
+            png = base64.b64decode(encoded, validate=True)
+            require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
         return view, xml.encode(), png, front
 
     def operate(self, operation, current):

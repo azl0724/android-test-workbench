@@ -116,7 +116,7 @@ class ScreenPolicy(unittest.TestCase):
             phone.package = PKG
             original = '<hierarchy>' + node('倒计时 9 秒') + button('帮助') + '</hierarchy>'
             changed = original.replace('9 秒', '8 秒')
-            png = base64.b64encode(b'\x89PNG\r\n\x1a\nfixtureIEND').decode()
+            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII='
             with patch.object(phone, 'front', return_value=PKG), \
                     patch.object(phone, 'source', return_value=original) as source, \
                     patch.object(phone, 'cmd', return_value=png) as command, \

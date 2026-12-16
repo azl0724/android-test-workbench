@@ -342,9 +342,9 @@ class TestOperatorFlow(unittest.TestCase):
             for filename in ('console.py','console.html','__main__.py'):
                 (root/'workbench'/filename).write_bytes((paired.ROOT/'workbench'/filename).read_bytes())
             self.enterContext(patch.object(paired, 'ROOT', root))
-            with Console(root, deepseek=True) as console, \
+            with Console(root) as console, \
                     patch.object(deepseek, 'call', return_value=response) as review:
-                key = console.submit(None, consent=True)
+                key = console.submit(None)
                 console.worker.join(timeout=30)
                 self.assertFalse(console.worker.is_alive())
                 folder = root/'clone-v1'/key

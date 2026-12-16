@@ -50,7 +50,7 @@ def check_page(tmp):
     ], timeout=45)
     page = Page()
     page.feed(result.decode())
-    required = {"consent", "deputyConsent", "reviewStatus", "start", "history", "steps", "detail", "retry",
+    required = {"consent", "review", "reviewStatus", "start", "history", "steps", "detail", "retry",
                 "pairedMode", "exploreMode", "package", "exploreConsent", "exploreStart", "stop", "stats"}
     if not page.ready or page.rows != 11 or not required <= page.ids:
         raise SystemExit(f"Console ready={page.ready}, steps={page.rows}, missing={required - page.ids}")
@@ -98,21 +98,36 @@ def click_through(tmp, root):
         def click(selector):
             call(element(selector)+'/click', {})
 
+        def observe_posts():
+            test("""(() => {
+                const send = window.fetch
+                window.posts = []
+                window.fetch = (path, options) => {
+                    if (options?.method === 'POST') window.posts.push([path, options.body ?? null])
+                    return send(path, options)
+                }
+            })()""")
+
         try:
             call(base+'/url', {'url':'http://127.0.0.1:18765/'})
             wait(lambda: test('document.body.dataset.ready === "true"'))
             assert test('document.querySelector("#start").disabled')
-            assert test('!document.querySelector("#deputyConsent").checked')
-            assert test('!document.querySelector("#deputyConsent").disabled')
-            click('#deputyConsent')
-            assert test('document.querySelector("#start").disabled')
+            assert test('!document.querySelector("#scope, #deputyConsent")')
+            assert test('document.querySelectorAll("#pairedForm input[type=checkbox]").length === 1')
+            assert test('!document.querySelector("#pairedForm").innerText.match(/DeepSeek|复核|付费/i)')
+            assert test('document.querySelector("#review").hidden')
+            observe_posts()
             click('#consent')
             click('#start')
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#exports a").length >= 4')
             wait(lambda: test('document.querySelector("#reviewStatus").innerText.includes("复核受阻")'))
-            assert test('!document.querySelector("#deputyConsent").checked')
+            assert test('!document.querySelector("#consent").checked && !document.querySelector("#review").hidden')
+            assert test('window.posts') == [['/api/start', None]]
+            task, = (root/'clone-v1').glob('*/task.json')
+            receipt = task.parent/'deputy.json'
+            modified = receipt.stat().st_mtime_ns
             call(base+'/refresh', {})
             wait(lambda: test('!!document.querySelector("#exports a[target]")'))
             console_window = call(base+'/window')
@@ -122,22 +137,24 @@ def click_through(tmp, root):
             call(base+'/window', {'handle':other})
             wait(lambda: test('document.querySelectorAll("article").length === 11'))
             assert test('document.body.innerText.includes("缺少原工作台设备绑定")')
-            task, = (root/'clone-v1').glob('*/task.json')
             record = json.loads(task.read_bytes())
             assert record['origin'] == 'console'
             assert record['exit_code'] == 2 and not (task.parent/'first').exists()
             assert all((task.parent/f).is_file() for f in ('features.xlsx','report.html','cases.json'))
-            assert json.loads((task.parent/'deputy-consent.json').read_bytes())['explicit'] is True
-            review = json.loads((task.parent/'deputy.json').read_bytes())
+            assert json.loads((task.parent/'deputy-consent.json').read_bytes()) == {
+                'key': task.parent.name, 'submission_sha256': record['submission_sha256'],
+                'review': 'codex-deputy-v1', 'source': 'paired-default',
+            }
+            assert receipt.stat().st_mtime_ns == modified
+            review = json.loads(receipt.read_bytes())
             assert review['status'] == 'blocked' and review['http_status'] is None
             assert review['error'] == '离线自检，未读取模型配置或发送请求'
-            print("Chrome opted in per task. Offline transport. No configuration lookup or request.")
+            print("Chrome used the default paired review. Offline transport. No configuration lookup or request.")
             print("Chrome clicked start, observed one blocked task, refreshed, opened all 11 report rows.")
             call(base+'/window', {'handle':console_window})
-            click('#deputyConsent')
             click('#consent')
             click('#exploreMode')
-            assert test('!document.querySelector("#consent").checked && !document.querySelector("#deputyConsent").checked')
+            assert test('!document.querySelector("#consent").checked')
             assert test('document.querySelector("#review").hidden && !document.querySelector("#package").value')
             assert test('document.querySelectorAll("#history button").length === 0')
             assert test('document.querySelector("#exploreStart").disabled')
@@ -147,10 +164,13 @@ def click_through(tmp, root):
             call(element('#package')+'/value', {'text':package})
             assert test('!document.querySelector("#exploreConsent").checked && document.querySelector("#exploreStart").disabled')
             click('#exploreConsent')
+            observe_posts()
             click('#exploreStart')
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#issue").innerText.includes("缺少原工作台设备绑定")')
             assert test('document.querySelector("#target").textContent') == package
+            (path, body), = test('window.posts')
+            assert path == '/api/explore' and json.loads(body) == {'package': package, 'consent': True}
             assert test('document.querySelector("#stop").hidden')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#stats b").length === 8')
@@ -169,7 +189,9 @@ def click_through(tmp, root):
             click('#pairedMode')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#steps tr").length === 11')
-            assert test('!document.querySelector("#consent").checked && !document.querySelector("#deputyConsent").checked')
+            assert test('!document.querySelector("#consent").checked')
+            assert receipt.stat().st_mtime_ns == modified
+            assert test('document.querySelector("#reviewStatus").innerText.includes("复核受阻")')
             explore_task, = (root/'clone-v1').glob('ex-*/task.json')
             rec = json.loads(explore_task.read_bytes())
             assert rec['profile'] == 'explore' and rec['origin'] == 'console'
@@ -212,7 +234,7 @@ def smoke(tmp):
                    cwd=app, env=env, check=True, timeout=15)
     with subprocess.Popen([
         "python3", "-B", "-m", "workbench", "console", "--root", str(root),
-        "--no-open", "--deepseek", "--port", "18765",
+        "--no-open", "--port", "18765",
     ], cwd=app, env=env, stdout=subprocess.PIPE) as server:
         try:
             with selectors.DefaultSelector() as selector:

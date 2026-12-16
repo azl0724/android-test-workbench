@@ -64,13 +64,13 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #exports a{background:#eaf6f3;border-radius:7px;padding:6px 10px;text-decoration:none}
 #frames{max-height:230px;overflow:auto}#frames a{margin-left:15px}
 @media(max-width:800px){main{display:block}header small{display:none}section{padding:15px}th,td{padding:7px 4px}#history{max-height:150px}.meters{gap:8px}.meters div{padding:8px}body{font-size:13px}}
-#scope,#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
+#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
 #review{overflow-wrap:anywhere}#review p{white-space:pre-wrap}
 #reviewMeta{font-size:13px;margin-top:8px}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.7　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.8　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -82,11 +82,9 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <div id="pairedForm">
 <span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
-<p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
-<p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
-<label><input type="checkbox" id="consent" autocomplete="off">我有设备授权，并同意上述操作与本机采集范围</label>
-<p id="scope"></p>
-<label><input type="checkbox" id="deputyConsent" autocomplete="off" disabled>仅为本次新任务授权一次 DeepSeek 付费复核（可选）</label>
+<p>在绑定设备上执行首轮测试和独立复测。每轮安装测试应用、创建分身并读写随机标记，结束后仅清理本轮分身和安装的测试应用，核对设备还原情况。</p>
+<p>截图和界面 XML 保存在本机，可能含隐私信息。测试期间请勿操作设备，清理未确认时请人工核查。</p>
+<label><input type="checkbox" id="consent" autocomplete="off">我有设备授权，同意上述操作及本机截图和 XML 采集</label>
 <button id="start" disabled>开始配对测试</button>
 </div>
 <div id="exploreForm" hidden>
@@ -128,7 +126,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 </div>
 <details><summary>任务与构建信息</summary><div id="meta"></div></details>
 </section>
-<section id="review">
+<section id="review" hidden>
 <div class="row"><h2>DeepSeek 协作复核</h2><div id="receipt"></div></div>
 <p>仅供人工核对。模型意见不触发设备操作或更改验收结果。Mac 使用官方客户端的只读模式，若记录到工具事件则拒收。</p>
 <div id="reviewStatus" role="status"></div><div id="analysis"></div>
@@ -152,7 +150,7 @@ const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const packageName=()=>$('package').value.trim()
 const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
 function clearConsent(){
- for(const id of ['consent','deputyConsent','exploreConsent'])$(id).checked=false
+ for(const id of ['consent','exploreConsent'])$(id).checked=false
 }
 function switchMode(next){
  if(posting||exploring===next)return
@@ -175,8 +173,7 @@ function controls(){
    '队列运行中 · '+(current?.profile==='explore'?'通用探索':'Clone App 双轮')+' · '+active:
    queued?queued+' 项等待手动重试':'本机队列空闲'
  $('retry').hidden=!t?.retryable
- $('deputyConsent').disabled=exploring||!deepseek||busy
- $('retry').textContent=exploring?'重试选中的探索任务':t?.review_consent&&deepseek?'重试排队任务（沿用付费复核授权）':'重试排队任务（不复核）'
+ $('retry').textContent=exploring?'重试选中的探索任务':'重试选中的配对任务'
  $('start').disabled=exploring||busy||!$('consent').checked
  $('exploreStart').disabled=!exploring||busy||!validPackage()||!$('exploreConsent').checked
  $('retry').disabled=!t?.retryable||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
@@ -206,7 +203,8 @@ function render(){
  const t=rows.find(t=>t.key===selected)||{}
  $('pairedMode').setAttribute('aria-pressed',!exploring)
  $('exploreMode').setAttribute('aria-pressed',exploring)
- $('pairedForm').hidden=$('pairedProgress').hidden=$('review').hidden=exploring
+ $('pairedForm').hidden=$('pairedProgress').hidden=exploring
+ $('review').hidden=exploring||!t.key
  $('exploreForm').hidden=$('exploreProgress').hidden=!exploring
  $('heading').textContent=exploring?'探索进度':'链路进度'
  $('historyHint').textContent=exploring?'只显示本机通用探索任务。':'仅展示本机配对任务，成绩按单次任务计算。'
@@ -262,9 +260,6 @@ function render(){
    else{a.target='_blank';a.rel='noopener'}
    return a
  }
- $('scope').textContent=deepseek
-   ?'勾选后，新任务结束并释放设备锁时调用一次 DeepSeek。即使测试受阻或失败也可能产生费用。不勾选可单独运行测试。重试仅沿用原授权。仅发送匿名事实（步骤序号、两轮状态、原因类别和统计计数），不发送截图或 XML。未授权的历史任务不会补发。'
-   :'DeepSeek 协作已关闭。本次运行不发送复核请求。'
  const d=t.deputy||{},result=d.result||{}
  const states={pending:'待复核',running:'复核中',completed:'已返回',blocked:'复核受阻',unknown:'调用结果未知',invalid:'回执无效'}
  const waiting=t.review_consent&&deepseek&&(t.active||['queued','running'].includes(t.status))
@@ -326,9 +321,6 @@ async function submit(path){
    if(path==='/api/explore'){
      headers['Content-Type']='application/json'
      options.body=JSON.stringify({package:packageName(),consent:$('exploreConsent').checked})
-   }else if(path==='/api/start'){
-     headers['Content-Type']='application/json'
-     options.body=JSON.stringify({deputyConsent:deepseek&&$('deputyConsent').checked})
    }
    clearConsent()
    const res=await fetch(path,options)

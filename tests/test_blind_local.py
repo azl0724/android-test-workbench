@@ -1,5 +1,4 @@
 """Real daemon and subprocess with local fake W3C/adb, never a device result."""
-import base64
 import http.client
 import json
 import os
@@ -45,7 +44,7 @@ class Fake(BaseHTTPRequestHandler):
             value=(f'<hierarchy><node package="{PKG}" enabled="true" clickable="true" '
                    f'text="{names[state.page]}" class="Button"/></hierarchy>')
         elif p.endswith('/screenshot'):
-            value=base64.b64encode(b'\x89PNG\r\n\x1a\nFixtureIEND').decode()
+            value='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII='
         elif p.endswith('/current_package'):
             value=PKG
         elif p.endswith('/elements'):

@@ -1,12 +1,14 @@
 """T005: synthetic Appium responses, real scoped capture and evidence writes."""
 import base64
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 from workbench.blind.common import read
-from workbench.blind.device import OutsideTarget, Phone
+from workbench.blind.device import OutsideTarget, Phone, valid_screenshot
 from workbench.blind.engine import Engine, Stopped, blank
 from workbench.blind.screen import navigation_view
 
@@ -33,6 +35,44 @@ FIRST_ATTEMPT = (['/execute/sync'] + [FRONT, '/source', FRONT, FRONT] * 6
                  + [FRONT, '/screenshot', FRONT, FRONT, '/source', FRONT])
 
 
+def chunk(tag, payload=b''):
+    return (struct.pack('>I', len(payload)) + tag + payload
+            + struct.pack('>I', zlib.crc32(tag + payload)))
+
+
+def header(width=1, height=1, color=6):
+    return PNG[:8] + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color, 0, 0, 0))
+
+
+class ScreenshotFormat(unittest.TestCase):
+    def test_grayscale_and_android_colors_with_split_stream(self):
+        self.assertTrue(valid_screenshot(PNG))
+        for color, channels in ((0, 1), (2, 3), (4, 2), (6, 4)):
+            data = zlib.compress(b''.join(bytes([f]) + bytes(3 * channels) for f in range(5)))
+            image = (header(3, 5, color) + chunk(b'sBIT', bytes([8]) * channels)
+                     + chunk(b'sRGB', b'\x00') + chunk(b'pHYs', struct.pack('>IIB', 1, 1, 1))
+                     + chunk(b'IDAT', data[:3]) + chunk(b'IDAT', data[3:]) + chunk(b'IEND'))
+            self.assertTrue(valid_screenshot(image), color)
+
+    def test_invalid_structure_crc_pixels_or_trailing_bytes(self):
+        data = zlib.compress(bytes(5))
+        body = chunk(b'IDAT', data) + chunk(b'IEND')
+        broken = [PNG[:8] + b'IEND', header() + chunk(b'IEND'), header(0) + body,
+                  header(8193) + body, header(8192, 8192) + body, header() + body + b'x',
+                  header() + body[:-1], header() + body[:-1] + bytes([body[-1] ^ 1]),
+                  header() + chunk(b'IHDR', bytes(13)) + body,
+                  header() + chunk(b'IDAT') + chunk(b'sRGB', b'\x00') + body,
+                  header() + chunk(b'acTL', bytes(8)) + body]
+        for invalid in (data[:-1], data + data, data + b'x', b'not zlib', zlib.compress(bytes(4)),
+                        zlib.compress(b'\x05' + bytes(4)), zlib.compress(bytes(100000))):
+            broken.append(header() + chunk(b'IDAT', invalid) + chunk(b'IEND'))
+        for index, image in enumerate(broken):
+            with self.subTest(index=index):
+                self.assertFalse(valid_screenshot(image))
+        with patch('workbench.blind.device.MAX_PNG_BYTES', len(PNG) - 1):
+            self.assertFalse(valid_screenshot(PNG))
+
+
 class CaptureDrift(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -40,6 +80,7 @@ class CaptureDrift(unittest.TestCase):
         self.run_data = blank()
         self.foreign_after_shot = False
         self.launch_timeout = False
+        self.timeout_after_source = None
         self.first_png = DISCARDED_PNG
         self.phone = Phone(self.root, interpreter=navigation_view)
         self.phone.route = '/session/fake'
@@ -59,6 +100,9 @@ class CaptureDrift(unittest.TestCase):
             return None
         self.assertEqual(method, 'GET')
         if suffix == FRONT:
+            if (self.timeout_after_source and self.calls[-2] == '/source'
+                    and self.calls.count('/source') == self.timeout_after_source):
+                raise TimeoutError()
             if self.foreign_after_shot and '/screenshot' in self.calls:
                 return 'org.other'
             return PKG
@@ -139,6 +183,29 @@ class CaptureDrift(unittest.TestCase):
         self.assertEqual(self.calls, FIRST_ATTEMPT)
         self.check_rejected()
 
+    def test_signature_and_end_marker_alone_never_become_evidence(self):
+        self.first_png = PNG[:8] + b'IEND'
+        self.sources = iter([STABLE] * 3)
+        with self.assertRaises(OutsideTarget) as error:
+            self.engine.discover()
+        self.assertEqual(error.exception.code, 'invalid')
+        self.assertEqual(self.calls.count('/screenshot'), 1)
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.check_rejected()
+
+    def test_malformed_base64_is_invalid_not_a_retry(self):
+        original = self.phone.cmd
+        def corrupt(method, suffix, body=None):
+            value = original(method, suffix, body)
+            return 'not-base64' if suffix == '/screenshot' else value
+        self.sources = iter([STABLE] * 3)
+        with patch.object(self.phone, 'cmd', side_effect=corrupt), self.assertRaises(OutsideTarget) as e:
+            self.engine.discover()
+        self.assertEqual(e.exception.code, 'invalid')
+        self.assertEqual(self.calls.count('/screenshot'), 1)
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.check_rejected()
+
     def test_unconfirmed_launch_never_earns_resampling(self):
         self.launch_timeout = True
         self.sources = iter(INITIAL + [DRIFT])
@@ -192,6 +259,63 @@ class CaptureDrift(unittest.TestCase):
         self.assertEqual(self.calls, FIRST_ATTEMPT)
         self.check_rejected()
 
+    def check_barrier_before_timeout(self, prefix, code):
+        self.sources = iter(prefix + [BARRIER] + [STABLE] * 3)
+        self.timeout_after_source = len(prefix) + 1
+        with self.assertRaises(OutsideTarget) as error:
+            self.engine.discover()
+        self.assertEqual(error.exception.code, code)
+        self.assertEqual(self.calls[-2:], ['/source', FRONT])
+        self.assertEqual(self.calls.count('/source'), self.timeout_after_source)
+        self.assertEqual(self.calls.count('/screenshot'), int(bool(prefix)))
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertFalse((self.root/'observation-retries.json').exists())
+        self.check_rejected()
+
+    def test_pre_barrier_survives_foreground_timeout(self):
+        self.check_barrier_before_timeout([], 'barrier')
+
+    def test_post_barrier_survives_foreground_timeout(self):
+        self.check_barrier_before_timeout([STABLE, STABLE], 'post_barrier')
+
+    def test_expired_budget_allows_no_transport_retry(self):
+        self.sources = iter([TimeoutError()] + [STABLE] * 3)
+        with patch('workbench.blind.engine.time.monotonic',
+                   side_effect=lambda: 2000 if '/source' in self.calls else 0):
+            self.engine.discover()
+        self.assertEqual(self.run_data['end'], '探索时间达到上限')
+        self.assertEqual(self.calls, ['/execute/sync', FRONT, '/source'])
+        self.assertFalse((self.root/'observation-retries.json').exists())
+        self.check_rejected()
+
+    def check_expiry_during_retry_wait(self, drift):
+        self.sources = iter((INITIAL + [DRIFT] if drift else [TimeoutError()]) + [STABLE] * 3)
+        expected = FIRST_ATTEMPT if drift else ['/execute/sync', FRONT, '/source']
+        clock = [0.0]
+
+        def sleep(seconds):
+            if seconds == .24:
+                clock[0] = 1200.15
+
+        def monotonic():
+            if self.calls == expected and not clock[0]:
+                clock[0] = 1199.91
+            return clock[0]
+
+        with patch('workbench.blind.engine.time.monotonic', side_effect=monotonic), \
+             patch('workbench.blind.device.time.sleep', side_effect=sleep):
+            self.engine.discover()
+        self.assertEqual(self.run_data['end'], '探索时间达到上限')
+        self.assertEqual(self.run_data['elapsed'], 1200.15)
+        self.assertEqual(self.calls, expected)
+        self.check_rejected()
+
+    def test_drift_retry_expires_during_settling_wait(self):
+        self.check_expiry_during_retry_wait(True)
+
+    def test_transport_retry_expires_during_settling_wait(self):
+        self.check_expiry_during_retry_wait(False)
+
     def test_transport_retry_and_resampling_share_one_spare_attempt(self):
         self.sources = iter([TimeoutError(), STABLE, STABLE, DRIFT])
         with self.assertRaises(OutsideTarget) as error:
@@ -218,6 +342,14 @@ class CaptureDrift(unittest.TestCase):
         self.assertEqual(error.exception.code, 'barrier')
         self.assertNotIn('/screenshot', self.calls)
         self.assertEqual(self.calls.count('/source'), 1)
+        self.check_rejected()
+
+    def test_malformed_xml_is_invalid_without_retry(self):
+        self.sources = iter(['<hierarchy>'])
+        with self.assertRaises(OutsideTarget) as error:
+            self.engine.discover()
+        self.assertEqual(error.exception.code, 'invalid')
+        self.assertEqual(self.calls, ['/execute/sync', FRONT, '/source'])
         self.check_rejected()
 
     def test_nonlaunch_drift_is_not_retried(self):
