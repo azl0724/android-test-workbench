@@ -1,11 +1,12 @@
 """Single-use paired Clone App 4.1.0 adapter. No standalone device entry point."""
 from hashlib import sha256
+import os
 import re
 from unicodedata import normalize
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
-from ..blind.device import W3C, xpath_value
+from ..blind.device import RemoteError, W3C, xpath_value
 from ..blind.screen import AUTH, interpret
 from . import controls, picker_scan
 from .lifecycle import Blocked, OPS
@@ -15,6 +16,20 @@ from .port import (ADD, HAZARD, HOST, LABEL, NAME, PROBE, Port, _fixture_identit
 H = HOST + ':id/'
 P = PROBE + ':id/'
 DEFAULTS = (LABEL, LABEL + '(1)')
+
+
+def _foreground_timeout(error, serial):
+    # Match only the complete diagnostic from the bound driver. rpc() retains
+    # 420 message characters. A diagnostic at that boundary may be truncated.
+    adb = os.environ.get('AT01_ADB', '')
+    if not os.path.isabs(adb) or os.path.basename(adb) != 'adb' or not serial:
+        return False
+    message = ("Could not retrieve the currently focused package and activity. "
+               "Original error: Error executing adbExec. Original error: "
+               f"'Command '{adb} -P 5037 -s {serial} shell dumpsys window displays' "
+               "timed out after 20000ms'. Try to increase the 20000ms adb execution "
+               "timeout represented by 'adbExecTimeout' capability")
+    return len(message) < 420 and str(error) == '500 unknown error: ' + message
 
 
 def _picker_reference(entry, scanned, inventory):
@@ -333,6 +348,7 @@ class PairedPort(Port):
     def __init__(self, phone, capture, fixture):
         super().__init__(phone, capture)
         self.fixture = fixture
+        self.note_install = None
         self.witnesses = {}
         self.picker_proofs = []
         self.inventory = self.original = self.clone_name = None
@@ -359,9 +375,38 @@ class PairedPort(Port):
             _confirm_picker(self.view.xml, *self._picker_confirmation)
         return ns
 
-    def _fresh(self):
-        check(self.view.front == self.phone.front() and self.phone.source() == self.view.xml
-              and self.phone.front() == self.view.front, '动作前页面变化')
+    def _fresh(self, *, front=None):
+        front = front or self.phone.front
+        check(self.view.front == front() and self.phone.source() == self.view.xml
+              and front() == self.view.front, '动作前页面变化')
+
+    def _before_saved_return(self):
+        """Retry only a completed foreground timeout before L08 is dispatched."""
+        class ForegroundTimeout(Exception):
+            pass
+
+        def foreground():
+            try:
+                return self.phone.front()
+            except RemoteError as exc:
+                # A connection failure or unknown session isn't a completed
+                # server-side timeout. No raw diagnostic is added to evidence.
+                if _foreground_timeout(exc, self.phone.serial):
+                    raise ForegroundTimeout from None
+                raise
+
+        try:
+            self._fresh(front=foreground)
+        except ForegroundTimeout:
+            self._mark('return_recheck')
+            self.phone.guard()
+            # A reading made before the timeout cannot authorize Back.
+            # Re-establish ownership and repeat both checks around a new XML.
+            self.fixture.check()
+            try:
+                self._fresh(front=foreground)
+            except ForegroundTimeout:
+                raise Blocked('返回前两次前台查询超时，未发送返回动作') from None
 
     def _activate(self, package):
         self._fresh()
@@ -369,7 +414,10 @@ class PairedPort(Port):
 
     def _return(self):
         check(self.view.front == HOST, '返回前台错误')
-        self._fresh()
+        if getattr(self, 'op', None) == 'back' and self._owned and self._saved:
+            self._before_saved_return()
+        else:
+            self._fresh()
         self.phone.action('back', '/back', {})
         self._sample()
 
@@ -461,6 +509,8 @@ class PairedPort(Port):
         self._return()
         check(home(self.ns) == self.inventory, '安装前首页变化')
         self.fixture.install()
+        if self.note_install is not None:
+            self.note_install()
         self.original, marker = self._read_original('original')
         check(marker == 'EMPTY', '原应用非空')
         check(home(self._activate(HOST)) == self.inventory, '安装后首页变化')
@@ -603,8 +653,11 @@ class PairedPort(Port):
 
     def restore_before_create(self):
         """Recover only from recognized views with no attempted create or user input."""
+        # A failed installation checkpoint or unconfirmed first activation
+        # cannot be repaired by launching the probe in the recovery path.
         check(not self.dirty and not self.input_dirty and not self._owned
-              and self.inventory is not None and not self.fixture.uncertain, '无法确认创建前状态')
+              and self.inventory is not None and not self.fixture.uncertain
+              and (not self.fixture.owned or self.original is not None), '无法确认创建前状态')
         self._sample()
         if not any(n.get('resource-id') == ADD for n in self.ns):
             if '克隆' in _texts(self.ns):

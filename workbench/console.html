@@ -46,7 +46,8 @@ label{display:flex;align-items:baseline;gap:6px;margin-top:12px}
 #history button{display:block;text-align:left;width:100%;color:inherit;background:white;padding:11px 9px;font-weight:500;border:1px solid transparent}
 #history button[aria-current=true]{background:#effaf6;border-color:#90d8c8}
 #history small{display:block}#history span{float:right}
-#notice,#issue{color:#a3411b;background:#fff3e6;padding:10px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+#blocker,#notice,#issue{color:#a3411b;background:#fff3e6;padding:10px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+#showBlocker{background:transparent;color:inherit;padding:6px 0 0;text-decoration:underline}
 :empty:is(#notice,#issue){display:none}
 #state{margin-left:auto}#summary{color:#475873;overflow-wrap:anywhere}
 .meters{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:20px 0}
@@ -70,7 +71,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.11　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.12　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -97,6 +98,8 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <button id="exploreStart" aria-describedby="exploreScope exploreCapture" disabled>开始探索</button>
 </div>
 <button id="retry" hidden disabled>重试当前排队任务</button>
+<div id="blocker" hidden><div id="blockReason" role="status"></div>
+<button id="showBlocker" hidden>查看受阻来源</button></div>
 <div id="notice" role="alert"></div>
 </section>
 <section><h2>任务历史</h2><p id="historyHint"></p><div id="history"></div></section>
@@ -143,6 +146,7 @@ Object.assign(labels,{completed:'导航复测达标',insufficient:'导航证据�
 const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
 const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
 let deepseek=false,tasks=[],selected='',active='',posting=false,online=false,epoch=0,last='',stopping=''
+let blocker=null
 let exploring=location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const packageName=()=>$('package').value.trim()
@@ -155,15 +159,37 @@ function switchMode(next){
  selected=''
  render()
 }
+function blockingTask(){
+ return tasks.find(t=>t.key===(active||blocker?.key)&&(active||t.profile===blocker?.profile))
+}
+$('showBlocker').onclick=()=>{
+ const t=blockingTask()
+ if(posting||!online||!t)return
+ switchMode(t.profile==='explore')
+ selected=t.key
+ $('notice').textContent=''
+ render()
+ $('history').querySelector('[aria-current=true]')?.focus()
+}
 function controls(){
  const t=visible().find(t=>t.key===selected)
- const current=tasks.find(t=>t.key===active)
- const busy=!!active||posting||!online
+ const current=blockingTask()
+ const busy=!!active||!!blocker||posting||!online
+ const profile=current?.profile||blocker?.profile
+ const kind=profile==='explore'?'通用探索':profile==='paired'?'Clone App 双轮':'历史任务'
+ const reasons={running:'任务尚未结束，请核对执行状态。',cleanup:'会话清理未确认，请人工核查。',restore:'设备还原未确认，请人工核查。',unknown:'无法确认队列状态，请检查本机任务记录。'}
+ $('blocker').hidden=!online||(!blocker&&!active)
+ $('showBlocker').hidden=!current
+ $('showBlocker').disabled=posting||!online
+ $('showBlocker').textContent=active?'查看当前任务':'查看阻塞任务'
+ $('blockReason').textContent=active?'请等待当前任务结束。':blocker?
+   [kind,blocker.key,reasons[blocker.reason]].filter(Boolean).join(' · '):''
  $('pairedMode').disabled=$('exploreMode').disabled=posting
  $('package').disabled=posting
  const queued=tasks.filter(item=>item.status==='queued').length
  $('queueStatus').textContent=!online?'等待本机连接':active?
-   '队列运行中 · '+(current?.profile==='explore'?'通用探索':'Clone App 双轮')+' · '+active:
+   '队列运行中 · '+kind+' · '+active:
+   blocker?'队列受阻 · '+kind:
    queued?queued+' 项等待手动重试':'本机队列空闲'
  $('retry').hidden=!t?.retryable
  $('retry').textContent=exploring?'重试选中的探索任务':'重试选中的配对任务'
@@ -195,7 +221,7 @@ function render(){
  const rows=visible()
  if(!rows.some(t=>t.key===selected))selected=rows.find(t=>t.key===active)?.key||rows[0]?.key||''
  controls()
- const signature=JSON.stringify([rows,selected,deepseek,exploring])
+ const signature=JSON.stringify([rows,selected,deepseek,exploring,blocker,active])
  if(last===signature)return
  const t=rows.find(t=>t.key===selected)||{}
  $('pairedMode').setAttribute('aria-pressed',!exploring)
@@ -224,7 +250,7 @@ function render(){
    exploring?'':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
    t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
    '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
-   exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
+   blocker||active?'请先核对前序任务。':exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
  const retryTip=exploring?'核对前序任务已结束，输入与选中任务相同的包名后重试。':'请先确认前序任务已完成，再手动重试。'
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
@@ -299,7 +325,7 @@ async function refresh(){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(request!==epoch)return
-   deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;online=true
+   deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;blocker=data.blocker||null;online=true
    if(stopping!==active)stopping=''
    render()
    $('live').textContent='● 本机在线'
@@ -310,7 +336,7 @@ async function refresh(){
  }
 }
 async function submit(path){
- if(posting||!online)return
+ if(posting||!online||((active||blocker)&&!path.startsWith('/api/stop/')))return
  posting=true;epoch++;controls();$('notice').textContent=''
  try{
    const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}

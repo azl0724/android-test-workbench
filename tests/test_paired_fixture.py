@@ -1,4 +1,5 @@
 """Protocol-only tests. Never run adb or install a real package."""
+from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 import subprocess
@@ -7,7 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from workbench.clone.fixture import Fixture, package_identity
+from workbench.blind.common import canonical
+from workbench.clone.fixture import Fixture, installation_sha256, matches_installation, package_identity
 from workbench.clone.lifecycle import Blocked
 from workbench.clone.port import HOST, PROBE
 
@@ -32,6 +34,7 @@ class FixtureTests(unittest.TestCase):
         self.phone = SimpleNamespace(serial='private-serial', guard=lambda: None)
         self.fixture = Fixture(self.phone, self.apk, DIGEST)
         self.now = '2026-01-01T00:00:00'
+        self.stamp = '2026-01-01 00:00:00'
         self.user = '0'
         self.listing = 'PackageName:' + HOST + ' uid:23456'
         self.installed = False
@@ -64,6 +67,8 @@ class FixtureTests(unittest.TestCase):
         elif command in ('dumpsys package '+HOST, 'dumpsys package '+PROBE):
             pkg = argv[-1]
             reply = dump(pkg, self.uid if pkg == PROBE else 23456)
+            if pkg == PROBE:
+                reply = reply.replace('2026-01-01 00:00:00', self.stamp)
             if pkg == PROBE and not self.installed:
                 reply = 'Unable to find package: '+PROBE
         elif command == 'pm path --user 0 ' + PROBE:
@@ -107,6 +112,7 @@ class FixtureTests(unittest.TestCase):
     def test_stale_install_generation(self):
         self.now = '2026-01-02T00:00:00'
         self.assertRaises(Blocked, self.fixture.install)
+        self.assertNotIn('installation_sha256', self.fixture.receipt)
         self.assertTrue(self.fixture.uncertain)
         self.assertRaises(Blocked, self.fixture.remove)
         self.assertEqual(self.writes, ['install'])
@@ -125,11 +131,58 @@ class FixtureTests(unittest.TestCase):
         f.check()
         f.remove()
         self.assertFalse(f.owned or f.uncertain)
-        self.assertEqual(f.receipt, dict(sha256=DIGEST, host_uid=23456, uid=10123, uid_verified=True, absent_before=True,
+        fields = dict(package=PROBE, apk_sha256=DIGEST, user='0', host_uid=23456, uid=10123,
+                      path=self.location, firstInstallTime=self.stamp)
+        self.assertEqual(f.receipt, dict(installation_sha256=sha256(canonical(fields)).hexdigest(),
+                                         sha256=DIGEST, host_uid=23456, uid=10123, uid_verified=True, absent_before=True,
                                          installed=True, removed=True, absent_after=True))
         for action in (f.install, f.remove):
             self.assertRaises(Blocked, action)
         self.assertEqual(self.writes, ['install', 'remove'])
+
+    def test_generation_bound_to_exact_observation(self):
+        f = self.fixture
+        f.install()
+        stamp = datetime.fromisoformat(self.stamp)
+        fields = dict(apk_sha256=DIGEST, user='0', host_uid=23456, uid=self.uid,
+                      path=self.location, stamp=stamp)
+        self.assertTrue(matches_installation(f.receipt, **fields))
+        for change in (dict(apk_sha256='0'*64), dict(host_uid=23457), dict(uid=self.uid+1),
+                       dict(path=self.location.replace('random', 'another')),
+                       dict(stamp=stamp+timedelta(seconds=1))):
+            other = dict(fields, **change)
+            self.assertNotEqual(installation_sha256(**other), f.receipt['installation_sha256'])
+            self.assertFalse(matches_installation(f.receipt, **other))
+        for change in (dict(user='1'), dict(uid=True), dict(path=''), dict(stamp=None),
+                       dict(stamp=stamp.replace(microsecond=1))):
+            self.assertFalse(matches_installation(f.receipt, **dict(fields, **change)))
+        for change in (dict(installed=1), dict(uid_verified=False), dict(absent_before=False),
+                       dict(installation_sha256='0'*64), dict(uid=float(self.uid))):
+            self.assertFalse(matches_installation(dict(f.receipt, **change), **fields))
+        # A copied receipt grants neither ownership nor a clean-up operation.
+        other = Fixture(self.phone, self.apk, DIGEST)
+        other.receipt.update(f.receipt)
+        self.assertRaises(Blocked, other.remove)
+        del f.receipt['installation_sha256']
+        self.assertRaises(Blocked, f.remove)
+        self.assertNotIn('installation_sha256', f.receipt)
+        self.assertEqual(self.writes, ['install'])
+
+    def test_second_read_drift_or_timeout_never_claimed(self):
+        first = self.uid, self.location, datetime.fromisoformat(self.stamp)
+        for second in ((self.uid, self.location, first[2]+timedelta(seconds=1)),
+                       (self.uid, self.location.replace('more', 'other'), first[2]),
+                       Blocked('夹具命令未确认')):
+            self.installed = False
+            f = Fixture(self.phone, self.apk, DIGEST)
+            with patch.object(f, '_installed', side_effect=[first, second]):
+                self.assertRaises(Blocked, f.install)
+            self.assertTrue(f.uncertain)
+            self.assertFalse(f.owned or f.receipt['installed'] or f.receipt['uid_verified'])
+            for action in (f.install, f.check, f.remove):
+                self.assertRaises(Blocked, action)
+            self.assertNotIn('installation_sha256', f.receipt)
+        self.assertEqual(self.writes, ['install']*3)
 
     def test_preexisting_or_appeared_during_scan(self):
         f = self.fixture
@@ -161,6 +214,7 @@ class FixtureTests(unittest.TestCase):
         with self.assertRaises(Blocked) as exc:
             f.install()
         self.assertNotIn(self.phone.serial, str(exc.exception))
+        self.assertNotIn('installation_sha256', f.receipt)
         self.assertTrue(f.uncertain)
         self.assertFalse(f.owned)
         self.assertRaises(Blocked, f.install)
@@ -170,6 +224,7 @@ class FixtureTests(unittest.TestCase):
     def test_post_install_digest_mismatch(self):
         self.digest = '0' * 64
         self.assertRaises(Blocked, self.fixture.install)
+        self.assertNotIn('installation_sha256', self.fixture.receipt)
         self.assertTrue(self.fixture.uncertain)
         self.assertFalse(self.fixture.owned)
         self.assertRaises(Blocked, self.fixture.remove)
@@ -177,7 +232,7 @@ class FixtureTests(unittest.TestCase):
 
     def test_identity_drift_blocks_removal(self):
         for key, value in [('uid', 10124), ('location', self.location.replace('more', 'other')),
-                           ('digest', '0' * 64), ('installed', False)]:
+                           ('stamp', '2026-01-01 00:00:01'), ('digest', '0' * 64), ('installed', False)]:
             with self.subTest(key=key):
                 self.installed = False
                 f = Fixture(self.phone, self.apk, DIGEST)

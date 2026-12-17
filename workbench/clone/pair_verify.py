@@ -273,7 +273,9 @@ def _proofs(folder, session, lookup, rows, start, closed, reference=None):
     order = ('baseline', 'initial_tasks', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
              'saved', 'isolated', 'running', 'stopped', 'reopened', 'clear_input', 'cleared', 'delete_row', 'delete_menu',
              'delete_dialog', 'removed', 'final_tasks', 'final_original', 'final_home')
-    require(set(points) - {'baseline_loading'} == set(order) | {'baseline_add', 'baseline_picker'},
+    if 'return_recheck' in points:
+        require(points['return_recheck'] == trace[7]['before'], '返回前复查未绑定当前证据')
+    require(set(points) - {'baseline_loading', 'return_recheck'} == set(order) | {'baseline_add', 'baseline_picker'},
             '选择页或业务证据项不符')
     names = [points[key]['name'] for key in order]
     require(names == sorted(set(names)), '业务中间帧顺序不符')
@@ -383,6 +385,9 @@ def check(folder, *, running=False):
             and index['sessions'] == sha(_get(folder,'sessions.json')), '证据索引不符')
     require([s['stage'] for s in sessions] == list(STAGES) and len({s['token'] for s in sessions}) == 2
             and len({s['alias'] for s in sessions}) == 2, '缺少两个独立会话')
+    installs = [s['fixture'].get('installation_sha256') for s in sessions]
+    require(all(isinstance(s, str) and re.fullmatch('[0-9a-f]{64}', s) for s in installs)
+            and len(set(installs)) == 2, '缺少独立安装身份')
     lookup = _frames(folder, sessions)
     results = []
     host = sessions[0]['fixture']['host_uid']

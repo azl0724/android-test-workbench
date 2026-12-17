@@ -297,7 +297,76 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def enqueue(root, key, profile='legacy', *, origin='cli', package=None):
+def sessions_closed(folder):
+    # Only inspect the known local queue layouts. Older workspaces have
+    # their own, independently verified private driver exit protocol.
+    for phase in (folder, folder/'first', folder/'replay'):
+        if phase.is_symlink() or (phase.exists() and not phase.is_dir()):
+            return False
+        marker = phase/'session.private.json'
+        if os.path.lexists(marker):
+            try:
+                state = idle_evidence.read(marker)
+            except (OSError, ValueError):
+                return False
+            if (not isinstance(state, dict) or state.get('closed') is not True
+                    or 'id' in state or 'creating' in state):
+                return False
+    return True
+
+
+def _scan(root):
+    """Use the same prior-task rules for display, admission and dispatch.
+
+    Reading the queue never opens a device or creates a lock. Only work()
+    may dispatch and it always scans again under both leases.
+    """
+    queue = root/'clone-v1'
+    tasks = []
+    terminal = {'completed', 'finished', 'verified', 'failed', 'blocked',
+                'stopped', 'insufficient', 'passed'}
+    for parent in (root, root/'exploration', queue):
+        require(not parent.is_symlink(), '任务路径不符')
+        if not parent.exists():
+            continue
+        local = parent == queue
+        for folder in sorted(parent.iterdir()):
+            if local:
+                require(not folder.is_symlink(), '任务路径不符')
+            if not folder.is_dir():
+                continue
+            path = folder/'task.json'
+            if not os.path.lexists(path):
+                # A writer can exit after creating a task directory. A missing
+                # ledger cannot establish that this task has no live session.
+                if local and re.fullmatch('[A-Za-z0-9_-]{1,64}', folder.name):
+                    return folder, []
+                continue
+            require(not (path.is_symlink() or folder.is_symlink()) and path.is_file(), '任务路径不符')
+            task = read(path)
+            require(isinstance(task, dict), '任务记录不完整')
+            status = task.get('status')
+            if ((status not in terminal and not (local and status == 'queued'))
+                    or task.get('checking', False) is not False or task.get('active', False) is not False
+                    or task.get('cleanup') not in (None, 'confirmed', 'not_created')):
+                return folder, []
+            if local and not sessions_closed(folder):
+                return folder, []
+            if task.get('restored', True) is not True and not (
+                    local and task.get('restored') is False
+                    and idle_evidence.no_change(folder) and read(path) == task):
+                return folder, []
+            if local and task['status'] == 'queued':
+                tasks.append((task['queued'], path, task))
+    return None, tasks
+
+
+def unresolved(root):
+    """Return a blocking task directory, never treating a queued request as active."""
+    return _scan(root)[0]
+
+
+def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_idle=False):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
     require(profile in ('legacy', 'paired', 'explore'), '未知任务类型')
     explore = profile == 'explore'
@@ -313,6 +382,8 @@ def enqueue(root, key, profile='legacy', *, origin='cli', package=None):
     require(not queue.is_symlink(), '队列目录无效')
     folder = queue / key
     with exclusive(queue/'queue.lock'):
+        if require_idle and unresolved(root) is not None:
+            return None
         if folder.exists():
             require(not folder.is_symlink(), '任务目录无效')
             prior = read(folder/'task.json')
@@ -344,18 +415,8 @@ def work(root, *, only=None):
     require((root/'device.lock').is_file() and queue.is_dir() and not queue.is_symlink(), '非原工作台')
     with exclusive(root/'device.lock') as lease:
         with exclusive(queue/'queue.lock'):
-            tasks = []
-            for pattern in ('*/task.json', 'exploration/*/task.json', 'clone-v1/*/task.json'):
-                for p in root.glob(pattern):
-                    t = read(p)
-                    require(t.get('status') not in ('running','starting','stopping') and not t.get('checking')
-                            and t.get('cleanup') != 'unknown'
-                            and (t.get('restored', True) is True or (
-                                p.parent.parent == queue and t.get('restored') is False
-                                and idle_evidence.no_change(p.parent) and read(p) == t)),
-                            '其他任务运行中或清理未确认')
-                    if p.parent.parent == queue and t['status']=='queued':
-                        tasks.append((t['queued'],p,t))
+            blocker, tasks = _scan(root)
+            require(blocker is None, '其他任务运行中或清理未确认')
             require(tasks, '没有待执行任务')
             _, path, task = min(tasks)
             require(path.parent.name == task['key'] and not path.parent.is_symlink()
@@ -416,7 +477,8 @@ def main(argv=None):
             print(json.dumps(baseline.uncovered(rows),ensure_ascii=False,indent=2))
             return 0
         if args.operation == 'enqueue':
-            task = enqueue(root,args.key,profile=args.profile)
+            task = enqueue(root, args.key, profile=args.profile, require_idle=args.profile == 'paired')
+            require(task is not None, '前序任务或清理未确认，未提交')
         elif args.operation == 'work':
             task = work(root, only=args.key if args.profile == 'paired' else None)
         else:

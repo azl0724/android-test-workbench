@@ -44,7 +44,7 @@ class ConsoleTests(unittest.TestCase):
             body = json.dumps(dict(deputyConsent=consent))
         return json.loads(self.request(path, expected, 'POST', body=body, **headers))
 
-    def enqueue(self, root, key, profile, origin='cli'):
+    def enqueue(self, root, key, profile, origin='cli', *, require_idle=False):
         folder = root / 'clone-v1' / key
         folder.mkdir(parents=True)
         task = dict(key=key, profile=profile, status='queued', queued=123,
@@ -57,7 +57,7 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.11', page)
+        self.assertIn('0.3.0-preview.12', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertNotIn('id="consent"', page)
         self.assertNotIn("$('consent')", page)
@@ -106,7 +106,9 @@ class ConsoleTests(unittest.TestCase):
                 self.assertTrue(entered.wait(2))
                 self.post('/api/start', 409)
                 self.post(retry, 409)
-                self.assertEqual(json.loads(self.request('/api/tasks'))['active'], key)
+                data = json.loads(self.request('/api/tasks'))
+                self.assertEqual(data['active'], key)
+                self.assertIsNone(data['blocker'])
             finally:
                 release.set()
                 self.server.worker.join(3)
@@ -118,12 +120,84 @@ class ConsoleTests(unittest.TestCase):
             self.server.worker.join(3)
             self.assertEqual(work.call_count, 2)
             work.assert_called_with(self.root, only=key)
-            enqueue.assert_called_once_with(self.root, key, profile='paired', origin='console')
+            enqueue.assert_called_once_with(self.root, key, profile='paired', origin='console', require_idle=True)
             for status in ('running', 'verified', 'blocked', 'failed'):
                 (self.server.folder / key / 'task.json').write_text(json.dumps(
                     dict(key=key, profile='paired', status=status)))
                 self.post(retry, 409)
             self.assertEqual(work.call_count, 2)
+
+    def test_unresolved_history_blocks_both_modes_and_retries(self):
+        paired = 'ui-' + '1' * 16
+        explore = 'ex-' + '2' * 16
+        self.enqueue(self.root, paired, 'paired', 'console')
+        console.queue.enqueue(self.root, explore, profile='explore', origin='console', package='org.app')
+        key = 'ex-' + '3' * 16
+        task = console.queue.enqueue(self.root, key, profile='explore', origin='console', package='org.app')
+        path = self.server.folder / key / 'task.json'
+        def state():
+            return json.loads(self.request('/api/tasks'))
+        self.assertIsNone(state()['blocker'])
+        with patch.object(console.queue, 'enqueue') as enqueue, patch.object(console.queue, 'work') as work, \
+                patch('workbench.clone.deputy.dispatch') as dispatch:
+            for change, reason in (
+                    (dict(status='blocked', restored=False, cleanup='unknown'), 'cleanup'),
+                    (dict(status='failed', restored=False), 'restore'),
+                    (dict(status='running'), 'running'), (dict(status='starting'), 'running'),
+                    (dict(status='stopping'), 'running'), (dict(status='blocked', checking=True), 'running')):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**task, **change}))
+                    before = {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+                    data = state()
+                    self.assertEqual(data['blocker'], dict(profile='explore', key=key, reason=reason))
+                    self.assertFalse(any(t['retryable'] for t in data['tasks']))
+                    self.post('/api/start', 409)
+                    self.explore(expected=409)
+                    for queued in (paired, explore):
+                        self.post('/api/retry/' + queued, 409)
+                    self.assertEqual(before, {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            enqueue.assert_not_called()
+            work.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertIsNone(self.server.worker)
+        path.write_text(json.dumps(dict(task, status='blocked', restored=True, cleanup='confirmed')))
+        data = state()
+        self.assertIsNone(data['blocker'])
+        self.assertEqual({t['key'] for t in data['tasks'] if t['retryable']}, {paired, explore})
+
+    def test_legacy_blocker_and_unknown_scan_are_private(self):
+        folder = self.root / 'exploration' / 'private.path'
+        folder.mkdir(parents=True)
+        (folder / 'task.json').write_text(json.dumps(dict(status='running', id=folder.name, error='private')))
+        data = json.loads(self.request('/api/tasks'))
+        self.assertEqual(data['blocker'], dict(reason='running', profile='legacy', key=None))
+        self.assertEqual(data['tasks'], [])
+        with patch.object(console.queue, 'unresolved', side_effect=ValueError('private.path')):
+            data = json.loads(self.request('/api/tasks'))
+            self.assertEqual(data['blocker'], dict(reason='unknown', profile='legacy', key=None))
+            self.post('/api/start', 409)
+            self.explore(expected=409)
+            self.assertFalse(self.server.folder.exists())
+
+    def test_activation_only_requires_verified_exception(self):
+        task = self.enqueue(self.root, 'old', 'paired')
+        task.update(status='blocked', restored=False, cleanup='confirmed')
+        (self.server.folder / 'old' / 'task.json').write_text(json.dumps(task))
+        self.assertEqual(self.server.tasks()['blocker']['reason'], 'restore')
+        with patch.object(console.queue.idle_evidence, 'no_change', return_value=True):
+            data = self.server.tasks()
+            self.assertTrue(data['tasks'][0]['activation_only'])
+            self.assertIsNone(data['blocker'])
+
+    def test_history_changes_before_lock(self):
+        for request in (lambda: self.post('/api/start', 409), lambda: self.explore(expected=409)):
+            with patch.object(console.queue, 'unresolved', side_effect=[None, self.root / 'old']) as scan, \
+                    patch.object(console.queue, 'frozen') as frozen:
+                request()
+                self.assertEqual(scan.call_count, 2)
+                frozen.assert_not_called()
+                self.assertIsNone(self.server.worker)
+                self.assertFalse(any(self.server.folder.glob('*/task.json')))
 
     def test_history_and_evidence(self):
         key = 'run-1'

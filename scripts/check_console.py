@@ -213,6 +213,48 @@ def click_through(tmp, root):
             assert len(list((root/'clone-v1').glob('*/task.json'))) == 2
             print("Chrome entered the package and submitted one read-only exploration. "
                   "No confirmation or consent field. Reload did not resubmit either task.")
+            # A session interrupted after writing test data must not leave
+            # either mode looking available. Use only an isolated synthetic row.
+            observe_posts()
+            other_key = 'ui-' + 'c'*16
+            prior = root/'clone-v1'/other_key
+            prior.mkdir()
+            synthetic = dict(key=other_key, profile='paired', status='blocked', phase='first',
+                             queued=1, restored=False, cleanup='unknown', exit_code=2)
+            pending = prior/'candidate.tmp'
+            def publish_row():
+                pending.write_text(json.dumps(synthetic))
+                pending.replace(prior/'task.json')
+            publish_row()
+            wait(lambda: test('document.querySelector("#queueStatus").textContent.includes("队列受阻") && '
+                              'document.querySelector("#blockReason").innerText.includes("清理") && '
+                              'document.querySelector("#blockReason").innerText.includes("'+other_key+'")'))
+            assert test('document.querySelector("#start").disabled')
+            assert test('document.querySelector("#blockReason").innerText.includes("清理")')
+            click('#exploreMode')
+            call(element('#package')+'/clear', {})
+            call(element('#package')+'/value', {'text':package})
+            assert test('document.querySelector("#exploreStart").disabled')
+            assert test('!document.querySelector("input[type=checkbox],dialog,[role=dialog]")')
+            click('#showBlocker')
+            wait(lambda: test('document.querySelector("#history [aria-current=true]").innerText.includes("'
+                              +other_key+'")'))
+            assert test('document.querySelector("#pairedMode").getAttribute("aria-pressed") === "true"')
+            assert test('document.querySelector("#start").disabled')
+            synthetic['cleanup'] = 'confirmed'
+            publish_row()
+            wait(lambda: test('document.querySelector("#blockReason").innerText.includes("还原")'))
+            assert test('document.querySelector("#start").disabled')
+            synthetic['restored'] = True
+            publish_row()
+            wait(lambda: test('!document.querySelector("#start").disabled'))
+            click('#exploreMode')
+            assert test('!document.querySelector("#exploreStart").disabled')
+            assert test('window.posts') == []
+            assert len(list((root/'clone-v1').glob('*/task.json'))) == 3
+            assert not (prior/'deputy.json').exists() and receipt.stat().st_mtime_ns == modified
+            print("Chrome blocked both modes for unknown cleanup or unrestored state, "
+                  "located the previous task and resumed without submission.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
             with urlopen(Request('http://127.0.0.1:18766'+base, method='DELETE'), timeout=10):

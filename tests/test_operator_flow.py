@@ -219,7 +219,8 @@ class SyntheticFixture:
     def install(self):
         assert self.receipt['absent_before'] and not self.phone.installed
         self.owned = self.phone.installed = True
-        self.receipt.update(uid=10123, installed=True, uid_verified=True)
+        self.receipt.update(uid=10123, installed=True, uid_verified=True,
+                            installation_sha256=sha(f'offline-{self.phone.stage}'.encode()))
 
     def check(self):
         assert self.owned and self.phone.installed
@@ -233,6 +234,52 @@ class SyntheticFixture:
 
 
 class TestOperatorFlow(unittest.TestCase):
+    def test_checkpoint_failure_never_activates_probe_even_during_recovery(self):
+        for fault in ('fixture', 'sessions', 'missing', 'duplicate'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root/'device.lock').touch()
+                apk = root/'fixture.apk'
+                apk.write_bytes(b'offline')
+                apk.with_suffix('.apk.sha256').write_text(sha(b'offline'))
+                target = dict(package=HOST, app_version='4.1.0', version_code='763')
+                stage = 'replay' if fault == 'duplicate' else 'first'
+                activations = []
+                class Phone(SyntheticPhone):
+                    def cmd(self, method, path, payload):
+                        if path == '/execute/sync' and payload.get('script') == 'mobile: activateApp':
+                            if payload['args'][0]['appId'] == PROBE:
+                                activations.append(self.folder.name)
+                        return super().cmd(method, path, payload)
+                class Fixture(SyntheticFixture):
+                    def install(self):
+                        super().install()
+                        if fault == 'missing':
+                            del self.receipt['installation_sha256']
+                        if fault == 'duplicate':
+                            self.receipt['installation_sha256'] = sha(b'offline-1')
+                failed = []
+                def write(path, obj):
+                    if not failed and ((fault == 'fixture' and path.name == 'fixture.json')
+                            or (fault == 'sessions' and path.name == 'sessions.json'
+                                and obj and obj[-1]['fixture'].get('installed'))):
+                        failed.append(path.name)
+                        raise OSError('simulated write error')
+                    put(path, obj)
+                def release(phase):
+                    put(phase/'session.private.json', dict(closed=True, at=device.now()))
+                    return 'confirmed'
+                with patch.multiple(paired, APK=apk, Phone=Phone, Fixture=Fixture, release=release,
+                                    identify=lambda _: ('synthetic', target), put=write,
+                                    enrollment=lambda _: (sha(b'synthetic'), target)):
+                    queue.enqueue(root, 'demo', profile='paired')
+                    result = queue.work(root, only='demo')
+                self.assertEqual((result['phase'], result['status'], result['restored']),
+                                 (stage, 'blocked', False))
+                self.assertEqual(bool(failed), fault in ('fixture', 'sessions'))
+                self.assertNotIn(stage, activations)
+                self.assertFalse(read(root/'clone-v1'/'demo'/stage/'fixture.json').get('removed'))
+
     def test_paired_queue_replays_independently_and_rejects_reused_evidence(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -298,11 +345,20 @@ class TestOperatorFlow(unittest.TestCase):
                 phase = folder.parent/'changed-user'/'replay'
                 self.assertFalse(read(phase/'fixture.json').get('installed'))
                 self.assertFalse((phase/'actions.json').exists())
-            for bad in ('unconfirmed', 'bad-proof'):
+            for bad in ('unconfirmed', 'bad-proof', 'same-install', 'missing-install'):
                 def release_or_fail(phase):
                     if phase.name == 'replay':
                         if bad == 'unconfirmed':
                             return 'not_created'
+                        if bad in ('same-install', 'missing-install'):
+                            # Simulate corrupt installation evidence in both copies,
+                            # before the queue seals the index.
+                            receipt = read(phase/'fixture.json')
+                            self.assertEqual(receipt, read(phase.parent/'sessions.json')[-1]['fixture'])
+                            self.assertFalse(receipt.get('removed'))
+                            self.assertNotEqual(receipt['installation_sha256'],
+                                                read(phase.parent/'first'/'fixture.json')['installation_sha256'])
+                            return release(phase)
                         path = phase/'witnesses.json'
                         points = read(path)
                         points['stopped'] = points['running']
@@ -313,7 +369,15 @@ class TestOperatorFlow(unittest.TestCase):
                 isolated.mkdir()
                 (isolated/'device.lock').touch()
                 queue.enqueue(isolated, bad, profile='paired')
-                with patch.object(paired, 'release', side_effect=release_or_fail):
+                def remove_then_corrupt(fixture, remove=SyntheticFixture.remove):
+                    remove(fixture)
+                    if fixture.phone.stage == 2:
+                        if bad == 'same-install':
+                            fixture.receipt['installation_sha256'] = sha(b'offline-1')
+                        elif bad == 'missing-install':
+                            del fixture.receipt['installation_sha256']
+                with patch.object(paired, 'release', side_effect=release_or_fail), \
+                        patch.object(SyntheticFixture, 'remove', remove_then_corrupt):
                     broken = queue.work(isolated, only=bad)
                 self.assertEqual(broken['status'], 'blocked')
                 if bad == 'unconfirmed':
@@ -342,7 +406,23 @@ class TestOperatorFlow(unittest.TestCase):
             for filename in ('console.py','console.html','__main__.py'):
                 (root/'workbench'/filename).write_bytes((paired.ROOT/'workbench'/filename).read_bytes())
             self.enterContext(patch.object(paired, 'ROOT', root))
+            before_return = paired.PairedPort._before_saved_return
+            def once_on_late_front(port):
+                if port.phone.stage != 1:
+                    return before_return(port)
+                from test_paired_port import TIMEOUT
+                timeout = device.RemoteError(TIMEOUT)
+                # SyntheticPhone.source() itself calls front() when building
+                # its fixture. Keep those internal calls off the RPC sequence.
+                xml = port.phone.source()
+                with patch.dict('os.environ', AT01_ADB='/test/adb'), \
+                     patch.object(port.phone, 'front', side_effect=[HOST, timeout, HOST, HOST]), \
+                     patch.object(port.phone, 'source', return_value=xml) as reads:
+                    before_return(port)
+                    self.assertEqual(reads.call_count, 2)
+
             with Console(root) as console, \
+                    patch.object(paired.PairedPort, '_before_saved_return', once_on_late_front), \
                     patch.object(deepseek, 'call', return_value=response) as review:
                 key = console.submit(None)
                 console.worker.join(timeout=30)
@@ -367,7 +447,13 @@ class TestOperatorFlow(unittest.TestCase):
         self.assertEqual(read(folder / 'progress.json')['counts'], dict(first=11, replay=11))
         first, replay = read(folder / 'sessions.json')
         self.assertNotEqual(first['alias'], replay['alias'])
+        self.assertEqual(read(folder/'first'/'witnesses.json')['return_recheck'],
+                         read(folder/'first'/'observations.json')[7]['before'])
+        self.assertNotIn('return_recheck', read(folder/'replay'/'witnesses.json'))
+        self.assertEqual([a['action'] for a in read(folder/'first'/'actions.json')],
+                         [a['action'] for a in read(folder/'replay'/'actions.json')])
         self.assertNotEqual(first['token'], replay['token'])
+        self.assertNotEqual(first['fixture']['installation_sha256'], replay['fixture']['installation_sha256'])
         self.assertEqual(len(read(folder / 'evidence.json')['bindings']), 22)
         self.assertEqual(pair_verify.verify(folder, console=True), 0)
         review.assert_called_once()

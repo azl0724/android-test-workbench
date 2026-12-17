@@ -168,10 +168,39 @@ class Console(ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), Handler)
         self.host = '127.0.0.1:%d' % self.server_port
 
+    def blocker(self):
+        # queue.work repeats this check under both leases. This read-only
+        # preflight prevents a known blocker from creating another task.
+        try:
+            folder = queue.unresolved(self.root)
+            if folder is None:
+                return None
+            task = record(folder, 'task.json')
+            if task.get('status') in ('running', 'starting', 'stopping') or task.get('checking'):
+                reason = 'running'
+            elif (task.get('cleanup') == 'unknown' or
+                  (folder.parent == self.folder and not queue.sessions_closed(folder))):
+                reason = 'cleanup'
+            elif task.get('restored', True) is not True:
+                reason = 'restore'
+            else:
+                reason = 'unknown'
+            # Never link an older workspace's task to a same-named console row.
+            key = folder.name
+            if not re.fullmatch(KEY, key) or task.get('key', task.get('id')) != key:
+                key = None
+            profile = task.get('profile')
+            if folder.parent != self.folder or profile not in ('paired', 'explore'):
+                profile, key = 'legacy', None
+            return dict(reason=reason, profile=profile, key=key)
+        except Exception:
+            return dict(reason='unknown', profile='legacy', key=None)
+
     def tasks(self):
         with self.guard:
             active = self.active
             messages = dict(self.messages)
+            blocker = None if active else self.blocker()
         rows = []
         if self.folder.is_dir() and not self.folder.is_symlink():
             for folder in self.folder.iterdir():
@@ -181,11 +210,11 @@ class Console(ThreadingHTTPServer):
                 if row:
                     key = row['key']
                     row.update(active=key == active, message=messages.get(key, ''),
-                               retryable=not active and row['status'] == 'queued'
+                               retryable=not active and not blocker and row['status'] == 'queued'
                                and bool(re.fullmatch(OWN, key)))
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
-        return dict(tasks=rows, active=active, deepseek=self.deepseek)
+        return dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
 
     def stop_exploration(self, key):
         with self.guard:
@@ -206,7 +235,7 @@ class Console(ThreadingHTTPServer):
         if consent and not self.deepseek:
             return None
         with self.guard:
-            if self.active or self.folder.is_symlink():
+            if self.active or self.folder.is_symlink() or self.blocker():
                 return None
             if retry:
                 if not re.fullmatch(OWN, retry):
@@ -220,12 +249,16 @@ class Console(ThreadingHTTPServer):
                 key = 'ex-' + secrets.token_hex(8)
                 if consent or (self.folder / key).exists():
                     return None
-                queue.enqueue(self.root, key, profile='explore', origin='console', package=package)
+                if queue.enqueue(self.root, key, profile='explore', origin='console',
+                                 package=package, require_idle=True) is None:
+                    return None
             else:
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
                     return None
-                task = queue.enqueue(self.root, key, profile='paired', origin='console')
+                task = queue.enqueue(self.root, key, profile='paired', origin='console', require_idle=True)
+                if task is None:
+                    return None
                 if self.deepseek and consent is not False:
                     policy = queue.review_record(task, automatic=consent is None)
                     queue.frozen(self.folder / key / CONSENT, policy)
@@ -356,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
-            return self.reply(409, dict(error='已有任务执行中或排队状态已变化。'))
+            return self.reply(409, dict(error='队列受阻或排队状态已变化，请核对前序任务。'))
         self.reply(202, dict(key=key))
 
     def do_GET(self):
