@@ -224,7 +224,7 @@ function render(){
    exploring?'':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
    t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
    '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
-   exploring?'填写已安装应用的包名，点击「开始探索」。':'确认操作范围后即可开始测试'
+   exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
  const retryTip=exploring?'核对前序任务已结束，输入与选中任务相同的包名后重试。':'请先确认前序任务已完成，再手动重试。'
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',

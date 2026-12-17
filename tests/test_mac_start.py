@@ -248,6 +248,16 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(self.host.history, before)
         self.assertEqual(self.record.read_bytes(), original)
 
+    def test_console_launch_instructions_require_no_checkbox(self):
+        with patch.object(m.subprocess, 'run') as opened, patch('builtins.input') as prompt, patch('builtins.print') as output:
+            m.interact()
+        opened.assert_called_once()
+        prompt.assert_called_once()
+        hint = output.call_args.args[0]
+        self.assertIn('填好包名后点「开始探索」', hint)
+        self.assertNotIn('确认', hint)
+        self.assertNotIn('勾选', hint)
+
     def test_preflight_on_desktop_does_not_switch_services_or_submit(self):
         m.atomic(self.root/'paths.json', b'{}')
         with patch.object(m, 'STORE', self.root), patch('builtins.input', return_value='4'), \

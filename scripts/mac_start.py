@@ -801,7 +801,7 @@ class Handoff:
 
 
 def interact():
-    print('配对测试可直接点开始，通用探索需确认只读范围。等任务及复核完成后关闭网页。')
+    print('通用探索填好包名后点「开始探索」，配对测试直接点「开始配对测试」。等任务及复核完成后关闭网页。')
     subprocess.run(['/usr/bin/open', f'http://127.0.0.1:{PORT["console"]}/'], check=True)
     input('确认没有其他使用者、网页已关闭后按回车归还服务：')
 
