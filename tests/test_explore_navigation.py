@@ -1,5 +1,6 @@
 """T002 navigation checks. Synthetic XML and a local transport stub only."""
 import base64
+from dataclasses import asdict
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from workbench.blind.device import Phone, W3C
 from workbench.blind.engine import Engine, UnknownAction, blank, feature_rows, seal
-from workbench.blind.screen import interpret, navigation_view
+from workbench.blind.screen import DRIFT_CATEGORIES, View, drift_categories, interpret, navigation_view
 
 
 PKG = 'org.example.reader'
@@ -23,6 +24,61 @@ def button(text, extra=''):
 
 def view(body):
     return navigation_view('<hierarchy>' + body + '</hierarchy>', PKG, PKG)
+
+
+class DriftCategories(unittest.TestCase):
+    def test_unchanged_normalized_state_and_geometry(self):
+        a = view(button('剩余 9 秒', 'bounds="[1,2][3,4]"'))
+        b = view(button('剩余 8 秒', 'bounds="[2,3][4,5]"'))
+        self.assertNotEqual(a.choices, b.choices)
+        self.assertEqual(drift_categories(a, b), ())
+        self.assertEqual(drift_categories(view(node('甲')), view(node('甲', 'bounds="[1,2][3,4]"'))), ())
+
+    def test_components_follow_normalized_state_inputs(self):
+        for before, after, expected in (
+            (node('甲') + node('乙'), node('甲', body=node('乙')), ('shape',)),
+            (node('甲'), node() + node('甲'), ('shape',)),
+            (node('甲', 'selected="true"') + node('乙', 'content-desc="内容"'),
+             node('乙', 'content-desc="内容"', body=node('甲', 'selected="true"')), ('shape',)),
+            (node('甲'), node('甲', 'checked="true"'), ('control',)),
+            (node('甲') + node(), node() + node('甲'), ('text',)),
+            (node('甲'), node('甲', 'content-desc="非类别"'), ('description',)),
+            (node('甲', 'resource-id="title"'), node('乙', 'resource-id="title"'), ('heading', 'text')),
+            (node('甲'), node('乙', 'content-desc="shape"'), ('text', 'description')),
+            (button('帮助'), button('关于'), ('text', 'policy')),
+            (node('', 'scrollable="true" class="ListView" index="1"'),
+             node('', 'scrollable="true" class="ListView" index="2"'), ('policy',)),
+            (node('甲', 'resource-id="title"') + button('帮助'),
+             node('乙', 'resource-id="title" selected="true" class="TextView"')
+             + button('关于', 'content-desc="注入内容"'),
+             ('shape', 'heading', 'control', 'text', 'description', 'policy')),
+        ):
+            with self.subTest(expected=expected):
+                a, b = view(before), view(after)
+                self.assertNotEqual(a.state, b.state)
+                self.assertEqual(drift_categories(a, b), expected)
+                self.assertEqual(drift_categories(b, a), expected)
+
+    def test_existing_view_and_serialization_contract(self):
+        self.assertEqual(DRIFT_CATEGORIES,
+                         ('shape', 'heading', 'control', 'text', 'description', 'policy', 'unknown'))
+        live = view(button('帮助'))
+        self.assertEqual((live.page, live.state),
+                         ('589c7c266ef426532cdc8b52', 'daa841dbaf77f806e2a4a3f4'))
+        data = asdict(live)
+        self.assertEqual(set(data), {'page', 'state', 'title', 'choices', 'barrier', 'notice'})
+        self.assertEqual(vars(live), data)
+        self.assertEqual(live.__getstate__(), data)
+        restored = View(**data)
+        self.assertEqual(live, restored)
+        self.assertEqual(repr(live), repr(restored))
+        self.assertEqual(drift_categories(live, restored), ())
+        self.assertEqual(drift_categories(restored, view(button('关于'))), ('unknown',))
+        self.assertEqual(drift_categories(live, view(node('请先登录'))), ('unknown',))
+        restored._drift_parts = {'injected': 'content'}
+        self.assertEqual(drift_categories(restored, view(button('关于'))), ('unknown',))
+        live.state = 'injected'
+        self.assertEqual(drift_categories(live, view(button('关于'))), ('unknown',))
 
 
 class ScreenPolicy(unittest.TestCase):
@@ -90,6 +146,7 @@ class ScreenPolicy(unittest.TestCase):
         baseline, shifted = screen(), screen(icon(154, 8), 11)
         self.assertEqual((baseline.page, baseline.state, baseline.choices),
                          (shifted.page, shifted.state, shifted.choices))
+        self.assertEqual(drift_categories(baseline, shifted), ())
         self.assertNotEqual(screen(icon(154, 8), 11, 0).page, screen(references=0).page)
         self.assertNotEqual(screen(icon(154, 8), 11, label='帮助中心').state, baseline.state)
         for edge in (icon(154, 11), icon(155, 8), icon(154, 8, selected='true'),
@@ -116,17 +173,24 @@ class ScreenPolicy(unittest.TestCase):
             phone.package = PKG
             original = '<hierarchy>' + node('倒计时 9 秒') + button('帮助') + '</hierarchy>'
             changed = original.replace('9 秒', '8 秒')
-            png = base64.b64encode(b'\x89PNG\r\n\x1a\nfixtureIEND').decode()
-            with patch.object(phone, 'front', return_value=PKG), \
-                    patch.object(phone, 'source', return_value=original) as source, \
-                    patch.object(phone, 'cmd', return_value=png) as command, \
+            png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII='
+            current = original
+
+            def command(method, suffix, body=None):
+                if (method, suffix) == ('GET', '/source'):
+                    return current
+                if (method, suffix) == ('GET', '/screenshot'):
+                    return png
+                self.assertEqual((method, suffix), ('POST', '/elements'))
+                return [{W3C: 'item'}]
+
+            with patch.object(phone, 'front', return_value=PKG), patch.object(phone, 'cmd', command), \
                     patch.object(phone, 'action') as action, patch('workbench.blind.device.time.sleep'):
                 observed, *_ = phone.observe()
                 self.assertEqual(observed, navigation_view(original, PKG, PKG))
-                command.return_value = [{W3C: 'item'}]
-                source.return_value = changed
+                current = changed
                 phone.operate(observed.choices[0], observed)
-                source.return_value = changed.replace('class="Button"', 'class="Button" checkable="true"')
+                current = changed.replace('class="Button"', 'class="Button" checkable="true"')
                 with self.assertRaises(RuntimeError):
                     phone.operate(observed.choices[0], observed)
                 action.assert_called_once()
@@ -227,7 +291,7 @@ class CaptureScope(unittest.TestCase):
             run = blank()
             folder = Path(temp)
             with (patch.object(phone, 'front', return_value='org.other'),
-                  patch.object(phone, 'source', wraps=phone.source) as source, patch.object(phone, 'cmd') as cmd,
+                  patch.object(phone, '_scoped_source', wraps=phone._scoped_source) as source, patch.object(phone, 'cmd') as cmd,
                   patch.object(phone, 'start') as launch, patch('workbench.blind.device.time.sleep')):
                 with self.assertRaises(OutsideTarget):
                     Engine(folder, run, phone, lambda: None).discover()

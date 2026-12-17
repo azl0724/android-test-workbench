@@ -55,12 +55,45 @@ def signature(data):
 
 @dataclass
 class View:
+    # Leave the dataclass fields, vars(), equality and representation unchanged.
+    # Only live navigation observations have the extra slot.
+    __slots__ = ('__dict__', '__weakref__', '_drift_parts')
+
     page: str
     state: str
     title: str
     choices: list
     barrier: str = ''
     notice: str = ''
+
+    def __getstate__(self):
+        return vars(self).copy()
+
+
+DRIFT_CATEGORIES = ('shape', 'heading', 'control', 'text', 'description', 'policy', 'unknown')
+
+
+def drift_categories(before, after):
+    """Compare ordered state components, never return labels or identifiers.
+
+    A changed component is not necessarily the cause of a transition. Adding
+    a node, for example, also changes the lengths of the per-node vectors.
+    Archived, blocked and non-navigation views lack the full comparison data.
+    """
+    if before.state == after.state:
+        return ()
+    left = getattr(before, '_drift_parts', None)
+    right = getattr(after, '_drift_parts', None)
+    categories = DRIFT_CATEGORIES[:-1]
+    for view, parts in ((before, left), (after, right)):
+        if not (type(parts) is tuple and len(parts) == 2 + len(categories)
+                and all(type(part) is str for part in parts) and parts[0] == view.state):
+            return ('unknown',)
+    # The ordered parent vector also encodes the number of nodes. When
+    # positions no longer line up, do not attribute shifts to per-node fields.
+    aligned = left[1] == right[1]
+    return tuple(label for label, a, b in zip(categories, left[2:], right[2:])
+                 if a != b and (aligned or label in ('shape', 'heading', 'policy'))) or ('unknown',)
 
 
 def label_of(node):
@@ -188,7 +221,8 @@ def interpret(xml, package, front, *, navigation=False):
         flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(identity, flags)]
         names = [tuple(normalize(n.get(k, '').strip()) for k in ('text', 'content-desc'))
                  if n.get('password') != 'true' else () for n in identity]
-    page = signature([shape, [normalize(h) for h in headings[:1]]])
+    heading = [normalize(h) for h in headings[:1]]
+    page = signature([shape, heading])
     state = signature([page, flags, names])
     combined = ' '.join(labels)
     notice = next((s[:90] for s in labels if NOTICE.search(s)), '')
@@ -293,4 +327,12 @@ def interpret(xml, package, front, *, navigation=False):
             policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')),
                            item.get('container'), item['reason']))
         state = signature([state, policy])
-    return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)
+    view = View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)
+    if navigation:
+        # Split the normalized label pairs without dropping node positions.
+        # Keep no extra raw UI content, even for controls omitted by deduplication.
+        view._drift_parts = (state, signature([row[-1] for row in shape]),
+                             signature(shape), signature(heading), signature(flags),
+                             signature([pair[0] for pair in names]),
+                             signature([pair[1] for pair in names]), signature(policy))
+    return view

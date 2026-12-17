@@ -44,7 +44,7 @@ class ConsoleTests(unittest.TestCase):
             body = json.dumps(dict(deputyConsent=consent))
         return json.loads(self.request(path, expected, 'POST', body=body, **headers))
 
-    def enqueue(self, root, key, profile, origin='cli'):
+    def enqueue(self, root, key, profile, origin='cli', *, require_idle=False):
         folder = root / 'clone-v1' / key
         folder.mkdir(parents=True)
         task = dict(key=key, profile=profile, status='queued', queued=123,
@@ -57,8 +57,24 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.6', page)
+        self.assertIn('0.3.0-preview.14', page)
         self.assertNotIn('__TOKEN__', page)
+        self.assertNotIn('id="consent"', page)
+        self.assertNotIn("$('consent')", page)
+        self.assertNotIn('<input', page.split('id="pairedForm">', 1)[1].split('</div>', 1)[0])
+        for name in ('exploreScope', 'exploreCapture', 'exploreStart'):
+            self.assertIn(f'id="{name}"', page)
+        self.assertIn('aria-describedby="exploreScope exploreCapture"', page)
+        self.assertIn("JSON.stringify({package:packageName()})", page)
+        for retired in ('checkbox', 'exploreConsent', 'resetExploreConsent', '确认授权', '授权确认'):
+            self.assertNotIn(retired, page)
+        self.assertNotRegex(page, r'''(?i)\bconsent["']?\s*[:=]''')
+        self.assertNotRegex(page, r'\bconfirm\s*\(')
+        self.assertIn('aria-describedby="pairScope pairCapture"', page)
+        self.assertNotIn('deputyConsent', page)
+        self.assertNotIn('id="scope"', page)
+        self.assertNotIn('付费复核', page)
+        self.assertTrue(json.loads(self.request('/api/tasks'))['deepseek'])
         self.assertEqual(json.loads(self.request('/api/tasks'))['tasks'], [])
         self.request('/', 403, Host='other.example')
         self.request('/api/tasks', 403, Origin='null')
@@ -90,7 +106,9 @@ class ConsoleTests(unittest.TestCase):
                 self.assertTrue(entered.wait(2))
                 self.post('/api/start', 409)
                 self.post(retry, 409)
-                self.assertEqual(json.loads(self.request('/api/tasks'))['active'], key)
+                data = json.loads(self.request('/api/tasks'))
+                self.assertEqual(data['active'], key)
+                self.assertIsNone(data['blocker'])
             finally:
                 release.set()
                 self.server.worker.join(3)
@@ -102,12 +120,84 @@ class ConsoleTests(unittest.TestCase):
             self.server.worker.join(3)
             self.assertEqual(work.call_count, 2)
             work.assert_called_with(self.root, only=key)
-            enqueue.assert_called_once_with(self.root, key, profile='paired', origin='console')
+            enqueue.assert_called_once_with(self.root, key, profile='paired', origin='console', require_idle=True)
             for status in ('running', 'verified', 'blocked', 'failed'):
                 (self.server.folder / key / 'task.json').write_text(json.dumps(
                     dict(key=key, profile='paired', status=status)))
                 self.post(retry, 409)
             self.assertEqual(work.call_count, 2)
+
+    def test_unresolved_history_blocks_both_modes_and_retries(self):
+        paired = 'ui-' + '1' * 16
+        explore = 'ex-' + '2' * 16
+        self.enqueue(self.root, paired, 'paired', 'console')
+        console.queue.enqueue(self.root, explore, profile='explore', origin='console', package='org.app')
+        key = 'ex-' + '3' * 16
+        task = console.queue.enqueue(self.root, key, profile='explore', origin='console', package='org.app')
+        path = self.server.folder / key / 'task.json'
+        def state():
+            return json.loads(self.request('/api/tasks'))
+        self.assertIsNone(state()['blocker'])
+        with patch.object(console.queue, 'enqueue') as enqueue, patch.object(console.queue, 'work') as work, \
+                patch('workbench.clone.deputy.dispatch') as dispatch:
+            for change, reason in (
+                    (dict(status='blocked', restored=False, cleanup='unknown'), 'cleanup'),
+                    (dict(status='failed', restored=False), 'restore'),
+                    (dict(status='running'), 'running'), (dict(status='starting'), 'running'),
+                    (dict(status='stopping'), 'running'), (dict(status='blocked', checking=True), 'running')):
+                with self.subTest(change=change):
+                    path.write_text(json.dumps({**task, **change}))
+                    before = {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+                    data = state()
+                    self.assertEqual(data['blocker'], dict(profile='explore', key=key, reason=reason))
+                    self.assertFalse(any(t['retryable'] for t in data['tasks']))
+                    self.post('/api/start', 409)
+                    self.explore(expected=409)
+                    for queued in (paired, explore):
+                        self.post('/api/retry/' + queued, 409)
+                    self.assertEqual(before, {p:p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
+            enqueue.assert_not_called()
+            work.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertIsNone(self.server.worker)
+        path.write_text(json.dumps(dict(task, status='blocked', restored=True, cleanup='confirmed')))
+        data = state()
+        self.assertIsNone(data['blocker'])
+        self.assertEqual({t['key'] for t in data['tasks'] if t['retryable']}, {paired, explore})
+
+    def test_legacy_blocker_and_unknown_scan_are_private(self):
+        folder = self.root / 'exploration' / 'private.path'
+        folder.mkdir(parents=True)
+        (folder / 'task.json').write_text(json.dumps(dict(status='running', id=folder.name, error='private')))
+        data = json.loads(self.request('/api/tasks'))
+        self.assertEqual(data['blocker'], dict(reason='running', profile='legacy', key=None))
+        self.assertEqual(data['tasks'], [])
+        with patch.object(console.queue, 'unresolved', side_effect=ValueError('private.path')):
+            data = json.loads(self.request('/api/tasks'))
+            self.assertEqual(data['blocker'], dict(reason='unknown', profile='legacy', key=None))
+            self.post('/api/start', 409)
+            self.explore(expected=409)
+            self.assertFalse(self.server.folder.exists())
+
+    def test_activation_only_requires_verified_exception(self):
+        task = self.enqueue(self.root, 'old', 'paired')
+        task.update(status='blocked', restored=False, cleanup='confirmed')
+        (self.server.folder / 'old' / 'task.json').write_text(json.dumps(task))
+        self.assertEqual(self.server.tasks()['blocker']['reason'], 'restore')
+        with patch.object(console.queue.idle_evidence, 'no_change', return_value=True):
+            data = self.server.tasks()
+            self.assertTrue(data['tasks'][0]['activation_only'])
+            self.assertIsNone(data['blocker'])
+
+    def test_history_changes_before_lock(self):
+        for request in (lambda: self.post('/api/start', 409), lambda: self.explore(expected=409)):
+            with patch.object(console.queue, 'unresolved', side_effect=[None, self.root / 'old']) as scan, \
+                    patch.object(console.queue, 'frozen') as frozen:
+                request()
+                self.assertEqual(scan.call_count, 2)
+                frozen.assert_not_called()
+                self.assertIsNone(self.server.worker)
+                self.assertFalse(any(self.server.folder.glob('*/task.json')))
 
     def test_history_and_evidence(self):
         key = 'run-1'
@@ -156,6 +246,7 @@ class ConsoleTests(unittest.TestCase):
 
     @patch('workbench.clone.deputy.dispatch')
     def test_disabled_and_old_queue_do_not_dispatch(self, dispatch):
+        self.server.deepseek = False
         self.assertFalse(json.loads(self.request('/api/tasks'))['deepseek'])
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=self.finish):
@@ -168,9 +259,8 @@ class ConsoleTests(unittest.TestCase):
             self.post('/api/start', 400, 1)
             self.post('/api/start', 400, 'true')
             self.post('/api/retry/' + key, 400, True)
-            for consent in (None, False):
-                folder = self.submit_and_wait(consent=consent)
-                self.assertFalse((folder / console.CONSENT).exists())
+            folder = self.submit_and_wait(consent=False)
+            self.assertFalse((folder / console.CONSENT).exists())
             self.submit_and_wait('/api/retry/' + key)
             self.request('/api/tasks')
             dispatch.assert_not_called()
@@ -194,7 +284,10 @@ class ConsoleTests(unittest.TestCase):
         dispatch.side_effect = review
         with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
                 patch.object(console.queue, 'work', side_effect=BlockingIOError) as work:
-            folder = self.submit_and_wait(consent=True)
+            folder = self.submit_and_wait()
+            self.assertEqual(console.record(folder, console.CONSENT), dict(
+                key=folder.name, submission_sha256='a' * 64,
+                source='paired-default', review='codex-deputy-v1'))
             self.assertTrue(json.loads(self.request('/api/tasks'))['tasks'][0]['review_consent'])
             dispatch.assert_not_called()
             work.side_effect = self.finish
@@ -237,27 +330,75 @@ class ConsoleTests(unittest.TestCase):
             self.assertNotIn('private', row['message'])
         dispatch.assert_called_once_with(folder)
 
+    def test_cli_defaults_and_explicit_shutdown(self):
+        for args, environment, expected in [
+                ([], {}, True), (['--no-deepseek'], {}, False),
+                ([], {'ATW_DEEPSEEK': '0'}, False),
+                (['--deepseek'], {'ATW_DEEPSEEK': '0'}, True)]:
+            with self.subTest(args=args, env=environment), patch.dict(console.os.environ, environment, clear=True), \
+                    patch.object(console, 'Console') as server, patch.object(console.os, 'umask'):
+                server.return_value.__enter__.return_value.host = 'localhost'
+                self.assertEqual(console.main(['--root', str(self.root), '--no-open', *args]), 0)
+                self.assertIs(server.call_args.kwargs['deepseek'], expected)
+
+    @patch('workbench.clone.deputy.dispatch')
+    def test_changed_review_record_does_not_dispatch_on_retry(self, dispatch):
+        with patch.object(console.queue, 'enqueue', side_effect=self.enqueue), \
+                patch.object(console.queue, 'work', side_effect=BlockingIOError) as work:
+            folder = self.submit_and_wait()
+            path = folder / console.CONSENT
+            original = path.read_bytes()
+            for wrong in (original.replace(b'paired-default', b'unknown'),
+                          original.replace(b'"source":', b'"source":0,"source":'),
+                          original.replace(b'a' * 64, b'b' * 64)):
+                path.chmod(0o600)
+                path.write_bytes(wrong)
+                self.assertFalse(console.opted_in(folder, console.record(folder, 'task.json')))
+            work.side_effect = self.finish
+            self.submit_and_wait('/api/retry/' + folder.name)
+        dispatch.assert_not_called()
+
     def test_requires_original_root(self):
         with self.assertRaises(ValueError):
             console.Console(self.root / 'device.lock')
 
     def explore(self, package='com.example.demo', expected=202, raw=None):
         headers = dict(self.write_headers, **{'Content-Type': 'application/json'})
-        body = json.dumps(dict(package=package, consent=True)) if raw is None else raw
+        body = json.dumps(dict(package=package)) if raw is None else raw
         return json.loads(self.request('/api/explore', expected, 'POST', body, **headers))
 
-    def test_explore_requires_only_target_and_fresh_consent(self):
-        for body in ['{}', 'null', '[]', '{"package":"com.app","consent":1}',
+    def test_explore_rejects_ambiguous_or_unauthorized_requests(self):
+        for body in ['', '{', '{}', 'null', '[]', '"org.app"', '[["package","org.app"]]',
+                     '[{"package":"org.app"}]', '{"package":"com.app","consent":1}',
+                     '{"package":"org.app","consent":null}', '{"package":"org.app","consent":"true"}',
+                     '{"package":"org.app","package":"org.app"}', '{"consent":true}',
+                     '{"package":"org.app","consent":true,"consent":true}',
+                     '{"package":"org.app","deputyConsent":true}', '{"package":"org.app","flow":"a"}',
                      '{"consent":true,"package":"org.app","flow":"a"}',
                      '{"package":"org.app","consent":true,"consent":false}',
                      '{"package":"org.app","consent":true,"deputyConsent":true}',
-                     '{"package":"org.app","consent":false}', '{"package":"org.app"}']:
-            self.explore(expected=400, raw=body)
+                     '{"package":"org.app","consent":false}']:
+            with self.subTest(body=body):
+                self.explore(expected=400, raw=body)
         for invalid in ('', 'org', 'org..app', 'com.example/Name', 'org.app\n', 22, 'org.'+'x'*253):
             self.explore(invalid, 400)
-        self.request('/api/explore', 403, 'POST', body=b'{}')
+        body = '{"package":"org.app"}'
+        self.request('/api/explore', 400, 'POST', body, **self.write_headers)
+        for headers in ({}, {'Origin': self.write_headers['Origin']},
+                        {'X-Console-Token': self.server.token},
+                        dict(self.write_headers, Origin='https://other.example'),
+                        dict(self.write_headers, Host='other.example'),
+                        {**self.write_headers, 'Sec-Fetch-Site': 'cross-site'}):
+            self.request('/api/explore', 403, 'POST', body, **{'Content-Type': 'application/json', **headers})
         self.post('/api/stop/ui-'+'a'*16, 404)
         self.assertFalse(self.server.folder.exists())
+
+    def test_explore_accepts_package_or_legacy_true_without_review(self):
+        with patch.object(self.server, 'submit', return_value='ex-' + 'a' * 16) as submit:
+            for body in ('{"package":"org.app"}', '{"consent":true,"package":"org.app"}'):
+                self.explore(raw=body)
+                submit.assert_called_once_with(None, None, package='org.app')
+                submit.reset_mock()
 
     @patch('workbench.clone.deputy.dispatch')
     def test_explore_not_enrolled_and_reports(self, dispatch):

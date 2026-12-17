@@ -1,5 +1,6 @@
 """One local queue for read-only discovery and paired Clone App runs."""
 import argparse
+from datetime import datetime
 from hashlib import sha256
 import json
 import os
@@ -62,11 +63,10 @@ CONSENT = 'deputy-consent.json'
 
 
 def opted_in(folder, task):
-    consent = record(folder, CONSENT)
-    return (task.get('origin') == 'console' and task.get('key') == folder.name
-            and task.get('profile') == 'paired' and bool(task.get('submission_sha256'))
-            and consent == dict(key=folder.name, submission_sha256=task['submission_sha256'],
-                                review='codex-deputy-v1', explicit=True))
+    try:
+        return task.get('key') == folder.name and queue.matches_review(task, read_file(folder, CONSENT))
+    except (OSError, ValueError):
+        return False
 
 
 def checked_receipt(folder, active):
@@ -85,6 +85,107 @@ def checked_receipt(folder, active):
         return {k: receipt[k] for k in ('status', 'error', 'http_status', 'started', 'ended',
                                         'assignment', 'elapsed_ms') if k in receipt}
     return dict(status='invalid')
+
+
+def metric(value, limit=10**8):
+    return value if type(value) is int and 0 <= value <= limit else None
+
+
+def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=None, minimum_met=False):
+    """Build a download from fixed labels and counts only. Never copy task text."""
+    from .blind.device import CAPTURE_REASONS
+    from .blind.engine import feature_rows
+
+    explore = run is not None
+    outcomes = ({'completed': '导航达标', 'failed': '导航复测失败',
+                 'insufficient': '导航证据不足', 'stopped': '已停止'} if explore else
+                {'verified': '原记录已验证', 'failed': '任务失败'})
+    outcomes['blocked'] = '受阻或证据不足'
+    status = task.get('status')
+    if not isinstance(status, str) or status not in outcomes:
+        return None
+    elapsed = None
+    try:
+        delta = datetime.fromisoformat(task['ended']) - datetime.fromisoformat(task['started'])
+        elapsed = metric(round(delta.total_seconds() * 1000), 10**12)
+    except (KeyError, TypeError, ValueError):
+        pass
+    summary = {'任务': {'模式': '通用探索' if explore else '双轮配对',
+                      '运行结果': outcomes[status], '运行毫秒': elapsed,
+                      '费用': None, '人工干预次数': None}}
+    issues = {'已证实缺陷数': None}
+    if explore:
+        if status == 'completed' and not (minimum_met and not progress['failed']
+                and task.get('cleanup') == 'confirmed' and metric(task.get('exit_code')) == 0):
+            summary['任务']['运行结果'] = '导航记录待核对'
+        if not run:
+            summary['导航覆盖'] = {'可用记录': '缺失'}
+        else:
+            rows = feature_rows(run)
+            covered = sum(r['status'] in ('observed', 'cycle', 'unchanged') for r in rows)
+            code = run.get('capture_code')
+            if isinstance(code, str) and code in CAPTURE_REASONS:
+                issues['采集异常'] = CAPTURE_REASONS[code]
+            summary['导航覆盖'] = {
+                '已探索入口': covered, '发现入口': len(rows),
+                '入口覆盖率': f'{covered/len(rows):.1%}' if rows else None,
+                '复测一致占全部入口': f"{progress['matched']/len(rows):.1%}" if rows else None,
+                '最深层级': metric(progress['depth']), '复测一致': progress['matched'],
+                '未覆盖（含受阻）': progress['uncovered']}
+            issues.update({'导航复测差异': progress['failed'],
+                           '探索受阻': sum(r['status'] == 'blocked' for r in rows),
+                           '复测受阻': sum(r.get('replay', {}).get('status') == 'blocked'
+                                      for r in rows)})
+        issues['业务判断'] = '未验证，导航差异需另行核查'
+        summary['模型复核'] = {'状态': '探索不调用模型'}
+    else:
+        from .clone.assessment import STEPS
+        # A progress file is an unsealed hint. Cross-check explicit observations
+        # before reporting a business pass or a suspected defect.
+        rows = {r['id']: r for r in cases if isinstance(r, dict) and r.get('id') in STEPS
+                } if isinstance(cases, list) else {}
+        complete = len(rows) == len(STEPS) == len(cases or [])
+        failure = False
+        for stage, title in [('first', '首轮'), ('replay', '独立复测')]:
+            steps = (progress.get('steps') or {}).get(stage)
+            steps = steps if isinstance(steps, dict) else {}
+            states = [steps.get(k) for k in STEPS if steps.get(k) in ('passed', 'blocked', 'failed')]
+            complete &= (len(steps) == len(STEPS) == states.count('passed')
+                         and metric(progress['counts'][stage]) == len(STEPS))
+            for key in STEPS:
+                row = rows.get(key, {})
+                observation = row.get(stage)
+                passed = observation.get('passed') if isinstance(observation, dict) else None
+                complete &= row.get('status') == 'verified' and passed is True
+                failure |= (steps.get(key) == 'failed' and row.get('status') == 'failed'
+                            and passed is False)
+            summary[title] = {'计划步骤': 11, '通过': states.count('passed') if states else None,
+                              '失败': states.count('failed') if states else None,
+                              '受阻': states.count('blocked') if states else None,
+                              '首个异常步骤': next((k for k in STEPS
+                                                  if steps.get(k) in ('failed', 'blocked')), None)}
+        failed = status == 'failed' and metric(task.get('exit_code')) == 1 and failure
+        verified = (status == 'verified' and metric(task.get('exit_code')) == 0 and complete
+                    and task.get('cleanup') == 'confirmed' and task.get('restored') is True
+                    and progress.get('state') == 'passed')
+        if status == 'verified' and not verified:
+            summary['任务']['运行结果'] = '双轮记录待核对'
+        issues['业务判断'] = ('明确断言失败，疑似缺陷待核实' if failed else
+                          '双轮通过' if verified else '证据不足，无法判定')
+        d = receipt or {}
+        states = {'pending': '待复核', 'running': '复核中', 'completed': '已返回',
+                  'blocked': '复核受阻', 'invalid': '回执无效', 'unknown': '调用结果未知'}
+        review = {'状态': states.get(d.get('status'), '暂无回执' if consent else '未启用')}
+        review['耗时毫秒'] = metric(d.get('elapsed_ms'))
+        if d.get('status') == 'completed':
+            checks = {'consistent': '一致', 'unreconciled': '分项与总量不符'}
+            review['用量核对'] = checks.get(d.get('usage_check'), '未知')
+            for key, title in [('prompt', '输入'), ('completion', '输出'), ('cache_read', '缓存读'),
+                               ('cache_write', '缓存写'), ('total', '总计')]:
+                review[title + ' token'] = metric(d.get('usage', {}).get(key + '_tokens'))
+        summary['模型复核'] = review
+    summary['问题'] = issues
+    return summary
 
 
 def exploration_snapshot(folder, task):
@@ -116,6 +217,7 @@ def exploration_snapshot(folder, task):
     artifacts = [n for n in DISCOVERY_EXPORTS if n in names and n in task.get('artifacts', {})
                  and result['status'] in ('completed', 'failed', 'insufficient', 'blocked', 'stopped')]
     return dict(result, key=folder.name, package=task['package'], checking=checking,
+                run_summary=run_summary(result, progress, run=run, minimum_met=counts.get('minimum_met')),
                 progress=progress, frames=frames, artifacts=artifacts,
                 error=task.get('error') or '', review_consent=False, deputy={})
 
@@ -148,13 +250,18 @@ def snapshot(folder, active=False):
     receipt = checked_receipt(folder, active) if task.get('status') in TERMINAL else {}
     if task.get('restored') is False and task.get('status') == 'blocked':
         result['activation_only'] = queue.idle_evidence.no_change(folder)
-    return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
+        if task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11':
+            result['reconciled'] = queue.idle_evidence.reconciled(folder)
+    consent = opted_in(folder, task)
+    cases = record(folder, 'cases.json').get('cases') if task.get('status') in ('verified','failed') else None
+    return dict(result, deputy=receipt, review_consent=consent,
+                run_summary=run_summary(result, progress, receipt=receipt, consent=consent, cases=cases),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, root, port=0, *, deepseek=False):
+    def __init__(self, root, port=0, *, deepseek=True):
         self.deepseek = deepseek
         self.root = Path(root).resolve(strict=True)
         lock = self.root / 'device.lock'
@@ -169,10 +276,39 @@ class Console(ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), Handler)
         self.host = '127.0.0.1:%d' % self.server_port
 
+    def blocker(self):
+        # queue.work repeats this check under both leases. This read-only
+        # preflight prevents a known blocker from creating another task.
+        try:
+            folder = queue.unresolved(self.root)
+            if folder is None:
+                return None
+            task = record(folder, 'task.json')
+            if task.get('status') in ('running', 'starting', 'stopping') or task.get('checking'):
+                reason = 'running'
+            elif (task.get('cleanup') == 'unknown' or
+                  (folder.parent == self.folder and not queue.sessions_closed(folder))):
+                reason = 'cleanup'
+            elif task.get('restored', True) is not True:
+                reason = 'restore'
+            else:
+                reason = 'unknown'
+            # Never link an older workspace's task to a same-named console row.
+            key = folder.name
+            if not re.fullmatch(KEY, key) or task.get('key', task.get('id')) != key:
+                key = None
+            profile = task.get('profile')
+            if folder.parent != self.folder or profile not in ('paired', 'explore'):
+                profile, key = 'legacy', None
+            return dict(reason=reason, profile=profile, key=key)
+        except Exception:
+            return dict(reason='unknown', profile='legacy', key=None)
+
     def tasks(self):
         with self.guard:
             active = self.active
             messages = dict(self.messages)
+            blocker = None if active else self.blocker()
         rows = []
         if self.folder.is_dir() and not self.folder.is_symlink():
             for folder in self.folder.iterdir():
@@ -182,11 +318,11 @@ class Console(ThreadingHTTPServer):
                 if row:
                     key = row['key']
                     row.update(active=key == active, message=messages.get(key, ''),
-                               retryable=not active and row['status'] == 'queued'
+                               retryable=not active and not blocker and row['status'] == 'queued'
                                and bool(re.fullmatch(OWN, key)))
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
-        return dict(tasks=rows, active=active, deepseek=self.deepseek)
+        return dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
 
     def stop_exploration(self, key):
         with self.guard:
@@ -200,11 +336,14 @@ class Console(ThreadingHTTPServer):
                 pass
             return True
 
-    def submit(self, retry, consent=False, *, package=None):
-        if consent and (retry or not self.deepseek):
+    def submit(self, retry, consent=None, *, package=None):
+        # An omitted preference uses the server default on new paired tasks only.
+        if consent is not None and (type(consent) is not bool or retry or package is not None):
+            return None
+        if consent and not self.deepseek:
             return None
         with self.guard:
-            if self.active or self.folder.is_symlink():
+            if self.active or self.folder.is_symlink() or self.blocker():
                 return None
             if retry:
                 if not re.fullmatch(OWN, retry):
@@ -218,17 +357,19 @@ class Console(ThreadingHTTPServer):
                 key = 'ex-' + secrets.token_hex(8)
                 if consent or (self.folder / key).exists():
                     return None
-                queue.enqueue(self.root, key, profile='explore', origin='console', package=package)
+                if queue.enqueue(self.root, key, profile='explore', origin='console',
+                                 package=package, require_idle=True) is None:
+                    return None
             else:
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
                     return None
-                task = queue.enqueue(self.root, key, profile='paired', origin='console')
-                if consent is True:
-                    # Bind consent to this immutable submission, never to a later page load.
-                    queue.frozen(self.folder / key / CONSENT, dict(
-                        key=key, submission_sha256=task['submission_sha256'],
-                        review='codex-deputy-v1', explicit=True))
+                task = queue.enqueue(self.root, key, profile='paired', origin='console', require_idle=True)
+                if task is None:
+                    return None
+                if self.deepseek and consent is not False:
+                    policy = queue.review_record(task, automatic=consent is None)
+                    queue.frozen(self.folder / key / CONSENT, policy)
             self.active = key
             self.messages.pop(key, None)
             self.worker = threading.Thread(target=self.run_task, args=(key,), daemon=False)
@@ -315,18 +456,23 @@ class Handler(BaseHTTPRequestHandler):
             if len(lengths) != 1 or not re.fullmatch('[0-9]{1,3}', lengths[0]) or 'Transfer-Encoding' in self.headers:
                 raise ValueError
             length = int(lengths[0])
-            consent = False
+            consent = None
             package = None
             if explore:
                 if not length or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
-                if (not isinstance(fields, list) or len(fields) != 2 or
+                if (not isinstance(fields, list) or len(fields) not in (1, 2) or
                         not all(isinstance(pair, tuple) for pair in fields)):
                     raise ValueError
                 body = dict(fields)
+                # Older pages included an explicit true. Do not accept a refusal,
+                # a duplicate key, or any option outside this endpoint's schema.
+                if (len(body) != len(fields) or set(body) - {'package', 'consent'}
+                        or body.get('consent', True) is not True):
+                    raise ValueError
                 package = body.get('package')
-                if (body.get('consent') is not True or not isinstance(package, str)
+                if (not isinstance(package, str)
                         or len(package) > 255 or not re.fullmatch(PACKAGE, package)):
                     raise ValueError
             elif length:
@@ -339,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
                 if type(consent) is not bool:
                     raise ValueError
         except (ValueError, TypeError, RecursionError):
-            return self.reply(400, dict(error='请核对包名与本次授权。' if explore else '请核对本次操作选项。'))
+            return self.reply(400, dict(error='请核对包名和请求格式。' if explore else '请核对本次操作选项。'))
         if consent and not self.server.deepseek:
             return self.reply(403, dict(error='复核服务未启用。'))
         try:
@@ -351,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
-            return self.reply(409, dict(error='已有任务执行中或排队状态已变化。'))
+            return self.reply(409, dict(error='队列受阻或排队状态已变化，请核对前序任务。'))
         self.reply(202, dict(key=key))
 
     def do_GET(self):
@@ -406,8 +552,9 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')
-    parser.add_argument('--deepseek', action='store_true', default=os.getenv('ATW_DEEPSEEK') == '1',
-                        help='提供可选的 DeepSeek 复核，每次新提交须单独授权，可能产生费用')
+    parser.add_argument('--deepseek', action=argparse.BooleanOptionalAction,
+                        default=os.getenv('ATW_DEEPSEEK', '1') == '1',
+                        help='新配对任务默认自动复核一次，可能产生费用。可用 --no-deepseek 关闭')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:

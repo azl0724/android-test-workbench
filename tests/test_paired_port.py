@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
@@ -13,6 +14,20 @@ TOKEN = 'ATW' + 'a' * 16
 NAME = pp.LABEL + '(1)'
 OLD_LABEL = 'ATW Probe'
 OLD_PACKAGE = 'dev.workbench.fixture.cloneprobe'
+
+
+TIMEOUT = ("500 unknown error: Could not retrieve the currently focused package and activity. "
+           "Original error: Error executing adbExec. Original error: "
+           "'Command '/test/adb -P 5037 -s synthetic shell dumpsys window displays' "
+           "timed out after 20000ms'. Try to increase the 20000ms adb execution "
+           "timeout represented by 'adbExecTimeout' capability")
+
+
+def diagnostic(text=TIMEOUT):
+    prefix = '500 unknown error: '
+    if not text.startswith(prefix):
+        return pp.RemoteError(text)
+    return pp.RemoteError.from_response(500, {'error':'unknown error', 'message':text[len(prefix):]})
 
 
 def node(key='', text='', *children, role='TextView', enabled=True, package=pp.HOST):
@@ -407,6 +422,168 @@ class PairedTests(unittest.TestCase):
         points['delete_menu'] = points['delete_dialog']
         with self.assertRaises((ValueError, RuntimeError)):
             pair_verify._action_chain(actions, points, times)
+
+    def saved_port(self, fronts, sources):
+        self.enterContext(patch.dict(os.environ, AT01_ADB='/test/adb', ANDROID_HOME='', ANDROID_SDK_ROOT=''))
+        phone = Mock(details={'session_alias': 'synthetic'}, serial='synthetic')
+        phone.front.side_effect = fronts
+        phone.source.side_effect = sources
+        port = pp.PairedPort(phone, None, Mock())
+        port.view = SimpleNamespace(front=pp.HOST, xml='saved')
+        port.op, port._saved, port._owned = 'back', True, True
+        port.proof = dict(name='sample', xml='a'*64, png='b'*64)
+        port._sample = Mock()
+        return port
+
+    def test_transient_foreground_timeout_rechecks_before_single_back(self):
+        h = pp.HOST
+        error = diagnostic()
+        for fronts, sources in (([error,h,h], ['saved']), ([h,error,h,h], ['saved','saved'])):
+            with self.subTest(count=len(fronts)):
+                port = self.saved_port(fronts, sources)
+                port._return()
+                port.fixture.check.assert_called_once()
+                self.assertEqual(port.phone.source.call_count, len(sources))
+                self.assertEqual(port.phone.front.call_count, len(fronts))
+                port.phone.action.assert_called_once_with('back', '/back', {})
+                port._sample.assert_called_once()
+                self.assertEqual(port.witnesses, dict(return_recheck=port.proof))
+
+    def test_foreground_wire_format(self):
+        # Exercise the actual HTTP decoding, 420-character limit, guard
+        # and command ordering. Only the loopback connection is mocked.
+        from workbench.blind import device
+        import json
+
+        def response(status, value):
+            reply = Mock(status=status)
+            reply.read.return_value = json.dumps({'value':value}).encode()
+            return reply
+
+        prefix = '500 unknown error: '
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            adb = base/'host'/'adb'
+            sdk = base/'sdk'
+            sdk_adb = sdk/'platform-tools'/'adb'
+            adb.parent.mkdir()
+            sdk_adb.parent.mkdir(parents=True)
+            adb.write_bytes(b'fake')
+            sdk_adb.write_bytes(b'separate fixture')
+            detail = TIMEOUT[len(prefix):].replace('/test/adb', str(sdk_adb)).replace(
+                'synthetic', r'demo\:1234')
+            for status, kind, text, accept in (
+                    (500, 'unknown error', detail, True),
+                    (500, 'unknown error', detail.replace('1234', '1235'), False),
+                    (500, 'unknown error', detail.replace(r'\:', r'\\:'), False),
+                    (500, 'unknown error', detail + ' ', False),
+                    (500, 'invalid session id', detail, False),
+                    # The rendered string is identical but the error field is not.
+                    (500, 'unknown error: '+detail.split(': ', 1)[0], detail.split(': ', 1)[1], False),
+                    (404, 'unknown error', detail, False)):
+                with self.subTest(status=status, kind=kind, accept=accept), patch.dict(
+                        os.environ, AT01_ADB=str(adb), ANDROID_HOME=str(sdk),
+                        ANDROID_SDK_ROOT=str(sdk)), patch.object(device.http.client, 'HTTPConnection') as http:
+                    phone = device.Phone(base)
+                    phone.details = dict(session_alias='synthetic')
+                    phone.route, phone.serial = '/session/example', 'demo:1234'
+                    port = pp.PairedPort(phone, None, Mock())
+                    port.view = SimpleNamespace(front=pp.HOST, xml='<hierarchy/>')
+                    port.op, port._saved, port._owned = 'back', True, True
+                    port.proof = dict(name='sample', xml='a'*64, png='b'*64)
+                    port._sample = Mock()
+                    conn = http.return_value
+                    conn.getresponse.side_effect = [
+                        response(status, dict(error=kind, message=text)),
+                        response(200, pp.HOST), response(200, port.view.xml),
+                        response(200, pp.HOST), response(200, None)]
+                    expected = [('GET', '/appium/device/current_package')]
+                    if accept:
+                        port._return()
+                        port.fixture.check.assert_called_once()
+                        expected += [expected[0], ('GET', '/source'), expected[0], ('POST', '/back')]
+                    else:
+                        with self.assertRaises(pp.RemoteError):
+                            port._return()
+                        port.fixture.check.assert_not_called()
+                    actual = [(c.args[0], c.args[1]) for c in conn.request.call_args_list]
+                    self.assertEqual(actual, [(method, phone.route+suffix) for method, suffix in expected])
+
+    def test_sdk_and_host_paths_cannot_substitute_each_other(self):
+        sdk = '/sdk'
+        driver = TIMEOUT.replace('/test/adb', '/sdk/platform-tools/adb')
+        for home, root, detail, expected in (
+                (sdk, sdk, driver, True), (sdk, sdk, TIMEOUT, False),
+                (sdk, '/other', driver, False), ('', sdk, driver, False),
+                (sdk, '', TIMEOUT, False), ('relative', 'relative', TIMEOUT, False),
+                ('', '', TIMEOUT, True), ('', '', driver, False)):
+            with self.subTest(home=home, root=root, expected=expected), patch.dict(
+                    os.environ, AT01_ADB='/test/adb', ANDROID_HOME=home, ANDROID_SDK_ROOT=root):
+                self.assertEqual(pp._foreground_timeout(diagnostic(detail), 'synthetic'), expected)
+
+    def test_timeout_like_diagnostics_do_not_authorize_recheck(self):
+        for text in ('500 invalid session id: session timeout', '500 no such driver: timeout',
+                     '500 unknown error: timeout was not reached',
+                     '500 unknown error: socket hang up, increase adbExecTimeout or timeout',
+                     '500 unknown error: window query timed out after 20000ms',
+                     TIMEOUT.replace('synthetic', 'other'), TIMEOUT.replace('5037', '5038'),
+                     TIMEOUT.replace('displays', 'windows'), TIMEOUT.replace('/test/adb', '/other/adb'),
+                     TIMEOUT.replace('20000ms', '1000ms'), TIMEOUT[:-1], TIMEOUT + ' cancelled'):
+            with self.subTest(text=text):
+                port = self.saved_port([diagnostic(text), pp.HOST, pp.HOST], ['saved'])
+                with self.assertRaises(pp.RemoteError):
+                    port._return()
+                self.assertEqual(port.phone.front.call_count, 1)
+                port.phone.action.assert_not_called()
+                self.assertFalse(port.witnesses)
+        self.assertFalse(pp._foreground_timeout(pp.RemoteError(TIMEOUT), 'synthetic'))
+        # Even a perfect-looking 420-character prefix can hide more detail.
+        prefix = '500 unknown error: '
+        path = '/' + 'x' * (420 - len(TIMEOUT) + len(prefix) + 4) + '/adb'
+        clipped = TIMEOUT.replace('/test/adb', path)
+        self.assertEqual(len(clipped) - len(prefix), 420)
+        with patch.dict(os.environ, AT01_ADB=path, ANDROID_HOME='', ANDROID_SDK_ROOT=''):
+            self.assertFalse(pp._foreground_timeout(diagnostic(clipped), 'synthetic'))
+
+    def test_recheck_never_retries_actions_or_reuses_stale_xml(self):
+        h = pp.HOST
+        error = diagnostic()
+        for fronts, sources, failure in (
+                ([h,error,h,h], ['saved','different'], Blocked),
+                ([error,'other'], [], Blocked),
+                ([error,h,'other'], ['saved'], Blocked),
+                ([h,error,error], ['saved'], Blocked),
+                ([error,h,error], ['saved'], Blocked),
+                ([h], [error], pp.RemoteError),
+                ([pp.RemoteError('404 invalid session id: timeout')], [], pp.RemoteError),
+                ([pp.RemoteError('500 unclassified')], [], pp.RemoteError),
+                ([TimeoutError()], [], TimeoutError)):
+            with self.subTest(calls=len(fronts), failure=failure):
+                port = self.saved_port(fronts, sources)
+                with self.assertRaises(failure):
+                    port._return()
+                port.phone.action.assert_not_called()
+                port._sample.assert_not_called()
+                self.assertNotIn('private-detail', str(port.witnesses))
+        for stop in ('guard', 'fixture', 'cleanup'):
+            port = self.saved_port([error,h,h], ['saved'])
+            if stop == 'guard':
+                port.phone.guard.side_effect = Blocked('stop')
+            elif stop == 'fixture':
+                port.fixture.check.side_effect = Blocked('lost')
+            else:
+                port.op = 'cleanup'
+            with self.assertRaises((Blocked, pp.RemoteError)):
+                port._return()
+            self.assertEqual(port.phone.front.call_count, 1)
+            port.phone.action.assert_not_called()
+        for branch in ('action', 'sample'):
+            port = self.saved_port([h,h], ['saved'])
+            (port.phone.action if branch == 'action' else port._sample).side_effect = error
+            with self.assertRaises(pp.RemoteError):
+                port._return()
+            port.phone.action.assert_called_once()
+            self.assertEqual(port.witnesses, {})
 
     def test_race_after_lookup(self):
         port = pp.PairedPort(Mock(details={'session_alias': 'a'}), None, Mock())

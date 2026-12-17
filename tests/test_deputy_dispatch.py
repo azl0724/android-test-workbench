@@ -40,8 +40,8 @@ class ReviewFlow(unittest.TestCase):
             ensure_ascii=False).encode()
 
     def run_once(self):
-        with console.Console(self.root, deepseek=True) as server:
-            key = server.submit(None, consent=True)
+        with console.Console(self.root) as server:
+            key = server.submit(None)
             server.worker.join(timeout=10)
             self.assertFalse(server.worker.is_alive())
             folder = self.root/'clone-v1'/key
@@ -135,12 +135,25 @@ class ReviewFlow(unittest.TestCase):
         self.config.assert_not_called()
         self.http.assert_not_called()
 
-    def test_missing_consent_cannot_bill(self):
-        with console.Console(self.root) as server:
+    def test_disabled_cannot_bill(self):
+        with console.Console(self.root, deepseek=False) as server:
             key = server.submit(None)
             server.worker.join(timeout=10)
             self.assertEqual(deputy.dispatch(self.root/'clone-v1'/key), 2)
         self.http.assert_not_called()
+
+    def test_default_review_cannot_be_relabelled_as_manual(self):
+        folder = self.run_once()
+        path = folder/'deputy-consent.json'
+        raw = path.read_bytes()
+        self.assertEqual(read(path)['source'], 'paired-default')
+        self.assertEqual(read(folder/'deputy.json')['review_sha256'], sha(raw))
+        path.chmod(0o600)
+        task = read(folder/'task.json')
+        path.write_bytes(queue.canonical(queue.review_record(task, automatic=False)))
+        self.assertEqual(deputy.verify(folder), 2)
+        self.assertEqual(deputy.dispatch(folder), 2)
+        self.conn.request.assert_called_once()
 
     def test_timeout_is_not_retried(self):
         self.conn.request.side_effect = TimeoutError('hidden')

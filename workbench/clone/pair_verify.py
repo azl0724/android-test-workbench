@@ -6,13 +6,14 @@ import sys
 import xml.etree.ElementTree as ET
 
 from ..blind.common import read, require, sha
-from . import lifecycle, queue, report, picker_scan, verify as legacy
+from . import controls, lifecycle, queue, report, picker_scan, verify as legacy
 from types import SimpleNamespace
 from .audit import _get, _png
 from .paired import STAGES, VERSION, program, submission
-from .paired_port import (DEFAULTS, H, _logo, _options, _probe, _row, _stop, by_id,
+from .paired_port import (DEFAULTS, H, _check_window, _confirm_picker, _loading_picker, _picker_reference,
+                          _logo, _options, _probe, _row, _stop, _texts, by_id,
                           check_available, deletion_confirmation, home, tasks)
-from .port import HOST, PROBE, LABEL, NAME, nodes, picker
+from .port import ADD, HOST, PROBE, LABEL, NAME, nodes, picker
 
 
 def _frames(folder, sessions):
@@ -57,14 +58,15 @@ def _action_chain(actions, points, lookup):
     require(ids.count('open_clone') == ids.count('marker') == 2, '缺少双次打开或输入')
     ordered = [datetime.fromisoformat(a[t]) for a in actions for t in ('sent_at', 'ended_at')]
     require(ordered == sorted(ordered), '动作次序异常')
-    for label, first, last in (('open_clone','created','opened'), ('marker','opened','saved'),
-                               ('open_clone','stopped','reopened'), ('marker','reopened','clear_input')):
+    # Equal millisecond timestamps cannot distinguish the two occurrences.
+    for label, occurrence, first, last in (
+            ('open_clone', 0, 'created', 'opened'), ('marker', 0, 'opened', 'saved'),
+            ('open_clone', 1, 'stopped', 'reopened'), ('marker', 1, 'reopened', 'clear_input')):
         lo, hi = (datetime.fromisoformat(lookup[points[k]['name']]['at']) for k in (first,last))
-        hits = [i for i, a in enumerate(actions) if a['action'] == label
-                and lo <= ordered[2*i] <= ordered[2*i+1] <= hi]
-        require(len(hits) == 1, '打开或输入与帧不符')
+        i = [i for i, kind in enumerate(ids) if kind == label][occurrence]
+        require(lo <= ordered[2*i] <= ordered[2*i+1] <= hi, '打开或输入与帧不符')
         if first == 'opened':
-            i = hits[0]+1
+            i += 1
             require(ids[i:i+1] == ['tap'] and ordered[2*i+1] <= hi, '缺少保存动作')
     require(ids.count('long_press') == 1, '缺少唯一长按动作')
     menu_at = ids.index('long_press')
@@ -82,7 +84,146 @@ def _action_chain(actions, points, lookup):
                 '动作时间与证据不匹配')
 
 
-def _proofs(folder, session, lookup, rows):
+def _timeline(folder, records, actions, steps, points, scans, scrolls, xml, original, name, token):
+    """Consume one session in capture order. A read can have zero or one dispatch."""
+    frames, events = iter(records), iter(actions)
+    previous = current = None
+    created = sorted(original + [name])
+
+    def sample(kind=None, proof=None, front=HOST):
+        nonlocal previous, current
+        frame = next(frames, None)
+        require(frame is not None, '动作次序缺少对应帧')
+        current = {k: frame[k] for k in ('name', 'xml', 'png')}
+        if proof is not None:
+            require(current == proof, '动作次序与证据帧不符')
+        at = datetime.fromisoformat(frame['at'])
+        if kind:
+            event = next(events, None)
+            require(event and set(event) == {'action', 'requested_at', 'sent_at', 'ended_at', 'acknowledged'}
+                    and event['action'] == kind and event['acknowledged'] is True, '动作次序或回执不符')
+            requested, sent, ended = (datetime.fromisoformat(event[k])
+                                      for k in ('requested_at', 'sent_at', 'ended_at'))
+            require((previous is None or previous <= requested) and requested <= sent <= ended <= at,
+                    '动作次序与相邻帧时间不符')
+        previous = at
+        return xml(current, front)
+
+    def control(ns, rid, mode='tap'):
+        raw = _get(folder, current['name'] + '.xml').decode()
+        controls._resolve(raw, by_id(ns, rid), mode, token, lambda text: text == raw)
+
+    def inventory(ns, expected):
+        require(home(ns) == expected, '动作前后首页清单不符')
+        if expected == created:
+            _logo(_row(ns, name))
+
+    def menu(ns, key):
+        control(ns, H + 'btn_menu')
+        menu_ns = sample('tap')
+        require('任务管理' in _texts(by_id(menu_ns, H + 'll_task').iter()), '任务管理入口不明确')
+        control(menu_ns, H + 'll_task')
+        sample('tap', points[key])
+
+    def leave(expected):
+        ns = sample('back')
+        if any(n.get('resource-id') == H + 'll_task' for n in ns):
+            by_id(ns, H + 'll_task')
+            ns = sample('back')
+        inventory(ns, expected)
+        return ns
+
+    def add(ns):
+        inventory(ns, original)
+        control(ns, ADD)
+        return sample('tap')
+
+    def scan(index):
+        for proof in scans[index]:
+            sample('scroll' if proof['name'] in scrolls else None, proof)
+
+    # L01–L03. Each perform starts with an independent read. The initial
+    # activation is sent before the very first read of the session.
+    ns = sample('activate', steps[0]['before'])
+    require(points['baseline'] == steps[0]['before'], '选择页基线不符')
+    menu(ns, 'initial_tasks')
+    ns = leave(original)
+    require(points['baseline_add'] == current, '选择页添加前证据不符')
+    ns = add(ns)
+    if 'baseline_loading' in points:
+        require(points['baseline_loading'] == current, '选择页占位帧不符')
+        ns = sample()
+    require(points['baseline_picker'] == current, '选择页入口不符')
+    picker(ns)
+    scan(0)
+    inventory(sample('back'), original)
+    sample('activate', points['original'], PROBE)
+    sample('activate', steps[0]['after'])
+    picker(add(sample(proof=steps[1]['before'])))
+    require(current == steps[1]['after'], '选择页步骤不符')
+    picker(sample(proof=steps[2]['before']))
+    scan(1)
+    picker(add(sample('back')))
+    scan(2)
+    sample('select', points['selected'])
+
+    # L04–L09. Visibility is a second read, and saving follows input readback.
+    require(points['options'] == steps[3]['before'], '配置页步骤不符')
+    sample(proof=points['options'])
+    sample('create', points['created'])
+    inventory(sample(proof=steps[4]['before']), created)
+    sample(proof=steps[4]['after'])
+    inventory(sample(proof=steps[5]['before']), created)
+    opened = _probe(sample('open_clone', points['opened']))
+    ns = sample(proof=steps[6]['before'])
+    require(_probe(ns) == opened, '输入前分身不符')
+    control(ns, PROBE + ':id/input', 'marker')
+    ns = sample('marker')
+    require(_probe(ns, entered=token) == opened, '输入回读不符')
+    control(ns, PROBE + ':id/save')
+    saved = _probe(sample('tap', points['saved']), 'SAVED', token)
+    require(_probe(sample(proof=steps[7]['before']), 'SAVED', token) == saved, '返回前分身不符')
+    sample('back', steps[7]['after'])
+    inventory(sample(proof=steps[8]['before']), created)
+    sample('activate', points['isolated'], PROBE)
+
+    # L10–L11. The task manager may return via the menu or directly home.
+    require(_probe(sample(proof=steps[9]['before'], front=PROBE))[1] == 'EMPTY', '原应用标记变化')
+    ns = sample('activate')
+    inventory(ns, created)
+    menu(ns, 'running')
+    sample('stop', points['stopped'])
+    leave(created)
+    reopened = _probe(sample('open_clone', points['reopened']))
+    ns = sample(proof=steps[10]['before'])
+    require(_probe(ns) == reopened, '清理前分身不符')
+    control(ns, PROBE + ':id/input', 'marker')
+    for kind, key in (('marker', 'clear_input'), ('clear_marker', 'cleared'), ('back', 'delete_row'),
+                      ('long_press', 'delete_menu'), ('delete', 'delete_dialog')):
+        sample(kind, points[key])
+    menu(sample('confirm_delete', points['removed']), 'final_tasks')
+    leave(original)
+    sample('activate', points['final_original'], PROBE)
+    sample('activate', points['final_home'])
+    require(not list(events) and not list(frames), '动作次序含额外操作或帧')
+
+
+def _baseline_entry(folder, points, scan, inventory, reference):
+    def raw(proof):
+        return _get(folder, proof['name'] + '.xml').decode()
+
+    entry, scanned = raw(points['baseline_picker']), raw(scan[0])
+    if 'baseline_loading' in points:
+        loading = points['baseline_loading']
+        require(reference and len(scan) == 1
+                and isinstance(inventory, picker_scan._HeadedList), '缺少首轮对照或复测双证据')
+        window = _loading_picker(raw(loading), reference)
+        _confirm_picker(entry, reference, window)
+        _confirm_picker(scanned, reference, window)
+    return _picker_reference(entry, scanned, inventory)
+
+
+def _proofs(folder, session, lookup, rows, start, closed, reference=None):
     stage, token, alias = session['stage'], session['token'], session['alias']
     phase = folder / stage
     trace = read(phase/'observations.json')
@@ -106,7 +247,9 @@ def _proofs(folder, session, lookup, rows):
         frame = lookup[proof['name']]
         require(frame['session'] == alias and frame['front'] == front and proof.items() <= frame.items(),
                 '跨会话或夹具前台冲突')
-        ns = nodes(_get(folder, proof['name']+'.xml').decode(), picker_inventory=True)
+        raw = _get(folder, proof['name']+'.xml').decode()
+        _check_window(raw)  # nodes() discards third-party and unowned elements.
+        ns = nodes(raw, picker_inventory=True)
         if front == PROBE:
             require(all(n.get('package') == PROBE for n in ns), '原应用窗口不独立')
         return ns
@@ -130,6 +273,10 @@ def _proofs(folder, session, lookup, rows):
     order = ('baseline', 'initial_tasks', 'original', 'preselect', 'selected', 'options', 'created', 'opened',
              'saved', 'isolated', 'running', 'stopped', 'reopened', 'clear_input', 'cleared', 'delete_row', 'delete_menu',
              'delete_dialog', 'removed', 'final_tasks', 'final_original', 'final_home')
+    if 'return_recheck' in points:
+        require(points['return_recheck'] == trace[7]['before'], '返回前复查未绑定当前证据')
+    require(set(points) - {'baseline_loading', 'return_recheck'} == set(order) | {'baseline_add', 'baseline_picker'},
+            '选择页或业务证据项不符')
     names = [points[key]['name'] for key in order]
     require(names == sorted(set(names)), '业务中间帧顺序不符')
     for key in order:
@@ -148,6 +295,8 @@ def _proofs(folder, session, lookup, rows):
     require(sum(n.get('resource-id') == NAME and n.get('text') == LABEL for n in prior) == 1,
             '选择前缺少唯一目标行')
     # Reparse the actual pre-install, post-install and reopened picker traces.
+    scrolls = set()
+
     class PickerReplay:
         def __init__(self, frames):
             self.frames = list(frames)
@@ -169,6 +318,7 @@ def _proofs(folder, session, lookup, rows):
 
         def action(self, *_):
             require(self.frames, '滑动后缺帧')
+            scrolls.add(self.frames[0]['name'])
 
     scans = read(phase/'picker.json')
     frames = [p['name'] for scan in scans for p in scan]
@@ -176,7 +326,8 @@ def _proofs(folder, session, lookup, rows):
             and scans[0][-1]['name'] < points['original']['name'] < scans[1][0]['name'],
             '安装前后采样不符')
     before, post, selected = [PickerReplay(scan) for scan in scans]
-    picker_scan.choose(selected, picker_scan.scan(before), picker_scan.scan(post))
+    inventory = picker_scan.scan(before)
+    picker_scan.choose(selected, inventory, picker_scan.scan(post))
     require(not (before.frames or post.frames or selected.frames), '选择页出现未核对记录')
     for ns in (after(3), witness('options')):
         _options(ns, token)
@@ -203,7 +354,14 @@ def _proofs(folder, session, lookup, rows):
 
     actions = read(phase/'actions.json')
     _action_chain(actions, points, lookup)
-    return (original, initial), {opened, reopened}, {points[k]['png'] for k in ('opened','saved','reopened')}
+    times = [datetime.fromisoformat(a[t]) for a in actions
+             for t in ('requested_at', 'sent_at', 'ended_at')]
+    require(times == sorted(times) and start <= times[0] <= times[-1] <= closed, '动作次序或会话时间异常')
+    records = (f for f in lookup.values() if f['session'] == alias)
+    _timeline(folder, records, actions, trace, points, scans, scrolls, xml, original, name, token)
+    entry = _baseline_entry(folder, points, scans[0], inventory, reference)
+    return ((original, initial), {opened, reopened},
+            {points[k]['png'] for k in ('opened','saved','reopened')}, entry)
 
 
 def check(folder, *, running=False):
@@ -227,15 +385,24 @@ def check(folder, *, running=False):
             and index['sessions'] == sha(_get(folder,'sessions.json')), '证据索引不符')
     require([s['stage'] for s in sessions] == list(STAGES) and len({s['token'] for s in sessions}) == 2
             and len({s['alias'] for s in sessions}) == 2, '缺少两个独立会话')
+    installs = [s['fixture'].get('installation_sha256') for s in sessions]
+    require(all(isinstance(s, str) and re.fullmatch('[0-9a-f]{64}', s) for s in installs)
+            and len(set(installs)) == 2, '缺少独立安装身份')
     lookup = _frames(folder, sessions)
     results = []
     host = sessions[0]['fixture']['host_uid']
     require(type(host) is int and host > 0, '宿主身份未确认')
+    start = datetime.fromisoformat(task['started'])
     for s in sessions:
         phase = folder/s['stage']
         rec = s['fixture']
+        release = read(phase/'session.private.json')
+        closed = datetime.fromisoformat(release['at'])
+        times = [datetime.fromisoformat(f['at']) for f in lookup.values() if f['session'] == s['alias']]
+        require(times and times == sorted(times) and start <= times[0] <= times[-1] <= closed,
+                '帧序列越过任务或会话时间边界')
         require(s['cleanup'] == 'confirmed' and s['restored'] is True
-                and read(phase/'session.private.json').get('closed') is True
+                and release.get('closed') is True
                 and all(s[k] == task[k] for k in ('key','build','plan_sha256','device_key'))
                 and re.fullmatch('[a-f0-9]{18}', s['alias'])
                 and rec == read(phase/'fixture.json') and rec['sha256'] == task['apk_sha256']
@@ -245,7 +412,9 @@ def check(folder, *, running=False):
                 and rec['uid_verified'] is True
                 and all(rec[k] is True for k in ('absent_before','installed','removed','absent_after')),
                 '设备、测试包或会话清理未确认')
-        results.append(_proofs(folder, s, lookup, rows))
+        results.append(_proofs(folder, s, lookup, rows, start, closed, results[0][3] if results else None))
+        start = closed
+    require(running or start <= datetime.fromisoformat(task['ended']), '会话晚于任务结束')
     a, b = results
     require(a[0] == b[0] and a[1].isdisjoint(b[1]) and a[2].isdisjoint(b[2])
             and len(a[2]) == len(b[2]) == 3, '两轮基线不符或复用了进程和原件')

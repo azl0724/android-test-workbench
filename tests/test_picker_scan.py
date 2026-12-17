@@ -360,3 +360,105 @@ class IndexedPickerTest(unittest.TestCase):
                     prior = tuple(prior)
                 current = picker_scan.scan(self.view(root))
                 picker_scan.choose(self.view(root), prior, current)
+
+
+def baseline_picker(window, *, loading=False, installed=False):
+    """Synthetic test labels. The loading placeholder is a toolbar sibling."""
+    root = ET.Element('hierarchy')
+    body = root
+    for name in ('FrameLayout', 'LinearLayout') * 3:
+        body = item(body, cls=name)
+    toolbar = item(body, cls='LinearLayout', bounds='[0,0][400,100]')
+    item(toolbar, 'iv_btn_back', cls='ImageView', clickable='true',
+         bounds='[0,0][48,48]', **{'content-desc': '返回'})
+    title, area = indexed_page(installed, window)
+    title.set('bounds', '[48,0][380,100]')
+    toolbar.append(title)
+    if loading:
+        placeholder = item(body, 'placeholder', cls='LinearLayout')
+        item(placeholder, cls='ImageView')
+        item(placeholder, text='Synthetic')
+    else:
+        body.append(area)
+    for n in root.iter('node'):
+        n.attrib.update({'displayed': 'true', 'window-id': str(window)})
+        for k in ('clickable', 'long-clickable', 'password', 'scrollable', 'checked', 'checkable'):
+            n.attrib.setdefault(k, 'false')
+    return ET.tostring(root, encoding='unicode')
+
+
+class BaselinePickerTest(unittest.TestCase):
+    def test_reading_installed_apps_only_extends_a_fixed_passive_title(self):
+        from workbench.clone import paired_port as pp
+        raw = baseline_picker(2, loading=True).replace('Synthetic', '正在加载已安装的应用列表…')
+        reference = baseline_picker(1)
+        for right in (300, 380, 400):
+            current = raw.replace('[48,0][380,100]', f'[48,0][{right},100]')
+            self.assertEqual(pp._loading_picker(current, reference), '2')
+            self.assertRaises(Blocked, pp.picker, nodes(current))
+        for plain in ('读取已安装应用', '获取已安装的应用', '加载已安装应用列表'):
+            self.assertRaises(Blocked, pp._loading_picker, raw.replace('正在加载已安装的应用列表…', plain),
+                              reference)
+        raw = raw.replace('[48,0][380,100]', '[48,0][318,100]')
+        for i, key, value in (
+                (7, 'bounds', '[0,0][500,100]'), (8, 'bounds', '[0,0][49,48]'),
+                (9, 'bounds', '[47,0][318,100]'), (9, 'bounds', '[49,0][318,100]'),
+                (9, 'bounds', '[48,1][318,100]'), (9, 'bounds', '[48,0][318,101]'),
+                (9, 'bounds', '[48,0][401,100]'), (9, 'bounds', '[48,0][48,100]'),
+                (9, 'bounds', ''), (9, 'text', '选择安装程序'),
+                (12, 'resource-id', HOST + ':id/install'), (12, 'resource-id', HOST + ':id/安装'),
+                (12, 'clickable', 'true'), (12, 'hint', '加载中'), (12, 'password', 'true'),
+                (12, 'text', '加载已安装的应用并授权'), (12, 'text', '加载已安装的应用，点击继续'),
+                (10, 'resource-id', HOST + ':id/request_access'),
+                (11, 'resource-id', HOST + ':id/installapps'), (11, 'can-open-popup', 'true'),
+                (12, 'resource-id', HOST + ':id/request_access'),
+                (12, 'resource-id', HOST + ':id/installapps'), (12, 'resource-id', HOST + ':id/download'),
+                (12, 'can-open-popup', 'true'), (12, 'text', '获取已安装应用程序'),
+                (12, 'text', '正在获取已安装的应用程序…'),
+                (12, 'focusable', 'true'), (12, 'accessibility-focused', 'true'),
+                (12, 'text', '获取已安装的应用'), (12, 'text', '读取已安装应用'),
+                (12, 'text', '正在安装的应用'), (12, 'text', '安装应用'), (12, 'text', '请稍候'),
+                (12, 'text', '正在加载已安装应用失败'), (12, 'text', '获取已安装的应用程序')):
+            with self.subTest(i=i, key=key, value=value), self.assertRaises(Blocked):
+                tree = ET.fromstring(raw)
+                list(tree.iter())[i].set(key, value)
+                pp._loading_picker(ET.tostring(tree, encoding='unicode'), reference)
+        for bounds in ('[47,0][380,100]', '[48,0][401,100]', '[48,0][48,100]'):
+            self.assertRaises(Blocked, pp._loading_picker, raw, reference.replace('[48,0][380,100]', bounds))
+        # A width change in the real list remains a mismatch on confirmation.
+        full = baseline_picker(2)
+        pp._confirm_picker(full, reference, '2')
+        self.assertRaises(Blocked, pp._confirm_picker,
+                          full.replace('[48,0][380,100]', '[48,0][318,100]'), reference, '2')
+
+    def test_placeholder_never_qualifies_as_a_picker(self):
+        from workbench.clone import paired_port as pp
+        raw = baseline_picker(2, loading=True)
+        reference = baseline_picker(1)
+        self.assertRaises(Blocked, pp.picker, nodes(raw))
+        self.assertRaises(Blocked, picker_scan.scan, Fake(raw))
+        self.assertEqual(pp._loading_picker(raw, reference), '2')
+        self.assertRaises(Blocked, pp._loading_picker, raw, None)
+        self.assertRaises(Blocked, pp._loading_picker, raw, reference.replace('iv_btn_back', 'other'))
+        self.assertIsNone(pp._picker_reference(reference, reference, ('Beta', 'Other')))
+        for i, key, value in (
+                (1, 'window-id', '3'), (1, 'displayed', 'false'), (2, 'package', 'other'),
+                (2, 'clickable', 'true'), (3, 'password', 'true'), (4, 'checkable', 'true'),
+                (5, 'checked', 'true'), (6, 'scrollable', 'true'), (7, 'long-clickable', 'true'),
+                (8, 'content-desc', 'Other'), (9, 'text', 'Other'), (10, 'hint', 'Other'),
+                (10, 'resource-id', HOST+':id/indexableLayout'), (10, 'resource-id', HOST+':id/dialog'),
+                (11, 'content-desc', 'Continue'), (11, 'tooltip-text', 'Hidden'),
+                (12, 'state-description', 'Other'), (12, 'class', 'android.widget.EditText'),
+                (12, 'context-clickable', 'true'), (12, 'dismissable', 'true'),
+                (12, 'selected', 'true'), (12, 'focused', 'true'), (12, 'error', '登录失败'),
+                (12, 'text', '加载失败'), (12, 'text', '网络异常'), (12, 'text', '请重试'),
+                (12, 'text', '打开隐私设置'), (12, 'text', 'Continue'), (12, 'text', 'Agree and proceed'),
+                (12, 'text', ''), (12, 'text', '账户'), (12, 'text', '登录'), (12, 'text', '授权'),
+                (12, 'text', '确认'), (12, 'text', '删除'), (12, 'text', 'allow access')):
+            with self.subTest(index=i, key=key, value=value), self.assertRaises(Blocked):
+                tree = ET.fromstring(raw)
+                list(tree.iter())[i].set(key, value)
+                pp._loading_picker(ET.tostring(tree, encoding='unicode'), reference)
+        tree = ET.fromstring(raw)
+        item(tree, text='Extra')
+        self.assertRaises(Blocked, pp._loading_picker, ET.tostring(tree, encoding='unicode'), reference)

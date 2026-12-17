@@ -51,6 +51,97 @@ class ExploreQueueTests(unittest.TestCase):
     def work(self):
         return queue.work(self.root, only=KEY)
 
+    def test_admission_rechecks_all_three_histories_under_queue_lock(self):
+        self.submit()
+        self.assertIsNone(queue.unresolved(self.root))
+        initial = read(self.folder/'task.json')
+        for parent in (self.root/'exploration', self.root, self.folder.parent):
+            other = parent/'prior'
+            other.mkdir(parents=True)
+            for fields in (dict(status='running'), dict(status='starting'), dict(status='stopping'),
+                           dict(status='blocked', checking=True), dict(status='failed', cleanup='unknown'),
+                           dict(status='blocked', cleanup='confirmed', restored=False)):
+                with self.subTest(parent=parent, fields=fields):
+                    put(other/'task.json', fields)
+                    self.assertEqual(queue.unresolved(self.root), other)
+                    result = queue.enqueue(self.root, NEXT, 'explore', origin='console',
+                                           package=PKG, require_idle=True)
+                    self.assertIsNone(result)
+                    self.assertFalse((self.folder.parent/NEXT).exists())
+                    with self.assertRaisesRegex(RuntimeError, '清理未确认'):
+                        self.work()
+                    self.assertEqual(read(self.folder/'task.json'), initial)
+            put(other/'task.json', dict(status='blocked', cleanup='confirmed', restored=True))
+            self.assertIsNone(queue.unresolved(self.root))
+        next_task = queue.enqueue(self.root, NEXT, 'explore', origin='console',
+                                  package=PKG, require_idle=True)
+        self.assertEqual(next_task['key'], NEXT)
+        self.identify.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_incomplete_history_blocks_both_dispatch_and_admission(self):
+        self.submit()
+        prior = self.folder.parent/('ui-'+'1'*16)
+        (prior/'first').mkdir(parents=True)
+        put(prior/'first'/'session.private.json', dict(creating='fixture'))
+        for record in (None, dict(status='blocked', cleanup='pending'),
+                       dict(status='aborting'), dict(status='verified', active=True),
+                       dict(status='verified', restored=True, cleanup='confirmed')):
+            with self.subTest(record=record):
+                if record:
+                    put(prior/'task.json', record)
+                self.assertEqual(queue.unresolved(self.root), prior)
+                self.assertIsNone(queue.enqueue(self.root, NEXT, 'explore', origin='console',
+                                                package=PKG, require_idle=True))
+                with self.assertRaisesRegex(RuntimeError, '清理未确认'):
+                    self.work()
+                self.assertFalse((self.folder.parent/NEXT).exists())
+        self.identify.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_stale_session_overrides_summary_in_both_modes_and_paired_cli(self):
+        prior = self.folder.parent/('ui-'+'1'*16)
+        for sub in ('', 'first', 'replay'):
+            phase = prior/sub
+            phase.mkdir(parents=True, exist_ok=True)
+            put(prior/'task.json', dict(status='blocked', cleanup='confirmed', restored=True))
+            marker = phase/'session.private.json'
+            for bad in (dict(creating=1), dict(id='old'), dict(closed=True, id='old'), dict(closed=1)):
+                put(marker, bad)
+                self.assertEqual(queue.unresolved(self.root), prior)
+            marker.write_text('{')
+            self.assertEqual(queue.unresolved(self.root), prior)
+            marker.unlink()
+            marker.symlink_to(phase/'missing')
+            self.assertEqual(queue.unresolved(self.root), prior)
+            marker.unlink()
+            put(marker, dict(closed=True, at=1))
+            self.assertIsNone(queue.unresolved(self.root))
+        put(marker, dict(creating=1))
+        with patch('sys.stderr'), patch.object(queue.os, 'umask'):
+            self.assertEqual(queue.main(['enqueue', '--profile', 'paired', '--key', 'later',
+                                         '--root', str(self.root)]), 2)
+        self.assertFalse((self.folder.parent/'later').exists())
+        self.identify.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_broken_history_cannot_be_admitted_as_idle(self):
+        self.submit()
+        invalid = self.folder.parent/'bad'
+        invalid.mkdir()
+        path = invalid/'task.json'
+        for value in (b'{', b'[]'):
+            put(path, value)
+            with self.assertRaises((ValueError, RuntimeError)):
+                queue.enqueue(self.root, NEXT, 'explore', origin='console',
+                              package=PKG, require_idle=True)
+            self.assertFalse((self.folder.parent/NEXT).exists())
+        path.unlink()
+        path.symlink_to(self.folder/'task.json')
+        with self.assertRaisesRegex(RuntimeError, '任务路径不符'):
+            self.work()
+        self.identify.assert_not_called()
+
     def test_explicit_target_and_console_only(self):
         for value in ('', 'invalid.', 'org.app foo', 'org.demo/Activity', '../org.app', ['org.app']):
             with self.subTest(package=value), self.assertRaises(RuntimeError):

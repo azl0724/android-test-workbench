@@ -15,9 +15,9 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.6'
+EXPLORER_VERSION = '0.3.0-preview.14'
 PRIOR_EXPLORER = '0.3.0-preview.1'
-IDLE_EVIDENCE_SHA256 = '35b6185900adbb30ff59ef66b9deafd12d6188f19f09ea8547bea8d3305ff64b'
+IDLE_EVIDENCE_SHA256 = '179a92e80356dd9b42fad34e3e496221e929ba97481e431fc1f9734be4daa589'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
 BUILD = 'c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98'
 HOME = Path.home()
@@ -164,7 +164,7 @@ def exploration_ended(task, key):
           '通用探索未结束或清理未确认')
 
 
-def no_change(folder):
+def evidence(name, *args):
     """Only run the reviewed standalone source bytes. Never import from the bundle."""
     scripts = Path(__file__).resolve(strict=True).parent
     source = scripts/'idle_evidence.py'
@@ -178,11 +178,28 @@ def no_change(folder):
         # second read of the source after digest verification.
         module = {'__name__': '_idle_evidence', '__file__': str(source)}
         exec(compile(data, str(source), 'exec', dont_inherit=True), module)
-        return module['no_change'](folder) is True
+        return module[name](*args)
     except Hold:
         raise
     except Exception:
         raise Hold('只读复核程序或证据不可用') from None
+
+
+def no_change(folder):
+    return evidence('no_change', folder) is True
+
+
+def reconciled_idle(folder, task):
+    # This permits handoff only. Never rewrite the original verdict or marker.
+    return (task.get('version') == '0.3.0-preview.11'
+            and task.get('revision') == '88ffb4c966d4dd74434ba780b6c2637451dfd1b0'
+            and task.get('restored') is False and task.get('cleanup') == 'unknown'
+            and task.get('profile') == 'paired' and task.get('origin') == 'console'
+            and task.get('key') == folder.name and re.fullmatch('ui-[a-f0-9]{16}', folder.name)
+            and task.get('status') == 'blocked' and task.get('exit_code') == 2
+            and task.get('phase') == 'first' and task.get('checking', False) is False
+            and task.get('active', False) is False
+            and evidence('reconciled', folder) is True and read(folder/'task.json') == task)
 
 
 def activation_idle(folder, task):
@@ -197,6 +214,7 @@ def activation_idle(folder, task):
 
 
 def idle_queue(root):
+    incident = None
     seen = False
     for parent in (root, root/'exploration', root/'clone-v1'):
         check(not parent.is_symlink(), '队列路径异常')
@@ -218,12 +236,17 @@ def idle_queue(root):
                 exploration_ended(task, folder.name)
                 check(not any(os.path.lexists(folder/name) for name in ('deputy-consent.json', 'deputy.json')),
                       '通用探索出现非预期委派')
-            check(task.get('status') in {'completed', 'finished', 'verified', 'failed', 'blocked',
-                                         'stopped', 'insufficient', 'passed'}
-                  and task.get('cleanup') in (None, 'confirmed', 'not_created')
-                  and (task.get('restored', True) is True or
-                       (parent == root/'clone-v1' and activation_idle(folder, task))),
-                  '任务活动或清理未确认')
+            if parent == root/'clone-v1' and reconciled_idle(folder, task):
+                check(incident is None, '多份事故记录')
+                incident = folder
+                regular(folder/'first/session.private.json')
+            else:
+                check(task.get('status') in {'completed', 'finished', 'verified', 'failed', 'blocked',
+                                             'stopped', 'insufficient', 'passed'}
+                      and task.get('cleanup') in (None, 'confirmed', 'not_created')
+                      and (task.get('restored', True) is True or
+                           (parent == root/'clone-v1' and activation_idle(folder, task))),
+                      '任务活动或清理未确认')
             deputy = folder/'deputy.json'
             if os.path.lexists(folder/'deputy-consent.json') or os.path.lexists(deputy):
                 receipt = read(deputy)
@@ -233,7 +256,12 @@ def idle_queue(root):
     for parent, dirs, files in os.walk(root, onerror=fail_io):
         check(not any((Path(parent)/d).is_symlink() for d in dirs), '队列目录链接')
         if 'session.private.json' in files:
-            check(historical_exit(Path(parent)/'session.private.json'), '会话未确认关闭')
+            marker = Path(parent)/'session.private.json'
+            if incident and marker == incident/'first/session.private.json':
+                check(reconciled_idle(incident, read(incident/'task.json')), '事故复核已变化')
+            else:
+                check(historical_exit(marker), '会话未确认关闭')
+    return incident
 
 
 def trace_idle(text):
@@ -349,14 +377,15 @@ def drained(data, root=None):
                 check(all(saved[k] == task[k] for k in ('status', 'cleanup')),
                       '通用探索终态不一致')
             continue
-        if task.get('restored') is False:
+        if task.get('restored') is False or task.get('cleanup') == 'unknown':
             check(root and re.fullmatch('ui-[a-f0-9]{16}', task['key']) and task['active'] is False,
                   '未确认历史交接记录')
             folder = root/'clone-v1'/task['key']
             saved = read(folder/'task.json')
             fields = ('profile', 'origin', 'phase', 'status', 'exit_code', 'cleanup',
                       'restored', 'revision', 'build')
-            check(all(task[k] == saved[k] for k in fields) and activation_idle(folder, saved),
+            check(all(task[k] == saved[k] for k in fields)
+                  and (activation_idle(folder, saved) or reconciled_idle(folder, saved)),
                   '未确认历史唤醒结果')
         ended_on_disk = False
         if root and task['deputy'].get('status') == 'invalid':
@@ -402,7 +431,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -491,18 +520,37 @@ class Mac:
             exclusive_owner(self.lock, pid, rows)
         check(self.inode() == state['inode'], '锁已更换')
 
-    def log_idle(self, pid, path):
+    def driver_trace(self, path, raw):
+        check(path.parent == STORE and re.fullmatch('[0-9a-f]{32}[.]log', path.name)
+              and path != self.p['log'], '专属日志路径异常')
+        incident = idle_queue(self.p['root'])
+        # The verifier binds the original log identity and exact bytes. A damaged
+        # original must raise. Only a different generation may return None.
+        offset = evidence('reviewed_prefix', incident, path, raw) if incident else None
+        text = re.sub(r'\x1b\[[0-9;]*m', '', raw.decode())
+        if offset is None:
+            trace_idle(text)
+        else:
+            check(type(offset) is int and 0 < offset <= len(raw) and raw[offset-1:offset] == b'\n'
+                  and raw.endswith(b'\n') and text.count('Welcome to Appium') == 1
+                  and 'Appium REST http interface listener started' in text,
+                  '事故日志边界异常')
+            check(evidence('_check_tail', raw[offset:]) is True, '已核验的专属日志出现新请求')
+        return text
+
+    def log_idle(self, pid, path, *, dedicated=False):
         s = regular(path, True)
         check(lsof('-a', '-p', str(pid), '-d', '1', '-Fn') == [f'p{pid}', 'n'+str(path)],
               '日志非本进程')
-        text = path.read_bytes()
+        raw = path.read_bytes()
+        text = self.driver_trace(path, raw) if dedicated else raw.decode()
+        if not dedicated:
+            trace_idle(text)
         after = regular(path, True)
         # Reading may change atime, never use it as an identity component.
         fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
         check(abs(s.st_birthtime - int.from_bytes(bytes.fromhex(token(pid)[1])[:8], 'little')) < 5
-              and s.st_size == len(text) and all(getattr(after,k) == getattr(s,k) for k in fields), '日志代次不符')
-        text = text.decode()
-        trace_idle(text)
+              and s.st_size == len(raw) and all(getattr(after,k) == getattr(s,k) for k in fields), '日志代次不符')
         return text
 
     def shared(self, state):
@@ -554,7 +602,7 @@ class Mac:
         pid = state['driver'][0]
         check(listener(PORT['driver']) == pid and self.ticket('driver', state, pid) == state['driver'],
               '独立服务身份发生变化')
-        text = self.log_idle(pid, STORE/state['log'])
+        text = self.log_idle(pid, STORE/state['log'], dedicated=True)
         paths = re.findall(r'^\[Appium\] Requiring driver at (.+)$', text, re.M)
         check(len(set(paths)) == 1 and (self.p['protected']/paths[0]).resolve(strict=True) == self.p['driver']
               and get(PORT['driver'], '/status')['value']['ready'] is True, '受保护驱动未确认')
@@ -666,8 +714,11 @@ class Mac:
 
     def check_exit(self, state):
         path = STORE/state['log']
-        regular(path, True)
-        trace_idle(path.read_text())
+        before = regular(path, True)
+        self.driver_trace(path, path.read_bytes())
+        after = regular(path, True)
+        check(all(getattr(before, k) == getattr(after, k) for k in
+                  ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')), '退出日志变化')
 
     def drain(self, state):
         pid = state['console'][0]
@@ -801,7 +852,7 @@ class Handoff:
 
 
 def interact():
-    print('只在原版网页自主勾选、开始。结束时先等任务及复核完成，关闭网页。')
+    print('通用探索填好包名后点「开始探索」，配对测试直接点「开始配对测试」。等任务及复核完成后关闭网页。')
     subprocess.run(['/usr/bin/open', f'http://127.0.0.1:{PORT["console"]}/'], check=True)
     input('确认没有其他使用者、网页已关闭后按回车归还服务：')
 
