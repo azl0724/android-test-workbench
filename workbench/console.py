@@ -147,6 +147,8 @@ def snapshot(folder, active=False):
     receipt = checked_receipt(folder, active) if task.get('status') in TERMINAL else {}
     if task.get('restored') is False and task.get('status') == 'blocked':
         result['activation_only'] = queue.idle_evidence.no_change(folder)
+        if task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11':
+            result['reconciled'] = queue.idle_evidence.reconciled(folder)
     return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])

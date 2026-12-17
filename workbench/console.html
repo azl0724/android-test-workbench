@@ -71,7 +71,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.12　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.13　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -247,14 +247,14 @@ function render(){
  $('target').hidden=!exploring||!t.package
  $('target').textContent=t.package||''
  $('summary').textContent=t.key?[t.key,(t.phase||p.stage)?label(t.phase||p.stage):'',p.step||'',(p.frames??t.frames?.length??0)+' 帧',
-   exploring?'':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
-   t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
+   exploring?'':t.reconciled?'事后还原已核验':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
+   t.reconciled?'原会话清理未确认':t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
    '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
    blocker||active?'请先核对前序任务。':exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
  const retryTip=exploring?'核对前序任务已结束，输入与选中任务相同的包名后重试。':'请先确认前序任务已完成，再手动重试。'
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
-   !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?(t.activation_only?'本次首步受阻，独立核查仅有唤醒动作。未安装、未写入，不计通过。':'尚未确认安全还原，请人工核查。'):''].filter(Boolean).join(' ')
+   !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?(t.reconciled?'原任务受阻。后续独立还原已核验，不计通过。':t.activation_only?'本次首步受阻，独立核查仅有唤醒动作。未安装、未写入，不计通过。':'尚未确认安全还原，请人工核查。'):''].filter(Boolean).join(' ')
  if(exploring)renderExplore(t,p)
  const stages=['first','replay']
  for(const stage of stages){

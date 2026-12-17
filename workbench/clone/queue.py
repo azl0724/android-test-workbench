@@ -297,13 +297,15 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def sessions_closed(folder):
+def sessions_closed(folder, *, reviewed_first=False):
     # Only inspect the known local queue layouts. Older workspaces have
     # their own, independently verified private driver exit protocol.
     for phase in (folder, folder/'first', folder/'replay'):
         if phase.is_symlink() or (phase.exists() and not phase.is_dir()):
             return False
         marker = phase/'session.private.json'
+        if reviewed_first and phase == folder/'first':
+            continue  # The old, individually verified marker stays unchanged.
         if os.path.lexists(marker):
             try:
                 state = idle_evidence.read(marker)
@@ -346,13 +348,16 @@ def _scan(root):
             task = read(path)
             require(isinstance(task, dict), '任务记录不完整')
             status = task.get('status')
+            reviewed = (local and status == 'blocked' and task.get('restored') is False
+                        and task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11'
+                        and idle_evidence.reconciled(folder) and read(path) == task)
             if ((status not in terminal and not (local and status == 'queued'))
                     or task.get('checking', False) is not False or task.get('active', False) is not False
-                    or task.get('cleanup') not in (None, 'confirmed', 'not_created')):
+                    or (not reviewed and task.get('cleanup') not in (None, 'confirmed', 'not_created'))):
                 return folder, []
-            if local and not sessions_closed(folder):
+            if local and not sessions_closed(folder, reviewed_first=reviewed):
                 return folder, []
-            if task.get('restored', True) is not True and not (
+            if not reviewed and task.get('restored', True) is not True and not (
                     local and task.get('restored') is False
                     and idle_evidence.no_change(folder) and read(path) == task):
                 return folder, []
