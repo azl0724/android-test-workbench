@@ -29,6 +29,7 @@ CAPTURE_REASONS = {
     'barrier': '截图前检测到阻断界面，已停止采集',
     'post_barrier': '截图后检测到阻断界面，已丢弃本次采样',
     'drift': '截图前后页面状态不一致，已丢弃不匹配的采样',
+    'pre_action': '操作前无法确认原页面和目标控件仍满足条件，未执行本次操作',
     'invalid': '无法确认页面或状态，已停止采集',
 }
 
@@ -489,18 +490,25 @@ class Phone:
         prop = 'clickable' if operation['kind'] == 'tap' else 'scrollable'
         terms += ["@enabled='true'", "not(@displayed='false')", "@"+prop+"='true'"]
         xp = "//*[" + " and ".join(terms) + "]"
-        matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
-        require(len(matches) == 1, '实时定位不唯一')
-        element = matches[0][W3C]
-        if self.scoped:
-            # A barrier found while locating an element is terminal, including
-            # when the subsequent foreground check times out. No tap was sent.
-            _, fresh = self._scoped_source('barrier')
-            self.require_foreground()
-        else:
-            fresh = self.interpret(self.source(), self.package, self.front())
-        require(fresh.state == current.state and not fresh.barrier and
-                operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
+        try:
+            matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
+            require(len(matches) == 1, '实时定位不唯一')
+            element = matches[0][W3C]
+            if self.scoped:
+                _, fresh = self._scoped_source('barrier')
+                self.require_foreground()
+            else:
+                fresh = self.interpret(self.source(), self.package, self.front())
+            require(fresh.state == current.state and not fresh.barrier and
+                    operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
+        except OutsideTarget:
+            raise
+        except Exception:
+            # Nothing was dispatched. Do not route a lost selector, new risk or
+            # unreadable precondition through post-action screenshot recovery.
+            if self.scoped:
+                raise OutsideTarget('pre_action') from None
+            raise
         if operation['kind'] == 'tap':
             return self.action('tap', '/element/' + quote(element, safe='') + '/click', {})
         return self.action('scroll', '/execute/sync', {'script': 'mobile: scrollGesture', 'args': [

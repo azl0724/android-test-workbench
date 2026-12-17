@@ -91,7 +91,7 @@ def metric(value, limit=10**8):
     return value if type(value) is int and 0 <= value <= limit else None
 
 
-def run_summary(task, progress, *, run=None, receipt=None, consent=False):
+def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=None, minimum_met=False):
     """Build a download from fixed labels and counts only. Never copy task text."""
     from .blind.device import CAPTURE_REASONS
     from .blind.engine import feature_rows
@@ -99,7 +99,7 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False):
     explore = run is not None
     outcomes = ({'completed': '导航达标', 'failed': '导航复测失败',
                  'insufficient': '导航证据不足', 'stopped': '已停止'} if explore else
-                {'verified': '双轮已验证', 'failed': '任务失败'})
+                {'verified': '原记录已验证', 'failed': '任务失败'})
     outcomes['blocked'] = '受阻或证据不足'
     status = task.get('status')
     if not isinstance(status, str) or status not in outcomes:
@@ -115,6 +115,9 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False):
                       '费用': None, '人工干预次数': None}}
     issues = {'已证实缺陷数': None}
     if explore:
+        if status == 'completed' and not (minimum_met and not progress['failed']
+                and task.get('cleanup') == 'confirmed' and metric(task.get('exit_code')) == 0):
+            summary['任务']['运行结果'] = '导航记录待核对'
         if not run:
             summary['导航覆盖'] = {'可用记录': '缺失'}
         else:
@@ -136,16 +139,37 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False):
         issues['业务判断'] = '未验证，导航差异需另行核查'
         summary['模型复核'] = {'状态': '探索不调用模型'}
     else:
+        from .clone.assessment import STEPS
+        # A progress file is an unsealed hint. Cross-check explicit observations
+        # before reporting a business pass or a suspected defect.
+        rows = {r['id']: r for r in cases if isinstance(r, dict) and r.get('id') in STEPS
+                } if isinstance(cases, list) else {}
+        complete = len(rows) == len(STEPS) == len(cases or [])
+        failure = False
         for stage, title in [('first', '首轮'), ('replay', '独立复测')]:
             steps = (progress.get('steps') or {}).get(stage)
-            states = [steps.get(f'L{i:02}') for i in range(1, 12)] if isinstance(steps, dict) else []
+            steps = steps if isinstance(steps, dict) else {}
+            states = [steps.get(k) for k in STEPS if steps.get(k) in ('passed', 'blocked', 'failed')]
+            complete &= (len(steps) == len(STEPS) == states.count('passed')
+                         and metric(progress['counts'][stage]) == len(STEPS))
+            for key in STEPS:
+                row = rows.get(key, {})
+                observation = row.get(stage)
+                passed = observation.get('passed') if isinstance(observation, dict) else None
+                complete &= row.get('status') == 'verified' and passed is True
+                failure |= (steps.get(key) == 'failed' and row.get('status') == 'failed'
+                            and passed is False)
             summary[title] = {'计划步骤': 11, '通过': states.count('passed') if states else None,
                               '失败': states.count('failed') if states else None,
                               '受阻': states.count('blocked') if states else None,
-                              '首个异常步骤': next((f'L{i:02}' for i, state in enumerate(states, 1)
-                                                  if state in ('failed', 'blocked')), None)}
-        failed = status == 'failed' and metric(task.get('exit_code')) == 1
-        verified = status == 'verified' and metric(task.get('exit_code')) == 0
+                              '首个异常步骤': next((k for k in STEPS
+                                                  if steps.get(k) in ('failed', 'blocked')), None)}
+        failed = status == 'failed' and metric(task.get('exit_code')) == 1 and failure
+        verified = (status == 'verified' and metric(task.get('exit_code')) == 0 and complete
+                    and task.get('cleanup') == 'confirmed' and task.get('restored') is True
+                    and progress.get('state') == 'passed')
+        if status == 'verified' and not verified:
+            summary['任务']['运行结果'] = '双轮记录待核对'
         issues['业务判断'] = ('明确断言失败，疑似缺陷待核实' if failed else
                           '双轮通过' if verified else '证据不足，无法判定')
         d = receipt or {}
@@ -193,7 +217,7 @@ def exploration_snapshot(folder, task):
     artifacts = [n for n in DISCOVERY_EXPORTS if n in names and n in task.get('artifacts', {})
                  and result['status'] in ('completed', 'failed', 'insufficient', 'blocked', 'stopped')]
     return dict(result, key=folder.name, package=task['package'], checking=checking,
-                run_summary=run_summary(result, progress, run=run),
+                run_summary=run_summary(result, progress, run=run, minimum_met=counts.get('minimum_met')),
                 progress=progress, frames=frames, artifacts=artifacts,
                 error=task.get('error') or '', review_consent=False, deputy={})
 
@@ -229,8 +253,9 @@ def snapshot(folder, active=False):
         if task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11':
             result['reconciled'] = queue.idle_evidence.reconciled(folder)
     consent = opted_in(folder, task)
+    cases = record(folder, 'cases.json').get('cases') if task.get('status') in ('verified','failed') else None
     return dict(result, deputy=receipt, review_consent=consent,
-                run_summary=run_summary(result, progress, receipt=receipt, consent=consent),
+                run_summary=run_summary(result, progress, receipt=receipt, consent=consent, cases=cases),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 

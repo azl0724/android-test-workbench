@@ -58,6 +58,8 @@ class ObservationCases(unittest.TestCase):
         self.assertNotIn('adopted', report)
         self.assertEqual(report['review'], 'required')
         self.assertEqual((report['client_exit'], report['tool_calls']), (0, 0))
+        self.assertRegex(report['response_sha256'], '^[0-9a-f]{64}$')
+        self.assertNotEqual(report['response_sha256'], report['output_sha256'])
         self.assertEqual(report['counts'], dict(candidate=3, invalid=0, baseline=2, duplicate=1))
         self.assertEqual(report['usage'], dict(prompt_tokens=20, completion_tokens=12, total_tokens=32))
         self.assertEqual(report['usage_check'], 'consistent')

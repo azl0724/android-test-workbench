@@ -147,7 +147,8 @@ def _dispatch():
             or reply['model_source'] != 'client_config' or reply['tool_calls'] != 0
             or reply['client_exit'] != 0 or not isinstance(reply['usage'], dict)):
         return report
-    report.update(client_exit=reply['client_exit'], tool_calls=reply['tool_calls'])
+    report.update(client_exit=reply['client_exit'], tool_calls=reply['tool_calls'],
+                  response_sha256=reply['response_sha256'])
     report['usage'], report['usage_check'] = _usage(reply['usage'], client=True)
     content = reply['content']
     report['status'] = 'invalid_answer'

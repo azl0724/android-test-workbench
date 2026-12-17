@@ -425,6 +425,7 @@ def verify(folder):
 
 def _blocked_trace(folder, task):
     run = read(folder/'run.json')
+    require(run['capture_code'] != 'pre_action', '首次启动时没有待操作的控件')
     reason = CAPTURE_REASONS[run['capture_code']]
     event, = run['events']
     session, = run['sessions']

@@ -67,8 +67,12 @@ class RunSummaryTest(unittest.TestCase):
         self.assertIsNone(report['导航覆盖']['入口覆盖率'])
 
     def test_paired_review_independent(self):
+        missing = self.report(profile='paired', exit_code=1)
+        self.assertIn('无法判定', missing['问题']['业务判断'])
+        self.assertIsNone(missing['首轮']['失败'])
         self.write('progress.json', dict(counts=dict(first=1, replay=0),
                    steps=dict(first=dict(L01='passed', L02='failed', private='failed'), replay={})))
+        self.write('cases.json', dict(cases=[dict(id='L02', status='failed', first=dict(passed=False))]))
         receipt = dict(status='completed', usage_check='unreconciled', result='private',
                        usage=dict(prompt_tokens=10, total_tokens=24, completion_tokens=8,
                                   private='private', cache_write_tokens=None))
@@ -78,7 +82,7 @@ class RunSummaryTest(unittest.TestCase):
             self.assertEqual(report['首轮']['失败'], 1)
             self.assertEqual(report['首轮']['首个异常步骤'], 'L02')
             self.assertIsNone(report['独立复测']['首个异常步骤'])
-            self.assertEqual(report['独立复测']['受阻'], 0)
+            self.assertIsNone(report['独立复测']['受阻'])
             self.assertEqual(report['模型复核']['总计 token'], 24)
             self.assertIn('不符', report['模型复核']['用量核对'])
             self.assertIsNone(report['模型复核']['缓存写 token'])
@@ -88,4 +92,23 @@ class RunSummaryTest(unittest.TestCase):
         invalid = self.report(profile='paired', status='verified', exit_code=0)
         self.assertEqual(invalid['模型复核']['状态'], '回执无效')
         self.assertNotIn('总计 token', invalid['模型复核'])
-        self.assertEqual(invalid['问题']['业务判断'], '双轮通过')
+        self.assertIn('无法判定', invalid['问题']['业务判断'])
+        self.assertIn('待核对', invalid['任务']['运行结果'])
+
+    def test_verified_needs_both_rounds_cases_and_cleanup(self):
+        task = dict(profile='paired', status='verified', exit_code=0, cleanup='confirmed', restored=True)
+        steps = {f'L{i:02}': 'passed' for i in range(1, 12)}
+        progress = dict(counts=dict(first=11, replay=11), state='passed',
+                        steps=dict(first=steps, replay=steps.copy()))
+        self.write('progress.json', progress)
+        self.assertIn('无法判定', self.report(**task)['问题']['业务判断'])
+        cases = [dict(id=k, status='verified', first=dict(passed=True), replay=dict(passed=True))
+                 for k in steps]
+        self.write('cases.json', dict(cases=cases))
+        self.assertEqual(self.report(**task)['问题']['业务判断'], '双轮通过')
+        self.assertIn('无法判定', self.report(**dict(task, restored=False))['问题']['业务判断'])
+        progress['steps']['replay']['L11'] = 'blocked'
+        self.write('progress.json', progress)
+        self.assertIn('无法判定', self.report(**task)['问题']['业务判断'])
+        self.write('run.json', blank())
+        self.assertIn('待核对', self.report(status='completed', exit_code=0)['任务']['运行结果'])

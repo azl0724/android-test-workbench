@@ -323,6 +323,24 @@ class CaptureDrift(unittest.TestCase):
             for value in ('帮助', '更多', '设置', '关于', '确定支付', '立即购买'):
                 self.assertNotIn(value.encode(), path.read_bytes())
 
+    def test_stale_selector_or_risk_stops_before_tap_and_post_action_capture(self):
+        current = navigation_view(page('帮助'), PKG, PKG)
+        self.engine.current, self.engine.frame = current, 'frame-0001'
+        original = self.phone.cmd
+        for changed in (page('确认支付'), page('帮助').replace('enabled="true"', 'enabled="false"'), None):
+            with self.subTest(changed=changed):
+                self.sources = iter([changed])
+                def locate(method, suffix, body=None):
+                    if suffix == '/elements':
+                        return [{W3C: 'fixture'}] if changed else []
+                    return original(method, suffix, body)
+                with patch.object(self.phone, 'cmd', side_effect=locate), self.assertRaises(OutsideTarget) as exc:
+                    self.engine.move(current.choices[0], '探索')
+                self.assertEqual(exc.exception.code, 'pre_action')
+                self.assertNotIn('/screenshot', self.calls)
+                self.assertFalse((self.root/'actions.json').exists())
+                self.check_rejected()
+
     def test_accessibility_only_change_cannot_authorize_an_action(self):
         before = page('帮助').replace('class="Button"', 'class="Button" content-desc="更多"')
         after = before.replace('更多', '确认支付')

@@ -80,6 +80,10 @@ class BlockedLaunch(unittest.TestCase):
                     reason_code=codes.split(',')[-1], minimum_met=False, business='unverified'))
                 self.assertEqual({p.name:p.read_bytes() for p in self.folder.iterdir()}, self.original)
 
+    def test_first_launch_cannot_claim_stale_selector(self):
+        self.build('pre_action')
+        self.reject()
+
     def reject(self):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
