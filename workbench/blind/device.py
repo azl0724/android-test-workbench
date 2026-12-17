@@ -167,7 +167,18 @@ def identify(package):
 
 
 class RemoteError(RuntimeError):
-    pass
+    # Keep the existing printable diagnostic, but never reconstruct protocol
+    # fields by splitting it. No extra raw message or response is retained.
+    complete_unknown_error = False
+
+    @classmethod
+    def from_response(cls, status, detail):
+        code = detail.get("error", "")
+        message = detail.get("message", "Appium error")
+        err = cls(f"{status} {code}: {str(message)[:420]}")
+        err.complete_unknown_error = (status == 500 and code == "unknown error"
+                                      and isinstance(message, str) and len(message) < 420)
+        return err
 
 
 def rpc(method, path, body=None, timeout=20):
@@ -180,7 +191,7 @@ def rpc(method, path, body=None, timeout=20):
         value = payload.get("value")
         if not 200 <= r.status < 300 or isinstance(value, dict) and value.get("error"):
             detail = value if isinstance(value, dict) else {}
-            raise RemoteError(f"{r.status} {detail.get('error', '')}: {str(detail.get('message', 'Appium error'))[:420]}")
+            raise RemoteError.from_response(r.status, detail)
         return value
     finally:
         c.close()

@@ -21,12 +21,25 @@ DEFAULTS = (LABEL, LABEL + '(1)')
 def _foreground_timeout(error, serial):
     # Match only the complete diagnostic from the bound driver. rpc() retains
     # 420 message characters. A diagnostic at that boundary may be truncated.
-    adb = os.environ.get('AT01_ADB', '')
-    if not os.path.isabs(adb) or os.path.basename(adb) != 'adb' or not serial:
+    if not isinstance(error, RemoteError) or not error.complete_unknown_error:
         return False
+    adb = os.environ.get('AT01_ADB', '')
+    if (not os.path.isabs(adb) or os.path.basename(adb) != 'adb'
+            or not isinstance(serial, str) or not re.fullmatch(r'[a-zA-Z0-9._-]+(?::[0-9]+)?', serial)):
+        return False
+    # The driver formats its command from the SDK, while the host binding
+    # uses AT01_ADB. Build the expected string from our own inputs only.
+    sdk = os.environ.get('ANDROID_HOME', '')
+    if (sdk != os.environ.get('ANDROID_SDK_ROOT', '')
+            or (sdk and (not os.path.isabs(sdk) or os.path.normpath(sdk) != sdk))):
+        return False
+    # mac_start verifies both executables separately. They need not be the
+    # same inode, and their paths are not interchangeable in diagnostics.
+    executable = os.path.join(sdk, 'platform-tools', 'adb') if sdk else adb
+    selector = serial.replace(':', r'\:')
     message = ("Could not retrieve the currently focused package and activity. "
                "Original error: Error executing adbExec. Original error: "
-               f"'Command '{adb} -P 5037 -s {serial} shell dumpsys window displays' "
+               f"'Command '{executable} -P 5037 -s {selector} shell dumpsys window displays' "
                "timed out after 20000ms'. Try to increase the 20000ms adb execution "
                "timeout represented by 'adbExecTimeout' capability")
     return len(message) < 420 and str(error) == '500 unknown error: ' + message

@@ -410,12 +410,12 @@ class TestOperatorFlow(unittest.TestCase):
             def once_on_late_front(port):
                 if port.phone.stage != 1:
                     return before_return(port)
-                from test_paired_port import TIMEOUT
-                timeout = device.RemoteError(TIMEOUT)
+                from test_paired_port import diagnostic
+                timeout = diagnostic()
                 # SyntheticPhone.source() itself calls front() when building
                 # its fixture. Keep those internal calls off the RPC sequence.
                 xml = port.phone.source()
-                with patch.dict('os.environ', AT01_ADB='/test/adb'), \
+                with patch.dict('os.environ', AT01_ADB='/test/adb', ANDROID_HOME='', ANDROID_SDK_ROOT=''), \
                      patch.object(port.phone, 'front', side_effect=[HOST, timeout, HOST, HOST]), \
                      patch.object(port.phone, 'source', return_value=xml) as reads:
                     before_return(port)
