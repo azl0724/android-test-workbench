@@ -71,7 +71,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.13　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.14　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -125,6 +125,11 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 </div>
 <table><thead><tr><th>ID</th><th>核验步骤</th><th>首轮</th><th>复测</th></tr></thead><tbody id="steps"></tbody></table>
 </div>
+<details id="runSummary" hidden><summary>单任务指标与问题</summary>
+<div id="summaryRows"></div>
+<p>仅汇总本次记录，未知值在 JSON 中为 null。运行耗时不含排队和模型复核。受阻不计为缺陷，清单不能替代原件核验。</p>
+<button id="downloadSummary">下载脱敏问题与指标 JSON</button>
+</details>
 <details><summary>任务与构建信息</summary><div id="meta"></div></details>
 </section>
 <section id="review" hidden>
@@ -208,7 +213,7 @@ function controls(){
 }
 function renderExplore(t,p){
  const stats=[['已见页面','pages'],['页面状态','states'],['发现入口','entries'],['最深层级','depth'],
-   ['探索动作','actions'],['复测一致','matched'],['复测失败','failed'],['未覆盖','uncovered']]
+   ['探索动作','actions'],['复测一致','matched'],['复测差异','failed'],['未覆盖','uncovered']]
  $('stats').replaceChildren(...stats.map(([title,key])=>{
    const box=node('div',title)
    box.append(node('b',p[key]??'—'))
@@ -216,6 +221,21 @@ function renderExplore(t,p){
    return box
  }))
  $('end').textContent=p.end&&p.end!==t.error?'探索结束原因　'+p.end:''
+}
+function renderSummary(report){
+ $('runSummary').hidden=!report
+ $('summaryRows').replaceChildren(...Object.entries(report||{}).map(([title,fields])=>{
+   const row=node('p','')
+   row.append(node('b',title+'　'),Object.entries(fields).map(([k,v])=>k+' '+(v??'未知')).join(' · '))
+   return row
+ }))
+ $('downloadSummary').onclick=report?()=>{
+   const link=node('a','')
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
+   link.download='run-summary.json'
+   link.click()
+   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+ }:null
 }
 function render(){
  const rows=visible()
@@ -255,6 +275,7 @@ function render(){
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
    !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?(t.reconciled?'原任务受阻。后续独立还原已核验，不计通过。':t.activation_only?'本次首步受阻，独立核查仅有唤醒动作。未安装、未写入，不计通过。':'尚未确认安全还原，请人工核查。'):''].filter(Boolean).join(' ')
+ renderSummary(t.run_summary)
  if(exploring)renderExplore(t,p)
  const stages=['first','replay']
  for(const stage of stages){

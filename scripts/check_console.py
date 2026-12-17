@@ -84,6 +84,8 @@ def click_through(tmp, root):
         options = {'args':['--headless', '--no-sandbox', '--disable-gpu', '--disable-sync',
                            '--disable-background-networking', '--window-size=1360,1060',
                            '--user-data-dir='+str(tmp/'clicks')]}
+        options['prefs'] = {'download.default_directory': str(tmp.resolve()),
+                            'download.prompt_for_download': False}
         caps = {'browserName':'chrome', 'goog:chromeOptions':options}
         sid = call('/session', {'capabilities':{'alwaysMatch':caps}})['sessionId']
         base = '/session/'+sid
@@ -178,6 +180,14 @@ def click_through(tmp, root):
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#issue").innerText.includes("缺少原工作台设备绑定")')
             assert test('document.querySelector("#target").textContent') == package
+            wait(lambda: test('!document.querySelector("#runSummary").hidden'))
+            click('#runSummary summary')
+            click('#downloadSummary')
+            summary = tmp/'run-summary.json'
+            wait(summary.is_file)
+            data = summary.read_text(encoding='utf-8')
+            assert package not in data and json.loads(data)['任务']['模式'] == '通用探索'
+            click('#runSummary summary')
             wait(lambda: test('!document.querySelector("#exploreStart").disabled'))
             test('document.querySelector("#exploreStart").dispatchEvent(new MouseEvent("click",{detail:2}))')
             (path, body), = test('window.posts')

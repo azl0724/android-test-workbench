@@ -1,5 +1,6 @@
 """One local queue for read-only discovery and paired Clone App runs."""
 import argparse
+from datetime import datetime
 from hashlib import sha256
 import json
 import os
@@ -86,6 +87,83 @@ def checked_receipt(folder, active):
     return dict(status='invalid')
 
 
+def metric(value, limit=10**8):
+    return value if type(value) is int and 0 <= value <= limit else None
+
+
+def run_summary(task, progress, *, run=None, receipt=None, consent=False):
+    """Build a download from fixed labels and counts only. Never copy task text."""
+    from .blind.device import CAPTURE_REASONS
+    from .blind.engine import feature_rows
+
+    explore = run is not None
+    outcomes = ({'completed': '导航达标', 'failed': '导航复测失败',
+                 'insufficient': '导航证据不足', 'stopped': '已停止'} if explore else
+                {'verified': '双轮已验证', 'failed': '任务失败'})
+    outcomes['blocked'] = '受阻或证据不足'
+    status = task.get('status')
+    if not isinstance(status, str) or status not in outcomes:
+        return None
+    elapsed = None
+    try:
+        delta = datetime.fromisoformat(task['ended']) - datetime.fromisoformat(task['started'])
+        elapsed = metric(round(delta.total_seconds() * 1000), 10**12)
+    except (KeyError, TypeError, ValueError):
+        pass
+    summary = {'任务': {'模式': '通用探索' if explore else '双轮配对',
+                      '运行结果': outcomes[status], '运行毫秒': elapsed,
+                      '费用': None, '人工干预次数': None}}
+    issues = {'已证实缺陷数': None}
+    if explore:
+        if not run:
+            summary['导航覆盖'] = {'可用记录': '缺失'}
+        else:
+            rows = feature_rows(run)
+            covered = sum(r['status'] in ('observed', 'cycle', 'unchanged') for r in rows)
+            code = run.get('capture_code')
+            if isinstance(code, str) and code in CAPTURE_REASONS:
+                issues['采集异常'] = CAPTURE_REASONS[code]
+            summary['导航覆盖'] = {
+                '已探索入口': covered, '发现入口': len(rows),
+                '入口覆盖率': f'{covered/len(rows):.1%}' if rows else None,
+                '复测一致占全部入口': f"{progress['matched']/len(rows):.1%}" if rows else None,
+                '最深层级': metric(progress['depth']), '复测一致': progress['matched'],
+                '未覆盖（含受阻）': progress['uncovered']}
+            issues.update({'导航复测差异': progress['failed'],
+                           '探索受阻': sum(r['status'] == 'blocked' for r in rows),
+                           '复测受阻': sum(r.get('replay', {}).get('status') == 'blocked'
+                                      for r in rows)})
+        issues['业务判断'] = '未验证，导航差异需另行核查'
+        summary['模型复核'] = {'状态': '探索不调用模型'}
+    else:
+        for stage, title in [('first', '首轮'), ('replay', '独立复测')]:
+            steps = (progress.get('steps') or {}).get(stage)
+            states = [steps.get(f'L{i:02}') for i in range(1, 12)] if isinstance(steps, dict) else []
+            summary[title] = {'计划步骤': 11, '通过': states.count('passed') if states else None,
+                              '失败': states.count('failed') if states else None,
+                              '受阻': states.count('blocked') if states else None,
+                              '首个异常步骤': next((f'L{i:02}' for i, state in enumerate(states, 1)
+                                                  if state in ('failed', 'blocked')), None)}
+        failed = status == 'failed' and metric(task.get('exit_code')) == 1
+        verified = status == 'verified' and metric(task.get('exit_code')) == 0
+        issues['业务判断'] = ('明确断言失败，疑似缺陷待核实' if failed else
+                          '双轮通过' if verified else '证据不足，无法判定')
+        d = receipt or {}
+        states = {'pending': '待复核', 'running': '复核中', 'completed': '已返回',
+                  'blocked': '复核受阻', 'invalid': '回执无效', 'unknown': '调用结果未知'}
+        review = {'状态': states.get(d.get('status'), '暂无回执' if consent else '未启用')}
+        review['耗时毫秒'] = metric(d.get('elapsed_ms'))
+        if d.get('status') == 'completed':
+            checks = {'consistent': '一致', 'unreconciled': '分项与总量不符'}
+            review['用量核对'] = checks.get(d.get('usage_check'), '未知')
+            for key, title in [('prompt', '输入'), ('completion', '输出'), ('cache_read', '缓存读'),
+                               ('cache_write', '缓存写'), ('total', '总计')]:
+                review[title + ' token'] = metric(d.get('usage', {}).get(key + '_tokens'))
+        summary['模型复核'] = review
+    summary['问题'] = issues
+    return summary
+
+
 def exploration_snapshot(folder, task):
     from .blind.report import stats
     if not (re.fullmatch(EXPLORE, folder.name) and task.get('origin') == 'console'
@@ -115,6 +193,7 @@ def exploration_snapshot(folder, task):
     artifacts = [n for n in DISCOVERY_EXPORTS if n in names and n in task.get('artifacts', {})
                  and result['status'] in ('completed', 'failed', 'insufficient', 'blocked', 'stopped')]
     return dict(result, key=folder.name, package=task['package'], checking=checking,
+                run_summary=run_summary(result, progress, run=run),
                 progress=progress, frames=frames, artifacts=artifacts,
                 error=task.get('error') or '', review_consent=False, deputy={})
 
@@ -149,7 +228,9 @@ def snapshot(folder, active=False):
         result['activation_only'] = queue.idle_evidence.no_change(folder)
         if task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11':
             result['reconciled'] = queue.idle_evidence.reconciled(folder)
-    return dict(result, deputy=receipt, review_consent=opted_in(folder, task),
+    consent = opted_in(folder, task)
+    return dict(result, deputy=receipt, review_consent=consent,
+                run_summary=run_summary(result, progress, receipt=receipt, consent=consent),
                 key=key, progress=progress, error=error, frames=frames,
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 

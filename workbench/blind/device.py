@@ -21,6 +21,8 @@ LAUNCH_WAIT_MS = 1350
 OBSERVATION_WAIT_MS = 240
 STABILITY_WAIT_MS = 340
 OBSERVATION_RETRY_MS = 1100
+RESAMPLE_IDLE_MS = 150
+SETTINGS = '/appium/settings'
 CAPTURE_REASONS = {
     'foreground': '前台应用与目标不一致，已停止采集',
     'tree': '界面结构无法归属到单一目标应用，已停止采集',
@@ -228,6 +230,7 @@ class Phone:
         self.guard = guard
         self.retry_guard = guard
         self._retrying = False
+        self._resampling = False
         self.interpret = interpreter
         self.scoped = interpreter is navigation_view
         self.route = None
@@ -272,7 +275,7 @@ class Phone:
 
     def cmd(self, method, suffix, body=None):
         self.guard()
-        if self._retrying and method == 'GET':
+        if self._retrying and (method == 'GET' or suffix == SETTINGS):
             self.retry_guard()
         timeout = 90 if suffix == '/screenshot' else 45
         try:
@@ -359,6 +362,7 @@ class Phone:
                 # Guard every retry read after waits and slow RPCs. Never apply
                 # the exploration budget to initial reads or session cleanup.
                 self._retrying = self.scoped and bool(attempt)
+                self._resampling = self.scoped and after_drift
                 result = self._observe(launching and not attempt, pending)
                 if self._retrying:
                     self.retry_guard()
@@ -380,12 +384,51 @@ class Phone:
                 self.retry_guard()
             finally:
                 self._retrying = False
+                self._resampling = False
         raise RuntimeError('页面采样失败')
+
+    def _idle_timeout(self):
+        settings = self.cmd('GET', SETTINGS)
+        delay = settings.get('waitForIdleTimeout') if isinstance(settings, dict) else None
+        require(type(delay) is int and 0 <= delay <= 2**31 - 1, '无法核对会话空闲等待')
+        return delay
+
+    def _set_idle_timeout(self, delay):
+        self.cmd('POST', SETTINGS, {'settings': {'waitForIdleTimeout': delay}})
+        require(self._idle_timeout() == delay, '会话空闲等待回读不符')
 
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
         time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
+        if not self._resampling:
+            return self._capture_pair(pending)
+        # Only the spare, read-only observation of an acknowledged launch.
+        # UiAutomator2 waits for UI idle before clearing the source cache.
+        # Never change device settings or leave the reduced timeout in use
+        # for element location, gestures, verification or the next capture.
+        original = self._idle_timeout()
+        if original <= RESAMPLE_IDLE_MS:
+            return self._capture_pair(pending)
+        rejected = None
+        try:
+            self._set_idle_timeout(RESAMPLE_IDLE_MS)
+            return self._capture_pair(pending)
+        except OutsideTarget as exc:
+            rejected = exc
+            raise
+        finally:
+            # If stopped or over budget, the guard refuses further RPCs and
+            # the worker tears down this session. Never proceed on uncertainty.
+            try:
+                self._set_idle_timeout(original)
+            except Exception as recovery:
+                if rejected is not None:
+                    raise rejected from recovery
+                raise
+
+    def _capture_pair(self, pending):
         last = None
+        previous = None
         for i in range(6):
             if self.scoped:
                 xml, view = self._scoped_source('barrier')
@@ -397,6 +440,14 @@ class Phone:
                 view = self.interpret(xml, self.package, front)
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
+            # On the spare attempt, take the shot at the first opportunity
+            # after two reads of the same layout and control states. This
+            # chooses a time only. The adjacent full states MUST still match.
+            if (self._resampling and previous and previous.choices and view.choices
+                    and previous.page == view.page
+                    and set(drift_categories(previous, view)) <= {'text', 'description', 'policy'}):
+                break
+            previous = view
             last = (view.state, view.barrier)
             # Sleep between reads only. Do not let the last foreground check
             # go stale while waiting for a seventh stability probe that never runs.
@@ -441,7 +492,13 @@ class Phone:
         matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
         require(len(matches) == 1, '实时定位不唯一')
         element = matches[0][W3C]
-        fresh = self.interpret(self.source(), self.package, self.front())
+        if self.scoped:
+            # A barrier found while locating an element is terminal, including
+            # when the subsequent foreground check times out. No tap was sent.
+            _, fresh = self._scoped_source('barrier')
+            self.require_foreground()
+        else:
+            fresh = self.interpret(self.source(), self.package, self.front())
         require(fresh.state == current.state and not fresh.barrier and
                 operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
         if operation['kind'] == 'tap':

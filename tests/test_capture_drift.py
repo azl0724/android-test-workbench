@@ -8,7 +8,7 @@ from unittest.mock import patch
 import zlib
 
 from workbench.blind.common import read
-from workbench.blind.device import OutsideTarget, Phone, valid_screenshot
+from workbench.blind.device import OutsideTarget, Phone, RESAMPLE_IDLE_MS, SETTINGS, W3C, valid_screenshot
 from workbench.blind.engine import Engine, Stopped, blank
 from workbench.blind.screen import navigation_view
 
@@ -82,6 +82,8 @@ class CaptureDrift(unittest.TestCase):
         self.launch_timeout = False
         self.timeout_after_source = None
         self.first_png = DISCARDED_PNG
+        self.idle = 10000
+        self.settings = []
         self.phone = Phone(self.root, interpreter=navigation_view)
         self.phone.route = '/session/fake'
         self.phone.package = PKG
@@ -93,6 +95,14 @@ class CaptureDrift(unittest.TestCase):
     def reply(self, method, path, body, timeout):
         suffix = path.removeprefix(self.phone.route)
         self.calls.append(suffix)
+        if suffix == SETTINGS:
+            if method == 'POST':
+                self.idle = body['settings']['waitForIdleTimeout']
+                self.assertEqual(body, {'settings': {'waitForIdleTimeout': self.idle}})
+                self.settings.append(self.idle)
+                return None
+            self.assertEqual((method, body), ('GET', None))
+            return {'waitForIdleTimeout': self.idle}
         if method == 'POST':
             self.assertEqual((suffix, body['script']), ('/execute/sync', 'mobile: startActivity'))
             if self.launch_timeout:
@@ -203,6 +213,95 @@ class CaptureDrift(unittest.TestCase):
         self.assertEqual(sleeps, [0, 3, 6, 9, 12, 15])
         self.assertEqual(self.calls, FIRST_ATTEMPT[1:])
         self.assertEqual(self.calls.count(FRONT), 14)
+
+    def test_spare_reads_at_changed_cadence_and_requires_exact_adjacent_match(self):
+        # Two changing captions on the same layout. The second persists over
+        # the shot, then disappears before the old sixth read.
+        self.sources = iter(INITIAL + [DRIFT, page('discard-7'), STABLE, STABLE] + INITIAL)
+        self.engine.discover()
+        self.check_first_attempt()
+        self.assertEqual(self.settings, [RESAMPLE_IDLE_MS, 10000])
+        self.assertEqual(self.calls[len(FIRST_ATTEMPT):],
+                         [SETTINGS] * 3 + [FRONT, '/source', FRONT] * 2 +
+                         ['/screenshot', FRONT, '/source', FRONT] + [SETTINGS] * 2)
+        self.assertEqual((self.root/'frame-0001.xml').read_text(), STABLE)
+        self.check_no_discarded_data()
+
+    def test_different_control_or_shape_is_not_an_early_window(self):
+        for changed in [STABLE.replace('true', 'false'),
+                        STABLE.replace('</hierarchy>', '<node/></hierarchy>').replace(
+                            '<node/>', f'<node package="{PKG}"/>')]:
+            with self.subTest(changed=changed):
+                self.calls.clear()
+                self.sources = iter([changed, STABLE, STABLE, STABLE])
+                self.phone.observe(after_drift=True)
+                self.assertEqual(self.calls.count('/source'), 4)
+
+    def test_already_short_timeout_never_increased(self):
+        self.idle = 90
+        self.sources = iter(INITIAL + [DRIFT, STABLE, STABLE, STABLE])
+        self.engine.discover()
+        self.assertEqual(self.settings, [])
+        self.assertEqual(self.calls.count(SETTINGS), 1)
+
+    def test_stop_after_adjustment_sends_no_further_rpc(self):
+        def guard():
+            if self.settings:
+                raise Stopped()
+        self.phone.guard = guard
+        with self.assertRaises(Stopped):
+            self.phone.observe(after_drift=True)
+        self.assertEqual(self.calls, [SETTINGS, SETTINGS])
+        self.check_rejected()
+
+    def test_known_barrier_survives_restore_timeout(self):
+        self.sources = iter([BARRIER])
+        original = self.phone.cmd
+        def restore(method, suffix, body=None):
+            if suffix == SETTINGS and method == 'POST' and self.settings:
+                raise TimeoutError()
+            return original(method, suffix, body)
+        with patch.object(self.phone, 'cmd', side_effect=restore), self.assertRaises(OutsideTarget) as exc:
+            self.phone.observe(after_drift=True)
+        self.assertEqual(exc.exception.code, 'barrier')
+        self.assertNotIn('/screenshot', self.calls)
+        self.check_rejected()
+
+    def test_unconfirmed_setting_or_restore_cannot_yield_a_frame(self):
+        original = self.phone.cmd
+        for fail_on in (1, 2, 3):
+            with self.subTest(read=fail_on):
+                self.idle = 10000
+                self.calls.clear()
+                self.settings.clear()
+                self.sources = iter([STABLE] * 3)
+                def wrong(method, suffix, body=None):
+                    result = original(method, suffix, body)
+                    if method == 'GET' and suffix == SETTINGS and len(self.settings) == fail_on - 1:
+                        return {'waitForIdleTimeout': True if fail_on == 1 else 999}
+                    return result
+                with patch.object(self.phone, 'cmd', side_effect=wrong), self.assertRaises(RuntimeError):
+                    self.phone.observe(after_drift=True)
+                self.assertEqual(self.calls.count('/screenshot'), int(fail_on == 3))
+                self.assertEqual(self.idle, 10000)
+                self.check_rejected()
+
+    def test_barrier_after_lookup_prevents_tap_and_capture_even_if_front_times_out(self):
+        current = navigation_view(page('帮助'), PKG, PKG)
+        self.engine.current, self.engine.frame = current, 'frame-0001'
+        self.sources = iter([BARRIER])
+        self.timeout_after_source = 1
+        original = self.phone.cmd
+        def locate(method, suffix, body=None):
+            if suffix == '/elements':
+                return [{W3C: 'fixture'}]
+            return original(method, suffix, body)
+        with patch.object(self.phone, 'cmd', side_effect=locate), self.assertRaises(OutsideTarget) as exc:
+            self.engine.move(current.choices[0], '探索')
+        self.assertEqual(exc.exception.code, 'barrier')
+        self.assertEqual(self.calls, [FRONT, FRONT, '/source', FRONT])
+        self.assertFalse((self.root/'actions.json').exists())
+        self.check_rejected()
 
     def test_same_layout_does_not_excuse_changed_labels_and_policy(self):
         def label(text, description):
