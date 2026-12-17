@@ -1,7 +1,7 @@
 {
   "version": "clone-v1",
   "operator": {
-    "version": "0.3.0-preview.9",
+    "version": "0.3.0-preview.10",
     "profile": "paired",
     "probe": {"package": "dev.workbench.fixture.probev03", "label": "ATW V03 Probe", "permissions": []},
     "collaboration": {

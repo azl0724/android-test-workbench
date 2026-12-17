@@ -302,27 +302,38 @@ class Phone:
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
 
-    def source(self, *, barrier_code=None):
+    def source(self):
         if self.scoped:
-            self.require_foreground()
+            return self._scoped_source()[0]
         xml = self.cmd("GET", "/source")
-        if self.scoped:
-            try:
-                if not target_tree(xml, self.package):
-                    raise OutsideTarget('tree')
-            except (ET.ParseError, TypeError, ValueError, LookupError):
-                raise OutsideTarget() from None
-            try:
-                self.require_foreground()
-            except (TimeoutError, ConnectionError, RemoteError):
-                # A failed foreground recheck cannot erase an already received
-                # barrier. The tree is only used to veto a retry, never saved.
-                if barrier_code and self.interpret(xml, self.package, self.package).barrier:
-                    raise OutsideTarget(barrier_code) from None
-                raise
-        else:
-            ET.fromstring(xml)
+        ET.fromstring(xml)
         return xml
+
+    def _scoped_source(self, barrier_code=None):
+        # The final foreground check follows parsing. With no intervening wait
+        # or RPC, it can also guard the next screenshot. Conversely, the first
+        # check here guards the screenshot that immediately preceded this read.
+        self.require_foreground()
+        xml = self.cmd("GET", "/source")
+        try:
+            if not target_tree(xml, self.package):
+                raise OutsideTarget('tree')
+        except (ET.ParseError, TypeError, ValueError, LookupError):
+            raise OutsideTarget() from None
+        view = self.interpret(xml, self.package, self.package) if barrier_code else None
+        try:
+            self.require_foreground()
+        except (TimeoutError, ConnectionError, RemoteError):
+            # A late timeout cannot erase an already observed barrier.
+            if view and view.barrier:
+                raise OutsideTarget(barrier_code) from None
+            raise
+        if view is not None:
+            if view.barrier:
+                raise OutsideTarget(barrier_code)
+            if not view.page or not view.state:
+                raise OutsideTarget()
+        return xml, view
 
     def require_foreground(self):
         if self.front() != self.package:
@@ -366,17 +377,8 @@ class Phone:
         last = None
         for i in range(6):
             if self.scoped:
-                xml = self.source(barrier_code='barrier')
-                if not target_tree(xml, self.package):
-                    raise OutsideTarget('tree')
-                view = self.interpret(xml, self.package, self.package)
-                if view.barrier:
-                    raise OutsideTarget('barrier')
-                if not view.page or not view.state:
-                    raise OutsideTarget()
-                front = self.front()
-                if front != self.package:
-                    raise OutsideTarget('foreground')
+                xml, view = self._scoped_source('barrier')
+                front = self.package  # verified immediately after interpreting this XML
             else:
                 xml = self.source()
                 dump(pending, xml.encode())
@@ -385,18 +387,14 @@ class Phone:
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
             last = (view.state, view.barrier)
-            time.sleep(STABILITY_WAIT_MS / 1000)
-        if self.scoped:
-            self.require_foreground()
+            # Sleep between reads only. Do not let the last foreground check
+            # go stale while waiting for a seventh stability probe that never runs.
+            if not self.scoped or i < 5:
+                time.sleep(STABILITY_WAIT_MS / 1000)
         encoded = self.cmd('GET', '/screenshot')
         if self.scoped:
-            self.require_foreground()
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
-            fresh = self.interpret(self.source(barrier_code='post_barrier'), self.package, self.package)
-            if fresh.barrier:
-                raise OutsideTarget('post_barrier')
-            if not fresh.page or not fresh.state:
-                raise OutsideTarget()
+            _, fresh = self._scoped_source('post_barrier')
             if not isinstance(encoded, (bytes, str)) or len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
                 raise OutsideTarget()
             try:

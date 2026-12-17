@@ -25,6 +25,13 @@ def _picker_reference(entry, scanned, inventory):
         return scanned
 
 
+def _check_window(raw):
+    tree = ET.fromstring(raw)
+    check(tree.tag == 'hierarchy' and all(
+        n.get('package') in (None, '', HOST, PROBE) and n.get('password') != 'true'
+        for n in tree.iter() if n.get('displayed') != 'false'), '外部窗口或密码提示')
+
+
 def _window(tree):
     ids = {n.get('window-id') for n in tree.iter() if n is not tree}
     check(len(ids) == 1 and next(iter(ids)) and tree.tag == 'hierarchy'
@@ -32,6 +39,25 @@ def _window(tree):
           and all(n.get('package') == HOST and n.get('displayed') == 'true'
                   for n in tree.iter() if n is not tree), '选择页窗口归属或可见性不明')
     return ids.pop()
+
+
+# This phrase describes a read of installed apps, never an install action.
+# Only the isolated, non-interactive status below the toolbar can use it.
+_READING_INSTALLED = re.compile(
+    r'(?:正在)?(?:加载|读取|扫描|查找|查询|检索|列出|初始化)(?:本机|手机上|设备上)?'
+    r'已安装的?(?:应用程序|应用|软件)(?:列表)?(?:中)?(?:[, ]*请稍[候等])?[.。…]{0,6}')
+
+
+def _picker_title(ns, prior):
+    # The loading layout can size the title differently. Only its right edge
+    # can move. Both variants must fit beside the same back icon in the bar.
+    left, top, right, bottom = picker_scan._bounds(ns[7])
+    bx, by, br, bb = picker_scan._bounds(ns[8])
+    x, y, r, b = picker_scan._bounds(ns[9])
+    x0, y0, r0, b0 = picker_scan._bounds(prior[9])
+    check((x, y, b) == (x0, y0, b0) and left <= bx and br <= x
+          and max(r, r0) <= right and top <= min(by, y) and max(bb, b) <= bottom,
+          '选择页标题未在同一顶栏内或与返回图标重叠')
 
 
 def _loading_picker(raw, reference):
@@ -55,9 +81,19 @@ def _loading_picker(raw, reference):
         (6, 'LinearLayout'), (10, 'ImageView'), (10, 'TextView'))]
     check(structure(root) == shape and structure(full)[:9] == shape[:9]
           and all(a.tag == b.tag and all(a.get(k) == b.get(k) for k in
-                  (*controls.FIELDS, 'bounds', 'enabled', 'clickable'))
-                  for a, b in zip(ns[:10], prior[:10])), '选择页标题栏或占位层级不符')
+                  (*controls.FIELDS, 'enabled', 'clickable'))
+                  for a, b in zip(ns[:10], prior[:10]))
+          and all(a.get('bounds') == b.get('bounds') for a, b in zip(ns[:9], prior[:9])),
+          '选择页标题栏或占位层级不符')
     back, title, label = ns[8], ns[9], ns[12]
+    status = normalize('NFKC', label.get('text', ''))
+    reading = (_READING_INSTALLED.fullmatch(status) is not None
+               and (status.startswith('正在') or status.rstrip('.。').endswith(('中', '请稍等', '请稍候'))
+                    or status.endswith(('..', '。。'))))
+    if reading:
+        _picker_title(ns, prior)
+    else:
+        check(title.get('bounds') == prior[9].get('bounds'), '缺少可核实的加载状态或标题范围不同')
     check(title.get('text') == '选择应用程序'
           and [n for n in ns if n.get('text')] == [title, label]
           and [n for n in ns if n.get('content-desc')] == [back]
@@ -67,15 +103,23 @@ def _loading_picker(raw, reference):
           '选择页标题、返回或占位标签不符')
     for i, n in enumerate(ns[1:], 1):
         words = normalize('NFKC', controls._words(n))
+        if i > 9:
+            identifier = normalize('NFKC', n.get('resource-id', '').rsplit('/', 1)[-1]).casefold()
+            check(all(n.get(k, 'false') == 'false' for k in ('focusable', 'accessibility-focused'))
+                  and not re.search(r'access|request|install|download|permission|grant|allow|accept|'
+                                    r'click|button|confirm|retry|continue|dialog|popup|支付|下载|请求|许可',
+                                    identifier), '加载提示可能需要交互')
+        denied = controls.DENY.findall(words)
         check(n.tag in ('node', n.get('class')) and n.get('enabled') == 'true'
               and n.get('clickable') in ('true', 'false')
               and all(n.get(k, 'false') == 'false' for k in (
                   'password', 'long-clickable', 'scrollable', 'checkable', 'checked', 'editable',
                   'context-clickable', 'dismissable', 'text-entry-key', 'showing-hint',
-                  'focused', 'selected', 'content-invalid'))
+                  'focused', 'selected', 'content-invalid', 'can-open-popup'))
               and not any(n.get(k) for k in ('hint', 'tooltip-text', 'state-description', 'error'))
               and n.get('resource-id') not in (ADD, NAME, H+'indexableLayout', H+'ll_his_list')
-              and not any(rule.search(words) for rule in (AUTH, HAZARD, controls.DENY, controls.DESTRUCTIVE))
+              and not any(rule.search(words) for rule in (AUTH, HAZARD, controls.DESTRUCTIVE))
+              and (not denied or (n is label and reading and denied == ['安装']))
               and (i <= 9 or not re.search(r'点击|重试|返回|失败|错误|异常|打开|设置|没有可选|'
                                             r'\b(?:btn|button|retry|atw|error|continue|proceed)\b', words, re.I))
               and not re.search(r'确定|确认|取消|拒绝|警告|弹窗|对话框|隐私|协议|开启|继续|广告|'
@@ -305,10 +349,7 @@ class PairedPort(Port):
 
     def _sample(self, package=HOST):
         ns = super()._sample(package)
-        tree = ET.fromstring(self.view.xml)
-        check(tree.tag == 'hierarchy' and all(
-            n.get('package') in (None, '', HOST, PROBE) and n.get('password') != 'true'
-            for n in tree.iter() if n.get('displayed') != 'false'), '外部窗口或密码提示')
+        _check_window(self.view.xml)
         if package == PROBE:
             check(all(n.get('package') == PROBE for n in ns), '原应用窗口不独立')
         elif not any(n.get('resource-id', '').startswith(P) for n in ns):

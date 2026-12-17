@@ -174,16 +174,23 @@ class ScreenPolicy(unittest.TestCase):
             original = '<hierarchy>' + node('倒计时 9 秒') + button('帮助') + '</hierarchy>'
             changed = original.replace('9 秒', '8 秒')
             png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII='
-            with patch.object(phone, 'front', return_value=PKG), \
-                    patch.object(phone, 'source', return_value=original) as source, \
-                    patch.object(phone, 'cmd', return_value=png) as command, \
+            current = original
+
+            def command(method, suffix, body=None):
+                if (method, suffix) == ('GET', '/source'):
+                    return current
+                if (method, suffix) == ('GET', '/screenshot'):
+                    return png
+                self.assertEqual((method, suffix), ('POST', '/elements'))
+                return [{W3C: 'item'}]
+
+            with patch.object(phone, 'front', return_value=PKG), patch.object(phone, 'cmd', command), \
                     patch.object(phone, 'action') as action, patch('workbench.blind.device.time.sleep'):
                 observed, *_ = phone.observe()
                 self.assertEqual(observed, navigation_view(original, PKG, PKG))
-                command.return_value = [{W3C: 'item'}]
-                source.return_value = changed
+                current = changed
                 phone.operate(observed.choices[0], observed)
-                source.return_value = changed.replace('class="Button"', 'class="Button" checkable="true"')
+                current = changed.replace('class="Button"', 'class="Button" checkable="true"')
                 with self.assertRaises(RuntimeError):
                     phone.operate(observed.choices[0], observed)
                 action.assert_called_once()
@@ -284,7 +291,7 @@ class CaptureScope(unittest.TestCase):
             run = blank()
             folder = Path(temp)
             with (patch.object(phone, 'front', return_value='org.other'),
-                  patch.object(phone, 'source', wraps=phone.source) as source, patch.object(phone, 'cmd') as cmd,
+                  patch.object(phone, '_scoped_source', wraps=phone._scoped_source) as source, patch.object(phone, 'cmd') as cmd,
                   patch.object(phone, 'start') as launch, patch('workbench.blind.device.time.sleep')):
                 with self.assertRaises(OutsideTarget):
                     Engine(folder, run, phone, lambda: None).discover()

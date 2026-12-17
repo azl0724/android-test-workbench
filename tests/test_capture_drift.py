@@ -31,8 +31,8 @@ INITIAL = [page(f'discard-{i}') for i in range(6)]
 DRIFT = page('discard-6')
 BARRIER = page('请先登录')
 STABLE = page('完成页')
-FIRST_ATTEMPT = (['/execute/sync'] + [FRONT, '/source', FRONT, FRONT] * 6
-                 + [FRONT, '/screenshot', FRONT, FRONT, '/source', FRONT])
+FIRST_ATTEMPT = (['/execute/sync'] + [FRONT, '/source', FRONT] * 6
+                 + ['/screenshot', FRONT, '/source', FRONT])
 
 
 def chunk(tag, payload=b''):
@@ -174,6 +174,67 @@ class CaptureDrift(unittest.TestCase):
                 self.assertNotIn('/execute/sync', self.calls)
                 views.append(observed.state)
             self.assertEqual(views[0], views[1])
+
+    def test_each_scope_boundary_still_stops_on_foreground_loss(self):
+        expected = [FRONT, '/source', FRONT] * 2 + ['/screenshot', FRONT, '/source', FRONT]
+        original = self.phone.front
+        for index, command in enumerate(expected):
+            if command != FRONT:
+                continue
+            with self.subTest(boundary=index):
+                self.calls.clear()
+                self.sources = iter([STABLE] * 3)
+
+                def front():
+                    found = original()
+                    return 'org.other' if len(self.calls) == index + 1 else found
+
+                with patch.object(self.phone, 'front', front), self.assertRaises(OutsideTarget) as exc:
+                    self.engine.capture()
+                self.assertEqual(exc.exception.code, 'foreground')
+                self.assertEqual(self.calls, expected[:index + 1])
+                self.check_rejected()
+
+    def test_sixth_probe_has_no_gap_before_screenshot(self):
+        self.sources = iter(INITIAL + [INITIAL[-1]])
+        sleeps = []
+        with patch('workbench.blind.device.time.sleep', side_effect=lambda n: sleeps.append(len(self.calls))):
+            self.phone.observe(launching=True)
+        self.assertEqual(sleeps, [0, 3, 6, 9, 12, 15])
+        self.assertEqual(self.calls, FIRST_ATTEMPT[1:])
+        self.assertEqual(self.calls.count(FRONT), 14)
+
+    def test_same_layout_does_not_excuse_changed_labels_and_policy(self):
+        def label(text, description):
+            return page(text).replace('class="Button"', f'class="Button" content-desc="{description}"')
+        before = label('帮助', '更多')
+        after = label('设置', '关于')
+        danger = label('确定支付', '立即购买')
+        self.sources = iter([before, before, after, after, after, danger])
+        with self.assertRaises(OutsideTarget) as exc:
+            self.engine.discover()
+        self.assertEqual(exc.exception.code, 'drift')
+        event, = self.run_data['events']
+        self.assertEqual(event['drift_checks'], [['text', 'description', 'policy']] * 2)
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertEqual(self.calls.count('/screenshot'), 2)
+        self.assertEqual(self.run_data['actions'], 1)
+        self.check_rejected()
+        for path in self.root.iterdir():
+            for value in ('帮助', '更多', '设置', '关于', '确定支付', '立即购买'):
+                self.assertNotIn(value.encode(), path.read_bytes())
+
+    def test_accessibility_only_change_cannot_authorize_an_action(self):
+        before = page('帮助').replace('class="Button"', 'class="Button" content-desc="更多"')
+        after = before.replace('更多', '确认支付')
+        self.sources = iter([before, before, after])
+        with self.assertRaises(OutsideTarget) as exc:
+            self.engine.capture()
+        self.assertEqual(exc.exception.changes, ('description', 'policy'))
+        self.assertFalse(navigation_view(before, PKG, PKG).choices[0]['reason'])
+        self.assertTrue(navigation_view(after, PKG, PKG).choices[0]['reason'])
+        self.assertNotIn('/execute/sync', self.calls)
+        self.check_rejected()
 
     def test_drift_recaptures_only_the_pair_and_never_relaunches(self):
         self.sources = iter(INITIAL + [DRIFT] + [STABLE] * 3)

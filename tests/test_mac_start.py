@@ -295,10 +295,11 @@ class TestHandoff(unittest.TestCase):
             with self.assertRaises(m.Hold):
                 m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit=bad))
         source.write_text('a'*40+'\n')
-        contract.write_bytes(m.canonical(dict(operator=dict(version=m.PRIOR_EXPLORER))))
-        m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
-        with self.assertRaises(m.Hold):
-            m.verify_distribution(paths, approved)
+        for prior in (m.PRIOR_EXPLORER, '0.3.0-preview.9'):
+            contract.write_bytes(m.canonical(dict(operator=dict(version=prior))))
+            m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
+            with self.assertRaises(m.Hold):
+                m.verify_distribution(paths, approved)
         contract.write_bytes(m.canonical(dict(operator=dict(version='wrong'))))
         with self.assertRaises(m.Hold):
             m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
