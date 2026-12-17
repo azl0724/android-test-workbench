@@ -9,7 +9,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 def adb(*args):
@@ -38,12 +38,19 @@ def pick_device(listing, requested):
     return ready[0]
 
 
-def api(method, path, body=None):
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def api(method, path, body=None, *, port=4723):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("Invalid local Appium port")
     data = None if body is None else json.dumps(body).encode()
-    request = Request("http://127.0.0.1:4723" + path, data=data, method=method,
+    request = Request(f"http://127.0.0.1:{port}" + path, data=data, method=method,
                       headers={"Content-Type": "application/json"})
     try:
-        with urlopen(request, timeout=120) as response:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=120) as response:
             return json.load(response)["value"]
     except HTTPError as exc:
         raise RuntimeError(f"{method} {path}: {exc.read().decode(errors='replace')}") from exc
