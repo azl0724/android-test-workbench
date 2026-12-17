@@ -51,7 +51,7 @@ def check_page(tmp):
     page = Page()
     page.feed(result.decode())
     required = {"pairScope", "pairCapture", "review", "reviewStatus", "start", "history", "steps", "detail", "retry",
-                "pairedMode", "exploreMode", "package", "exploreConsent", "exploreStart", "stop", "stats"}
+                "pairedMode", "exploreMode", "package", "exploreScope", "exploreCapture", "exploreStart", "stop", "stats"}
     if not page.ready or page.rows != 11 or not required <= page.ids:
         raise SystemExit(f"Console ready={page.ready}, steps={page.rows}, missing={required - page.ids}")
     print("Chrome rendered the empty queue and 11 steps")
@@ -159,23 +159,29 @@ def click_through(tmp, root):
             call(base+'/window', {'handle':console_window})
             click('#exploreMode')
             assert test('document.querySelector("#start").disabled')
-            assert test('!document.querySelector("#exploreConsent").checked')
+            assert test('!document.querySelector("input[type=checkbox], #exploreConsent, dialog, [role=dialog]")')
             assert test('document.querySelector("#review").hidden && !document.querySelector("#package").value')
             assert test('document.querySelectorAll("#history button").length === 0')
             assert test('document.querySelector("#exploreStart").disabled')
-            click('#exploreConsent')
-            assert test('document.querySelector("#exploreStart").disabled')
-            package = 'org.example.offline'
-            call(element('#package')+'/value', {'text':package})
-            assert test('!document.querySelector("#exploreConsent").checked && document.querySelector("#exploreStart").disabled')
-            click('#exploreConsent')
             observe_posts()
+            package = 'org.example.offline'
+            call(element('#package')+'/value', {'text':'org'})
+            assert test('document.querySelector("#exploreStart").disabled')
+            call(element('#package')+'/value', {'text':'.example.offline'})
+            assert test('!document.querySelector("#exploreStart").disabled')
+            click('#pairedMode')
+            click('#exploreMode')
+            assert test('document.querySelector("#package").value') == package
+            assert test('!document.querySelector("#exploreStart").disabled')
+            assert test('window.posts') == []
             click('#exploreStart')
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#issue").innerText.includes("缺少原工作台设备绑定")')
             assert test('document.querySelector("#target").textContent') == package
+            wait(lambda: test('!document.querySelector("#exploreStart").disabled'))
+            test('document.querySelector("#exploreStart").dispatchEvent(new MouseEvent("click",{detail:2}))')
             (path, body), = test('window.posts')
-            assert path == '/api/explore' and json.loads(body) == {'package': package, 'consent': True}
+            assert path == '/api/explore' and json.loads(body) == {'package': package}
             assert test('document.querySelector("#stop").hidden')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#stats b").length === 8')
@@ -190,7 +196,7 @@ def click_through(tmp, root):
             call(base+'/refresh', {})
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#target").textContent') == package
-            assert test('!document.querySelector("#exploreConsent").checked')
+            assert test('!document.querySelector("#exploreConsent, input[type=checkbox]")')
             click('#pairedMode')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#steps tr").length === 11')
@@ -206,7 +212,7 @@ def click_through(tmp, root):
                        ('deputy-consent.json', 'deputy.json', 'session.private.json'))
             assert len(list((root/'clone-v1').glob('*/task.json'))) == 2
             print("Chrome entered the package and submitted one read-only exploration. "
-                  "Exploration still required confirmation. Reload did not resubmit either task.")
+                  "No confirmation or consent field. Reload did not resubmit either task.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
             with urlopen(Request('http://127.0.0.1:18766'+base, method='DELETE'), timeout=10):

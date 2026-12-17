@@ -321,12 +321,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not length or self.headers.get_content_type() != 'application/json':
                     raise ValueError
                 fields = json.loads(self.rfile.read(length), object_pairs_hook=list)
-                if (not isinstance(fields, list) or len(fields) != 2 or
+                if (not isinstance(fields, list) or len(fields) not in (1, 2) or
                         not all(isinstance(pair, tuple) for pair in fields)):
                     raise ValueError
                 body = dict(fields)
+                # Older pages included an explicit true. Do not accept a refusal,
+                # a duplicate key, or any option outside this endpoint's schema.
+                if (len(body) != len(fields) or set(body) - {'package', 'consent'}
+                        or body.get('consent', True) is not True):
+                    raise ValueError
                 package = body.get('package')
-                if (body.get('consent') is not True or not isinstance(package, str)
+                if (not isinstance(package, str)
                         or len(package) > 255 or not re.fullmatch(PACKAGE, package)):
                     raise ValueError
             elif length:
@@ -339,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
                 if type(consent) is not bool:
                     raise ValueError
         except (ValueError, TypeError, RecursionError):
-            return self.reply(400, dict(error='请核对包名与本次授权。' if explore else '请核对本次操作选项。'))
+            return self.reply(400, dict(error='请核对包名和请求格式。' if explore else '请核对本次操作选项。'))
         if consent and not self.server.deepseek:
             return self.reply(403, dict(error='复核服务未启用。'))
         try:
