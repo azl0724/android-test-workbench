@@ -495,6 +495,10 @@ class Phone:
             require(len(matches) == 1, '实时定位不唯一')
             element = matches[0][W3C]
             if self.scoped:
+                # A driver reference must be usable as a single path component
+                # and as a non-empty scroll target. No implicit default element.
+                require(type(element) is str and element not in ('.', '..')
+                        and re.fullmatch(r'[A-Za-z0-9_.:~-]{1,256}', element), '控件引用无效')
                 _, fresh = self._scoped_source('barrier')
                 self.require_foreground()
             else:

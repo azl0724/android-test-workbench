@@ -323,6 +323,22 @@ class CaptureDrift(unittest.TestCase):
             for value in ('帮助', '更多', '设置', '关于', '确定支付', '立即购买'):
                 self.assertNotIn(value.encode(), path.read_bytes())
 
+    def test_unusable_live_element_stops_tap_and_scroll_without_capture(self):
+        for xml in (page('帮助'), page('').replace('clickable', 'scrollable').replace('Button', 'ListView')):
+            current = navigation_view(xml, PKG, PKG)
+            self.engine.current, self.engine.frame = current, 'frame-0001'
+            for value in (None, '', False, 17, '.', '..', 'x/y', 'x\n', ' a', '%2f', 'x' * 257):
+                self.calls.clear()
+                with self.subTest(value=value, kind=current.choices[0]['kind']), \
+                     patch.object(self.phone, 'front', return_value=PKG), \
+                     patch.object(self.phone, 'cmd', return_value=[{W3C: value}]) as cmd, \
+                     self.assertRaises(OutsideTarget) as exc:
+                    self.engine.move(current.choices[0], '探索')
+                self.assertEqual(exc.exception.code, 'pre_action')
+                self.assertEqual(cmd.call_count, 1)
+                self.assertFalse((self.root/'actions.json').exists())
+                self.check_rejected()
+
     def test_stale_selector_or_risk_stops_before_tap_and_post_action_capture(self):
         current = navigation_view(page('帮助'), PKG, PKG)
         self.engine.current, self.engine.frame = current, 'frame-0001'
