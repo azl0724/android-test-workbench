@@ -85,7 +85,10 @@ function postPair(binding, tag, signal) {
     }, async res => {
       try {
         const size = res.headers['content-length'];
-        check(res.statusCode === 200 && !res.headers['content-encoding'] &&
+        // Server 10.7.6 NettyHttpResponse explicitly labels uncompressed
+        // responses as identity. No compression or combined codings are valid.
+        const encoding = res.headers['content-encoding'];
+        check(res.statusCode === 200 && (encoding === undefined || encoding === 'identity') &&
           (size === undefined || (Number(size) > 0 && Number(size) <= MAX_BODY)));
         let count = 0;
         const chunks = [];
