@@ -70,3 +70,9 @@ python3 -B "$d/driver/overlay.py" "$OLD_HOME" "$NEW_HOME" --driver "$DRIVER" --d
 ### 原始响应的编码标记
 
 固定上游版本的 [NettyHttpResponse](https://github.com/appium/appium-android/blob/31de0505539af35602cbe62519d95702702b8195/packages/uiautomator2-server/app/src/main/java/io/appium/uiautomator2/http/impl/NettyHttpResponse.java#L22) 显式添加 `Content-Encoding: identity`。它表示未压缩。设备端响应允许该单一值或没有此头，拒绝空串、多值、压缩内容和非成功响应。长度、会话、请求号及完整字段检查始终执行。回归测试同时覆盖两种未压缩表示，不能只用缺失该头的模拟响应。
+
+### 每两秒变化一次的设备测试页
+
+将仓库自有 Probe 的构建脚本、资源、MarkerGuard 和零权限清单复制到独立临时目录，使用本目录的 [动态 Activity](dynamic/MainActivity.java) 构建。构建检查见 console 工作流。禁止覆盖已安装的 Probe 或把动态构建混入发行包。动态页仅在前台时刷新一个固定宽度的计数文本，另有一个无业务动作的入口。
+
+同一进程设置 `ATW_CAPTURE_MODE=paired-v1` 和 `AT01_APPIUM_PORT=14723`。在已核验的独占设备与专用驱动下，仅对该临时 Probe 使用工作台的 Phone、navigation_view 和 Engine.move，启动一次。检查同一启动是否有完整的配对时间、匹配结果和有效原图。稳定等待后再用工作台原有前后台和阻断检查保护的一次只读源观测核对文本确有更新。仅回传布尔和计时，不保存这次额外读数。任何异常即停。没有更新或缺少有效图树不算动态页通过。清退验证覆盖会话、转发、临时包和原助手。不触发探索队列。夹具结果不计入真实应用覆盖。

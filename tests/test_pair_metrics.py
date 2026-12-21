@@ -17,6 +17,7 @@ from workbench.clone import exploration, queue
 # Keep the original worker invocation, lease and environment. Only the device
 # boundary is synthetic. One launch discards two images, then matches or drifts.
 DRIVER = blocked.FAKE.split('device.rpc =')[0] + """
+device.require_capture_assistants = lambda serial, guard: None
 def page(text):
     return (f'<hierarchy><node package="{target["package"]}" text="{text}" '
             'class="Button" enabled="true" clickable="true"/></hierarchy>')

@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from .common import POLICY, canonical, read, require, sha, manifest
 from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
                      OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_device_pairs, valid_diagnostic,
-                     valid_rolls, valid_screenshot)
+                     valid_foreground_check, valid_rolls, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
 from .screen import DRIFT_CATEGORIES, navigation_view
@@ -87,7 +87,7 @@ def _check_retries(folder, run):
 def _has_checks(value):
     if isinstance(value, dict):
         return ('drift_checks' in value or 'launch_diagnostic' in value or 'rolling_pairs' in value or
-                'device_pairs' in value or
+                'device_pairs' in value or 'foreground_check' in value or
                 any(_has_checks(v) for v in value.values()))
     if isinstance(value, list):
         return any(_has_checks(v) for v in value)
@@ -401,6 +401,8 @@ def _check_navigation(folder, task, run, cases, rows):
 def verify(folder):
     task=read(folder/'task.json')
     run=read(folder/'run.json')
+    require('foreground_check' not in task and 'foreground_check' not in run,
+            '前台诊断仅用于首次启动无帧受阻')
     require(task['manifest']==manifest(), '运行源码或策略摘要与当前副本不同')
     explore = task.get('profile') == 'explore'
     if explore or folder.name.startswith('ex-'):
@@ -480,7 +482,7 @@ def verify(folder):
 
 def _blocked_trace(folder, task):
     run = read(folder/'run.json')
-    require(run['capture_code'] != 'pre_action', '首次启动时没有待操作的控件')
+    require(run['capture_code'] not in ('pre_action', 'assistants'), '阻断阶段与已确认启动不符')
     reason = CAPTURE_REASONS[run['capture_code']]
     event, = run['events']
     session, = run['sessions']
@@ -514,6 +516,13 @@ def _blocked_trace(folder, task):
     elapsed = run['elapsed']
     expected = dict(blank(), events=[launch], sessions=[first], actions=1, phase='受阻',
                     elapsed=elapsed, end=reason, error=reason, capture_code=run['capture_code'])
+    if 'foreground_check' in run:
+        check = run['foreground_check']
+        require(task.get('capture_mode') == 'paired-v1' and run['capture_code'] == 'foreground'
+                and valid_foreground_check(check), '前台检查记录无效')
+        # The canonical comparison below binds this to exactly one launch,
+        # one session and no frames. Older records have no stage to infer.
+        expected['foreground_check'] = check
     retry_at = []
     retries = folder/'observation-retries.json'
     if retries.exists():
@@ -566,7 +575,12 @@ def _blocked_trace(folder, task):
     elif run['capture_code'] == 'drift':
         earliest_end += pair_ms
         require(elapsed >= POLICY['max_exploration_seconds'], '首次漂移缺少补采记录')
-    if 'rolling_pairs' in event or run['capture_code'] in ('post_barrier', 'drift'):
+    # The ordinal is local to the final observation. A prior rejected pair
+    # has its own wait above. Rolling windows share the final probe sequence.
+    if 'foreground_check' in run:
+        gaps = run['foreground_check']['index'] - 1
+        earliest_end += max(gaps, int('rolling_pairs' in event)) * STABILITY_WAIT_MS
+    elif 'rolling_pairs' in event or run['capture_code'] in ('post_barrier', 'drift'):
         earliest_end += STABILITY_WAIT_MS
     require(elapsed == round(elapsed, 3) and earliest_end <= ms[-2] + 2 and
             (earliest_end - ms[2] - 2)/1000 <= elapsed <= (ms[-2] - ms[1] + 2)/1000, '探索耗时异常')

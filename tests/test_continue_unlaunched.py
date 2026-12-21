@@ -30,6 +30,7 @@ import json, runpy, sys
 from workbench.blind import device
 target = json.loads(sys.argv.pop())
 device.adb = None
+device.require_capture_assistants = lambda serial, guard: guard()
 device.identify = lambda package: ('fixture', target.copy())
 started = False
 def reply(method, path, body=None, timeout=20):

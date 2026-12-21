@@ -43,6 +43,21 @@ jobs:
           if grep -F 'uses-permission' "$RUNNER_TEMP/probe.txt"; then
             exit 1
           fi
+      - name: Check the separate dynamic Probe without changing the regular fixture
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export ANDROID_SDK_ROOT="$RUNNER_TEMP/fixture-sdk"
+          probe="$RUNNER_TEMP/dynamic-probe"
+          mkdir "$probe"
+          cp -R fixtures/clone_probe/{res,AndroidManifest.xml,build.py,MarkerGuard.java} "$probe/"
+          cp experiments/paired_capture/dynamic/MainActivity.java "$probe/"
+          python3 -B "$probe/build.py"
+          tools="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          "$tools/apksigner" verify "$probe/clone-probe.apk"
+          "$tools/aapt2" dump badging "$probe/clone-probe.apk" > "$RUNNER_TEMP/dynamic.txt"
+          grep -F "package: name='dev.workbench.fixture.probev03'" "$RUNNER_TEMP/dynamic.txt"
+          if grep -F 'uses-permission' "$RUNNER_TEMP/dynamic.txt"; then exit 1; fi
       - name: Package and check the extracted console in Chrome
         run: |
           python3 -B scripts/package_console.py
@@ -52,8 +67,8 @@ jobs:
       - name: Upload the tested ZIP with launcher permissions preserved
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: clone-console-0.3.0-preview.19-${{ github.event.pull_request.head.sha }}
-          path: dist/workbench-console-0.3.0-preview.19.zip
+          name: clone-console-0.3.0-preview.20-${{ github.event.pull_request.head.sha }}
+          path: dist/workbench-console-0.3.0-preview.20.zip
           if-no-files-found: error
           retention-days: 30
 
