@@ -1,5 +1,6 @@
 """Smoke-test the shipped archive from outside the checkout, without a device."""
 from hashlib import sha256
+from contextlib import contextmanager
 from html.parser import HTMLParser
 import json
 import time
@@ -58,7 +59,7 @@ def check_page(tmp):
     print("Chrome rendered the empty queue and 11 steps")
 
 
-def click_through(tmp, root):
+def click_through(tmp, root, only):
     """Use real ChromeDriver against the extracted build, without ADB or an enrollment."""
     def call(path, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -306,6 +307,35 @@ def click_through(tmp, root):
             assert not (prior/'deputy.json').exists() and receipt.stat().st_mtime_ns == modified
             print("Chrome blocked both modes for unknown cleanup or unrestored state, "
                   "located the previous task and resumed without submission.")
+            # Separate temporary queue, same extracted code. Opening the root
+            # must also respect the restriction, independent of the URL hash.
+            for fragment in ('', '#explore'):
+                # switchMode rewrites the URL. Force a new document so a
+                # hash-only navigation cannot inherit the last fetch observer.
+                call(base+'/url', {'url':'about:blank'})
+                call(base+'/url', {'url':'http://127.0.0.1:18767/'+fragment})
+                wait(lambda: test('document.body.dataset.ready === "true"'))
+                assert test('document.documentElement.dataset.exploreOnly === "true"')
+                assert test('document.querySelector("#exploreMode").getAttribute("aria-pressed") === "true"')
+                assert test('!document.querySelector("#exploreForm").hidden && document.querySelector("#start").disabled')
+                observe_posts()
+                click('#pairedMode')
+                assert test('document.querySelector("#pairedForm").hidden && document.querySelector("#start").disabled')
+                assert test('document.querySelector("#retry").hidden')
+                click('#exploreMode')
+                assert test('window.posts') == []
+                assert not list((only/'clone-v1').glob('*/task.json'))
+            call(element('#package')+'/value', {'text':package})
+            click('#exploreStart')
+            wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            (endpoint, body), = test('window.posts')
+            assert endpoint == '/api/explore' and json.loads(body) == {'package':package}
+            call(base+'/refresh', {})
+            wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            saved, = (only/'clone-v1').glob('*/task.json')
+            assert json.loads(saved.read_bytes())['profile'] == 'explore'
+            assert not list(saved.parent.glob('deputy*.json'))
+            print("Chrome respected exploration-only mode at both URLs. One exploration and zero paired tasks.")
             print("No enrolled phone. Exit 2 expected. No device session or physical credit.")
         finally:
             with urlopen(Request('http://127.0.0.1:18766'+base, method='DELETE'), timeout=10):
@@ -313,6 +343,27 @@ def click_through(tmp, root):
     finally:
         driver.terminate()
         driver.wait(timeout=10)
+
+
+@contextmanager
+def packaged_server(app, env, root, port, *flags):
+    with subprocess.Popen([
+        "python3", "-B", "-m", "workbench", "console", "--root", str(root),
+        "--no-open", "--port", str(port), *flags,
+    ], cwd=app, env=env, stdout=subprocess.PIPE) as server:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(server.stdout, selectors.EVENT_READ)
+                url = f"http://127.0.0.1:{port}/".encode()
+                if not selector.select(15) or server.stdout.readline().strip() != url:
+                    raise SystemExit("Packaged server did not announce its loopback URL")
+            yield
+        finally:
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
 
 
 def smoke(tmp):
@@ -337,23 +388,13 @@ def smoke(tmp):
     (tmp / "python3").symlink_to(sys.executable)
     subprocess.run(["python3", "-B", "-c", "from workbench.clone.queue import build; print(build())"],
                    cwd=app, env=env, check=True, timeout=15)
-    with subprocess.Popen([
-        "python3", "-B", "-m", "workbench", "console", "--root", str(root),
-        "--no-open", "--port", "18765",
-    ], cwd=app, env=env, stdout=subprocess.PIPE) as server:
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(server.stdout, selectors.EVENT_READ)
-                if not selector.select(15) or server.stdout.readline().strip() != b"http://127.0.0.1:18765/":
-                    raise SystemExit("Packaged server did not announce its loopback URL")
-            check_page(tmp)
-            click_through(tmp, root)
-        finally:
-            server.terminate()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
+    only = tmp / "explore only"
+    only.mkdir()
+    (only / "device.lock").touch()
+    with packaged_server(app, env, root, 18765), packaged_server(
+            app, env, only, 18767, "--no-deepseek", "--explore-only"):
+        check_page(tmp)
+        click_through(tmp, root, only)
 
 
 if __name__ == "__main__":

@@ -371,10 +371,12 @@ def unresolved(root):
     return _scan(root)[0]
 
 
-def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_idle=False):
+def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_idle=False,
+            explore_only=False):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
     require(profile in ('legacy', 'paired', 'explore'), '未知任务类型')
     explore = profile == 'explore'
+    require(not explore_only or (explore and origin == 'console'), '本轮仅允许通用探索')
     if explore:
         from . import exploration
         exploration.validate(key, origin, package)
@@ -387,7 +389,11 @@ def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_
     require(not queue.is_symlink(), '队列目录无效')
     folder = queue / key
     with exclusive(queue/'queue.lock'):
-        if require_idle and unresolved(root) is not None:
+        if explore_only:
+            blocker, waiting = _scan(root)
+            if blocker is not None or waiting or folder.exists():
+                return None
+        elif require_idle and unresolved(root) is not None:
             return None
         if folder.exists():
             require(not folder.is_symlink(), '任务目录无效')
@@ -415,7 +421,7 @@ def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_
         return task
 
 
-def work(root, *, only=None):
+def work(root, *, only=None, explore_only=False):
     queue = root/'clone-v1'
     require((root/'device.lock').is_file() and queue.is_dir() and not queue.is_symlink(), '非原工作台')
     with exclusive(root/'device.lock') as lease:
@@ -428,6 +434,11 @@ def work(root, *, only=None):
                     and not path.is_symlink(), '任务路径不符')
             paired = task.get('profile') == 'paired'
             explore = task.get('profile') == 'explore'
+            if explore_only:
+                # Bind the selected profile again under both leases. A key
+                # alone cannot attest which worker the disk record selects.
+                require(explore and task.get('origin') == 'console' and only == task['key']
+                        and re.fullmatch('ex-[0-9a-f]{16}', only), '本轮仅允许指定的通用探索')
             if only is not None:
                 require((paired or explore) and task['key'] == only, '有更早的待执行任务')
             if explore:
