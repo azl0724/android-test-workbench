@@ -66,3 +66,7 @@ python3 -B "$d/driver/overlay.py" "$OLD_HOME" "$NEW_HOME" --driver "$DRIVER" --d
 ### 安装前后核对身份
 
 使用当前用户的包名过滤结果时，主包和同名加 `.test` 的测试包可能一起返回。不能按行数推断是否存在重复安装。使用 `driver/identity.py` 的 `check_identity` 分别核对每个已安装的助手。它接受两种系统输出前缀，逐字匹配包名和独立读取的应用编号，并要求按 UID 反查仅有目标包。反查不得带包名过滤条件。身份异常不打印原始内容，保留现场并停止。这个离线检查不能证明待安装包不存在，也不能代替 APK 摘要、签名、安装范围和测试目标检查。
+
+### 原始响应的编码标记
+
+固定上游版本的 [NettyHttpResponse](https://github.com/appium/appium-android/blob/31de0505539af35602cbe62519d95702702b8195/packages/uiautomator2-server/app/src/main/java/io/appium/uiautomator2/http/impl/NettyHttpResponse.java#L22) 显式添加 `Content-Encoding: identity`。它表示未压缩。设备端响应允许该单一值或没有此头，拒绝空串、多值、压缩内容和非成功响应。长度、会话、请求号及完整字段检查始终执行。回归测试同时覆盖两种未压缩表示，不能只用缺失该头的模拟响应。

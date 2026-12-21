@@ -34,7 +34,7 @@ http.request = (url, options, cb) => {
     if (reply instanceof Error) return req.emit('error', reply);
     const bytes = Buffer.from(typeof reply === 'string' ? reply : JSON.stringify(reply));
     const res = Readable.from([bytes.subarray(0, 2), bytes.subarray(2)]);
-    Object.assign(res, {statusCode: 200, complete: true, headers: {'content-length': String(bytes.length)}});
+    Object.assign(res, {statusCode: 200, complete: true, headers: {'content-length': String(bytes.length), 'content-encoding': 'identity'}});
     after?.(res);
     cb(res);
   };
@@ -138,8 +138,14 @@ for (const transform of [
   assert.equal(sent.length, count + 1);
 }
 response = r => r;
+// A native Netty response includes identity. An uncoded response may omit it.
+after = r => { delete r.headers['content-encoding']; };
+assert.equal((await (await start(instance())).execute(script, args)).request_id, tag);
 for (const mutate of [
   r => { r.statusCode = 302; },
+  r => { r.headers['content-encoding'] = 'gzip'; },
+  r => { r.headers['content-encoding'] = 'identity, identity'; },
+  r => { r.headers['content-encoding'] = ''; },
   r => { r.headers['content-length'] = '90000000'; },
   r => { r.complete = false; },
   (r, x) => { x.caps.appPackage = 'other.pkg'; },
