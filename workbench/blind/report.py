@@ -55,6 +55,9 @@ def launch_metrics(run):
         for i, row in enumerate(event['rolling_pairs'], 1):
             fields[f'补采窗口 {i}（毫秒）'] = row['ms']
         fields['补采末次间隔（毫秒）'] = second
+    if 'device_pairs' in event:
+        fields = {label.replace('间隔', '主机调用').replace('窗口 ', '主机调用 '): value
+                  for label, value in fields.items()}
     if 'inventory' in data:
         counts = data['inventory']
         fields.update({'独立预读次数': counts['reads'], '首次可点控件': counts['controls'],
@@ -223,7 +226,10 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
                     f'<br>{h(vals[5])}<br>{h(vals[6])} {h(vals[10])}<br>探索 {links(r["proof"])}　复测 {links(rp.get("proof",[]))}</article>')
     observed = launch_metrics(run) if explore else {}
     if observed:
-        html.append('<h2>首屏采样诊断</h2><p>截图两侧的界面读取均有变化。间隔从截图前一次界面读取返回算到截图后一次读取返回。</p>')
+        if 'device_pairs' in run['events'][0]:
+            html.append('<h2>首屏采样诊断</h2><p>各次配对前后状态均有变化。主机调用包含设备采集、编码和传输，设备内间隔见动作记录。</p>')
+        else:
+            html.append('<h2>首屏采样诊断</h2><p>截图两侧的界面读取均有变化。间隔从截图前一次界面读取返回算到截图后一次读取返回。</p>')
         html.append('<aside>' + '　'.join(f'{k} {n}' for k, n in observed.items()) + '</aside>')
         if '独立预读次数' in observed:
             html.append('<p>统计来自首次截图配对前的独立预读。未点击、未复测，不计入入口或覆盖。拒收的原件未保存，无法离线重建页面。</p>')
@@ -248,6 +254,13 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
             detail = ' · 已匹配首次状态' if e.get('matched') is True else ' · 未确认归位'
         if explore:
             detail += _drift_summary(e)
+            from .device import valid_device_pairs
+            if e.get('session_start') is True and valid_device_pairs(e.get('device_pairs')):
+                for j, row in enumerate(e['device_pairs'], 1):
+                    outcome = '匹配' if row['matched'] else '丢弃'
+                    detail += (f"<br>设备端配对 {j} · {outcome} · 两次读树间隔 {row['interval_ms']} 毫秒"
+                               f"（含取图 {row['bitmap_ms']} 毫秒） · 后续编码 {row['encode_ms']} 毫秒"
+                               f" · 主机调用共 {row['host_ms']} 毫秒")
         html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}{detail}　{before} → '
                     + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')

@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from workbench import console
+from workbench.clone import exploration
 
 
 class ConsoleTests(unittest.TestCase):
@@ -24,6 +25,57 @@ class ConsoleTests(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.write_headers = {'Origin': 'http://' + self.server.host,
                               'X-Console-Token': self.server.token}
+
+    def test_capture_is_bound_to_one_exploration_and_worker(self):
+        package = 'org.example.demo'
+        target = dict(model='synthetic', sdk='34', package=package, app_version='1')
+        with patch.dict(console.os.environ, ATW_CAPTURE_MODE='paired-v1',
+                        AT01_APPIUM_PORT='4723', APPIUM_HOME='not-for-worker'), \
+                patch.object(exploration, 'enrollment', return_value=(exploration.sha(b'local'), {})), \
+                patch.object(exploration, 'identify', return_value=('local', target)), \
+                patch.object(exploration.subprocess, 'run') as process:
+            process.return_value.returncode = 2
+            for only in (True, False):
+                with self.subTest(only=only), console.Console(self.root, explore_only=only) as server:
+                    mode = {'capture_mode': 'paired-v1'} if only else {}
+                    key = server.submit(None, package=package)
+                    self.assertTrue(key)
+                    server.worker.join(5)
+                    self.assertFalse(server.worker.is_alive())
+                    self.assertIsNone(server.submit(None, package=package))
+                    process.assert_called_once()
+                    env = process.call_args.kwargs['env']
+                    self.assertEqual(env['AT01_APPIUM_PORT'], '14723' if only else '4723')
+                    self.assertEqual(env['ANDROID_SERIAL'], 'local')
+                    self.assertNotIn('APPIUM_HOME', env)
+                    self.assertEqual('ATW_CAPTURE_MODE' in env, only)
+                    self.assertEqual(env.get('ATW_CAPTURE_MODE'), mode.get('capture_mode'))
+                    process.reset_mock()
+                    data = server.tasks()
+                    task = next(t for t in data['tasks'] if t['key'] == key)
+                    for record in (data, task, task['run_summary']['任务'],
+                                   exploration.read(server.folder/key/'task.json'),
+                                   exploration.read(server.folder/key/'submission.json')):
+                        self.assertEqual('capture_mode' in record, only)
+                        self.assertEqual(record.get('capture_mode'), mode.get('capture_mode'))
+
+    def test_capture_invalid_or_mismatched_mode_cannot_claim_queued_work(self):
+        key = 'ex-' + 'b'*16
+        options = dict(package='org.example.demo', origin='console', profile='explore')
+        with patch.dict(console.os.environ, ATW_CAPTURE_MODE='unknown'):
+            with self.assertRaises(ValueError):
+                console.Console(self.root, explore_only=True)
+        for only, mode in ((True, 'invalid'), (False, 'paired-v1')):
+            with self.assertRaises(RuntimeError):
+                console.queue.enqueue(self.root, key, explore_only=only, capture_mode=mode, **options)
+        task = console.queue.enqueue(self.root, key, explore_only=True, capture_mode='paired-v1', **options)
+        with patch.object(exploration, 'identify') as identify:
+            with self.assertRaises(RuntimeError):
+                console.queue.work(self.root, only=key, explore_only=True)
+            self.assertFalse(self.server.tasks()['tasks'][0]['retryable'])
+            self.assertIsNone(self.server.submit(key))
+            self.assertEqual(exploration.read(self.server.folder/key/'task.json'), task)
+            identify.assert_not_called()
 
     def request(self, path, expected=200, method='GET', body=None, **headers):
         client = HTTPConnection(self.server.host, timeout=3)
@@ -57,7 +109,7 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.17', page)
+        self.assertIn('0.3.0-preview.18', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertNotIn('id="consent"', page)
         self.assertNotIn("$('consent')", page)

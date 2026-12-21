@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import POLICY, canonical, read, require, sha, manifest
 from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
-                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_diagnostic, valid_rolls, valid_screenshot)
+                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_device_pairs, valid_diagnostic,
+                     valid_rolls, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
 from .screen import DRIFT_CATEGORIES, navigation_view
@@ -24,6 +25,9 @@ def _check_submission(folder, task):
                 for p in folder.iterdir()), '任务文件不完整或存在链接')
     data = (folder / 'submission.json').read_bytes()
     receipt = json.loads(data)
+    require(('capture_mode' not in task and 'capture_mode' not in receipt) or
+            task.get('capture_mode') == receipt.get('capture_mode') == 'paired-v1',
+            '采集模式与排队回执不符')
     require(sha(data) == task['submission_sha256'] and receipt['status'] == 'queued' and
             all(task[k] == receipt[k] for k in ('key', 'id', 'package', 'origin', 'profile',
                 'revision', 'commit', 'queued', 'build', 'operator_sha256', 'manifest', 'retest_of')),
@@ -83,6 +87,7 @@ def _check_retries(folder, run):
 def _has_checks(value):
     if isinstance(value, dict):
         return ('drift_checks' in value or 'launch_diagnostic' in value or 'rolling_pairs' in value or
+                'device_pairs' in value or
                 any(_has_checks(v) for v in value.values()))
     if isinstance(value, list):
         return any(_has_checks(v) for v in value)
@@ -104,6 +109,27 @@ def _drift_checks(event, *, last_drift=False):
                 row == [key for key in DRIFT_CATEGORIES if key in row] and
                 ('unknown' not in row or len(row) == 1), '首屏差异类别异常')
     return checks
+
+
+def _device_windows(task, event, *, accepted=False, drift=False):
+    """Charge only verified complete captures to this session's launch."""
+    if task.get('capture_mode') != 'paired-v1' or event.get('session_start') is not True:
+        require('device_pairs' not in event, '设备端采样归属异常')
+        return 0
+    rolls = event.get('rolling_pairs', [])
+    count = int(event.get('resampled') is True) + len(rolls) + int(accepted or drift)
+    if not count:
+        require('device_pairs' not in event, '未发生配对却有时序')
+        return 0
+    rows = event.get('device_pairs')
+    require(valid_device_pairs(rows) and len(rows) == count and rows[-1]['matched'] is accepted,
+            '设备端采样数量或结果异常')
+    durations = [row['host_ms'] for row in rows]
+    require(durations[1:1+len(rolls)] == [r['ms'] for r in rolls], '补采耗时不符')
+    if drift and event.get('resampled'):
+        require(event.get('launch_diagnostic', {}).get('windows_ms') == [durations[0], durations[-1]],
+                '首末配对耗时不符')
+    return sum(durations)
 
 
 def _check_frames(folder, task, run):
@@ -140,6 +166,7 @@ def _check_frames(folder, task, run):
                  and event['kind'] == 'launch' and (event['stage'] == '探索' if i == 0
                  else re.fullmatch('C[0-9]{4}', event['stage'])))), '仅允许会话首次启动补采一次')
         _drift_checks(event)
+        pair_ms = _device_windows(task, event, accepted=True)
         require(event['kind'] == receipt['action'] and not event.get('error') and
                 receipt.get('acknowledged') is True and receipt.get('sent_at') and
                 receipt.get('ended_at'), '缺少已确认的设备动作')
@@ -158,7 +185,7 @@ def _check_frames(folder, task, run):
             require(i in (0, run['actions']) and event['before'] is None and event['source'] is None
                     and event['kind'] == 'launch' and cursor < len(names)
                     and event.get('after') == names[cursor], '首次启动记录不符')
-            if 'rolling_pairs' in event:
+            if 'rolling_pairs' in event or 'device_pairs' in event:
                 sessions = run['sessions']
                 phase = int(i != 0)
                 end = (sessions[phase+1] if phase+1 < len(sessions)
@@ -169,8 +196,11 @@ def _check_frames(folder, task, run):
                 require(all(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00', s)
                             for s in dates) and dates == sorted(dates), '相邻采样超出会话范围')
                 ms = [round(datetime.fromisoformat(s).timestamp()*1000) for s in dates]
-                minimum = LAUNCH_WAIT_MS + OBSERVATION_WAIT_MS + 2 * STABILITY_WAIT_MS
-                require(ms[6]-ms[5]+2 >= minimum + sum(r['ms'] for r in event['rolling_pairs']),
+                minimum = LAUNCH_WAIT_MS + STABILITY_WAIT_MS
+                if event.get('resampled'):
+                    minimum += OBSERVATION_WAIT_MS + STABILITY_WAIT_MS
+                cost = pair_ms if 'device_pairs' in event else sum(r['ms'] for r in event['rolling_pairs'])
+                require(ms[6]-ms[5]+2 >= minimum + cost,
                         '相邻采样耗时超出启动区间')
                 if phase == 0:
                     elapsed = run['elapsed']
@@ -380,12 +410,14 @@ def verify(folder):
                 and (folder/'task.json').read_bytes() == canonical(task)
                 and not _has_checks(task)
                 and not _has_checks({k:v for k,v in run.items() if k != 'events'})
-                and all(not _has_checks({k:v for k,v in e.items() if k not in ('drift_checks', 'rolling_pairs')})
+                and all(not _has_checks({k:v for k,v in e.items() if k not in ('drift_checks', 'rolling_pairs', 'device_pairs')})
                         for e in run['events']), '首屏差异归属或记录格式异常')
         for name in ('submission.json', 'session.private.json', 'inputs.json', 'frozen.json', 'cases.json'):
             raw = (folder/name).read_bytes()
             value = json.loads(raw)
             require(canonical(value) == raw and not _has_checks(value), '附属证据格式或首屏差异归属异常')
+        require('capture_mode' not in task or not (folder/'observation-retries.json').exists(),
+                '设备端采集不允许重发')
         _check_retries(folder, run)
         require(run['phase'] == task.get('phase', '完成') == '完成' and 'error' not in run
                 and 'capture_code' not in run and {'capture_code', 'observation_retries_sha256'}.isdisjoint(task)
@@ -473,6 +505,11 @@ def _blocked_trace(folder, task):
         launch['launch_diagnostic'] = data
         reads = data.get('inventory', {}).get('reads', 1)
         diagnostic_ms += sum(data['windows_ms']) + (reads - 1) * STABILITY_WAIT_MS
+    pair_ms = _device_windows(task, event, drift=run['capture_code'] == 'drift')
+    if 'device_pairs' in event:
+        launch['device_pairs'] = event['device_pairs']
+        # Host calls already include acquisition, encoding and transfer.
+        diagnostic_ms = pair_ms + ((reads - 1) * STABILITY_WAIT_MS if 'launch_diagnostic' in event else 0)
     first = dict(phase='自主探索', cleanup='confirmed', at=session['at'], alias=session['alias'])
     elapsed = run['elapsed']
     expected = dict(blank(), events=[launch], sessions=[first], actions=1, phase='受阻',
@@ -527,6 +564,7 @@ def _blocked_trace(folder, task):
     elif 'resampled' in event:
         earliest_end += STABILITY_WAIT_MS + OBSERVATION_WAIT_MS + diagnostic_ms
     elif run['capture_code'] == 'drift':
+        earliest_end += pair_ms
         require(elapsed >= POLICY['max_exploration_seconds'], '首次漂移缺少补采记录')
     if 'rolling_pairs' in event or run['capture_code'] in ('post_barrier', 'drift'):
         earliest_end += STABILITY_WAIT_MS
@@ -548,6 +586,10 @@ def _blocked_launch(folder, task):
     package, target = task['package'], task['target']
     queued = dict(key=folder.name, status='queued', exit_code=2, queued=task['queued'],
                   **prepare(folder.name, 'console', package))
+    if 'capture_mode' in task:
+        require(task['capture_mode'] == 'paired-v1' and not (folder/'observation-retries.json').exists(),
+                '采集模式或重试异常')
+        queued['capture_mode'] = task['capture_mode']
     raw = canonical(queued)
     require((folder/'submission.json').read_bytes() == raw and re.fullmatch('[0-9a-f]{64}', task['device_key'])
             and set(target) == {'package','model','sdk','app_version','version_code','activity'}

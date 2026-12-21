@@ -60,6 +60,15 @@ def target_tree(xml, package):
     return packages == {package}
 
 
+def _all_risk(view):
+    return view.choices and all(c['reason'] in (
+        '风险操作或涉及数据变更', '上层控件有风险', '受阻 · 登录、验证码或授权') for c in view.choices)
+
+
+def _policies(view):
+    return [(c['kind'], c['reason']) for c in view.choices]
+
+
 def valid_rolls(rows):
     """Intermediate rejected pairs, never an action, evidence or a locator."""
     return (type(rows) is list and 1 <= len(rows) <= ROLL_LIMIT
@@ -92,6 +101,103 @@ def valid_diagnostic(data, checks):
 
 
 MAX_PNG_BYTES = 16 * 1024 * 1024
+MAX_XML_BYTES = 4_000_000
+MAX_IMAGE_B64 = 4 * ((MAX_PNG_BYTES + 2) // 3)
+# Two XML documents, at most six JSON escape bytes per original byte.
+MAX_PAIR_REPLY = 12 * MAX_XML_BYTES + MAX_IMAGE_B64 + 1024
+PAIR_SCRIPT = 'mobile: atwCapturePair'
+PAIR_FIELDS = {'schema', 'request_id', 'before', 'after', 'image',
+               'interval_ms', 'bitmap_ms', 'encode_ms'}
+
+
+def valid_device_pairs(rows):
+    """One initial read, one spare and at most ROLL_LIMIT new windows."""
+    return (type(rows) is list and 1 <= len(rows) <= ROLL_LIMIT + 2
+            and all(type(row) is dict and set(row) ==
+                    {'host_ms', 'interval_ms', 'bitmap_ms', 'encode_ms', 'matched'}
+                    and type(row['matched']) is bool
+                    and (not row['matched'] or i == len(rows) - 1)
+                    and all(type(row[k]) is int for k in row if k != 'matched')
+                    and 0 <= row['host_ms'] <= 1_200_000
+                    and 0 <= row['bitmap_ms'] <= row['interval_ms'] <= 30_000
+                    and 0 <= row['encode_ms'] <= 90_000
+                    and row['interval_ms'] + row['encode_ms'] <= row['host_ms'] + 2
+                    for i, row in enumerate(rows)))
+
+
+def _pair_object(items):
+    keys = {k for k, _ in items}
+    if len(keys) != len(items) or keys not in ({'value'}, PAIR_FIELDS):
+        raise OutsideTarget()
+    return dict(items)
+
+
+def _pair_response(response):
+    # Check the W3C envelope before generic JSON parsing could hide a duplicate
+    # key or echo the driver's error body. Bound even chunked replies.
+    length = response.length
+    if response.status != 200 or (length is not None and not 0 < length <= MAX_PAIR_REPLY):
+        raise OutsideTarget()
+    raw = response.read(MAX_PAIR_REPLY + 1)
+    if (type(raw) is not bytes or not 0 < len(raw) <= MAX_PAIR_REPLY
+            or length is not None and len(raw) != length):
+        raise OutsideTarget()
+    envelope = json.loads(raw.decode(), object_pairs_hook=_pair_object)
+    if (type(envelope) is not dict or set(envelope) != {'value'}
+            or type(envelope['value']) is not dict or set(envelope['value']) != PAIR_FIELDS):
+        raise OutsideTarget()
+    return envelope['value']
+
+
+def _device_view(xml, target, barrier):
+    if (type(xml) is not str or not xml or len(xml) > MAX_XML_BYTES
+            or len(xml.encode()) > MAX_XML_BYTES or '<!' in xml or '\x00' in xml):
+        raise OutsideTarget()
+    parser = ET.XMLPullParser(events=('start', 'end'))
+    parser.feed(xml)
+    parser.close()
+    depth = count = 0
+    for event, node in parser.read_events():
+        if event == 'end':
+            depth -= 1
+            continue
+        depth += 1
+        count += 1
+        if (depth > 256 or count > 50_000 or node.tag.startswith('{')
+                or (count == 1 and node.tag != 'hierarchy')
+                or node.get('package', target if count == 1 else None) != target
+                or node.get('password', '').lower() == 'true'
+                or (node.text or '').strip() or (node.tail or '').strip()):
+            raise OutsideTarget('tree')
+    if count < 2 or depth:
+        raise OutsideTarget('tree')
+    view = navigation_view(xml, target, target)
+    if view.barrier:
+        raise OutsideTarget(barrier)
+    if not view.page or not view.state:
+        raise OutsideTarget()
+    return view
+
+
+def _decode_pair(data, target, request, elapsed_ms):
+    if (type(data) is not dict or set(data) != PAIR_FIELDS
+            or type(data['schema']) is not int or data['schema'] != 1
+            or data['request_id'] != request):
+        raise OutsideTarget()
+    row = dict(host_ms=elapsed_ms, interval_ms=data['interval_ms'],
+               bitmap_ms=data['bitmap_ms'], encode_ms=data['encode_ms'], matched=False)
+    if not valid_device_pairs([row]):
+        raise OutsideTarget()
+    before = _device_view(data['before'], target, 'barrier')
+    after = _device_view(data['after'], target, 'post_barrier')
+    encoded = data['image']
+    if type(encoded) is not str or len(encoded) > MAX_IMAGE_B64:
+        raise OutsideTarget()
+    png = base64.b64decode(encoded, validate=True)
+    if not valid_screenshot(png) or base64.b64encode(png).decode() != encoded:
+        raise OutsideTarget()
+    row['matched'] = before.state == after.state
+    return data['before'], before, png, after, row
 
 
 def _inflate(data, limit):
@@ -227,6 +333,8 @@ def rpc(method, path, body=None, timeout=20):
         content = None if body is None else json.dumps(body, ensure_ascii=False).encode()
         c.request(method, path, content, {"Content-Type": "application/json; charset=utf-8"})
         r = c.getresponse()
+        if method == 'POST' and path.endswith('/execute/sync') and (body or {}).get('script') == PAIR_SCRIPT:
+            return _pair_response(r)
         payload = json.loads(r.read())
         value = payload.get("value")
         if not 200 <= r.status < 300 or isinstance(value, dict) and value.get("error"):
@@ -271,11 +379,23 @@ class Phone:
         self._resampling = False
         self.interpret = interpreter
         self.scoped = interpreter is navigation_view
+        self.paired = self.scoped and os.getenv('ATW_CAPTURE_MODE') == 'paired-v1'
+        self.device_pairs = []
+        self._paired_owner = None
         self.route = None
         self.details = {}
         self.serial = ""
 
+    def _check_mode(self):
+        if ((self.scoped or self.paired)
+                and (not self.scoped or self.interpret is not navigation_view
+                     or os.getenv('ATW_CAPTURE_MODE', '') != ('paired-v1' if self.paired else ''))):
+            raise OutsideTarget()
+        if self._paired_owner and self._paired_owner != (self.route, self.package):
+            raise OutsideTarget()
+
     def connect(self, target):
+        self._check_mode()
         self.guard()
         self.serial, self.details = identify(target['package'])
         require(self.details == target, "应用版本或设备发生改变")
@@ -294,6 +414,8 @@ class Phone:
                 "appium:shouldTerminateApp": False,
                 "appium:disableSuppressAccessibilityService": True,
                 "appium:newCommandTimeout": 60}
+        if self.paired:
+            caps['appium:skipServerInstallation'] = True
         self.guard()
         marker = self.folder / "session.private.json"
         dump(marker, {"creating": now()})
@@ -308,18 +430,30 @@ class Phone:
         require(isinstance(sid, str) and sid, "建会话未取得有效回执")
         self.route = "/session/" + quote(sid, safe="")
         dump(marker, {"id": sid, "at": now()})
+        if self.paired:
+            self._paired_owner = (self.route, self.package)
         self.details["session_alias"] = digest(sid.encode())[:18]
         return self.details
 
     def cmd(self, method, suffix, body=None):
         self.guard()
-        if self._retrying and (method == 'GET' or suffix == SETTINGS):
+        pair = suffix == '/execute/sync' and (body or {}).get('script') == PAIR_SCRIPT
+        if pair and not self.paired:
+            raise OutsideTarget()
+        if self._retrying and (method == 'GET' or suffix == SETTINGS or pair):
             self.retry_guard()
-        timeout = 90 if suffix == '/screenshot' else 45
+        self._check_mode()
+        timeout = 120 if pair else 90 if suffix == '/screenshot' else 45
         try:
             return rpc(method, self.route + suffix, body, timeout=timeout)
         except TimeoutError as exc:
+            if pair:
+                raise OutsideTarget() from None
             raise TimeoutError(f'{method} {suffix} 等待超过 {timeout} 秒') from exc
+        except Exception:
+            if pair:
+                raise OutsideTarget() from None
+            raise
 
     def action(self, action, suffix, body):
         self.guard()
@@ -368,12 +502,20 @@ class Phone:
         self.require_foreground()
         xml = self.cmd("GET", "/source")
         self._source_received_ns = time.monotonic_ns()
-        try:
-            if not target_tree(xml, self.package):
-                raise OutsideTarget('tree')
-        except (ET.ParseError, TypeError, ValueError, LookupError):
-            raise OutsideTarget() from None
-        view = self.interpret(xml, self.package, self.package) if barrier_code else None
+        if self.paired:
+            try:
+                view = _device_view(xml, self.package, barrier_code or 'barrier')
+            except OutsideTarget:
+                raise
+            except Exception:
+                raise OutsideTarget() from None
+        else:
+            try:
+                if not target_tree(xml, self.package):
+                    raise OutsideTarget('tree')
+            except (ET.ParseError, TypeError, ValueError, LookupError):
+                raise OutsideTarget() from None
+            view = self.interpret(xml, self.package, self.package) if barrier_code else None
         try:
             self.require_foreground()
         except (TimeoutError, ConnectionError, RemoteError):
@@ -393,24 +535,41 @@ class Phone:
             raise OutsideTarget('foreground')
 
     def observe(self, launching=False, *, after_drift=False):
-        # A transport timeout never causes a second tap. Only retry observations.
+        # Paired reads are never retried on a transport error. A spare read
+        # requires an acknowledged launch and one fully verified drift.
+        if not after_drift:
+            self.device_pairs = []
+        elif self.paired and (len(self.device_pairs) != 1 or self.device_pairs[0]['matched']):
+            raise OutsideTarget()
+        self._check_mode()
+        if self.paired and self._paired_owner is None:
+            if not self.route or not re.fullmatch(
+                    r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', self.package):
+                raise OutsideTarget()
+            self._paired_owner = (self.route, self.package)
         self.rolling_pairs = []
         pending = self.folder / 'pending.xml'
         # A resample consumes the same second attempt as a transport retry.
         for attempt in range(int(after_drift), 2):
+            accepted = False
+            drift = False
             try:
-                # Guard every retry read after waits and slow RPCs. Never apply
-                # the exploration budget to initial reads or session cleanup.
-                self._retrying = self.scoped and bool(attempt)
+                # Check the budget before every paired or retry read, including
+                # the first paired read after a slow launch.
+                self._retrying = self.paired or (self.scoped and bool(attempt))
                 self._resampling = self.scoped and after_drift
                 result = self._observe(launching and not attempt, pending)
                 if self._retrying:
                     self.retry_guard()
+                accepted = True
                 return result
             except OutsideTarget as exc:
+                drift = exc.code == 'drift'
                 exc.retry_spent = bool(attempt)
                 raise
             except (TimeoutError, ConnectionError, RemoteError) as error:
+                if self.paired:
+                    raise OutsideTarget() from None
                 if attempt:
                     raise
                 self.retry_guard()
@@ -423,6 +582,11 @@ class Phone:
                 time.sleep(OBSERVATION_RETRY_MS / 1000)
                 self.retry_guard()
             finally:
+                # An uncertain restore or late budget stop cannot contribute
+                # a frame or an unconfirmed terminal drift to the receipt.
+                if not accepted and self.paired:
+                    confirmed = int(after_drift) + len(self.rolling_pairs) + int(drift)
+                    del self.device_pairs[confirmed:]
                 self._retrying = False
                 self._resampling = False
         raise RuntimeError('页面采样失败')
@@ -440,19 +604,20 @@ class Phone:
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
         time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
-        if not self._resampling:
-            return self._capture_pair(pending, preflight=self.scoped and launching)
-        # Only the spare, read-only observation of an acknowledged launch.
+        preflight = self.scoped and launching
+        if not self._resampling and not self.paired:
+            return self._capture_pair(pending, preflight=preflight)
+        # Only a read-only paired observation or the spare launch observation.
         # UiAutomator2 waits for UI idle before clearing the source cache.
         # Never change device settings or leave the reduced timeout in use
         # for element location, gestures, verification or the next capture.
         original = self._idle_timeout()
         if original <= RESAMPLE_IDLE_MS:
-            return self._capture_pair(pending)
+            return self._capture_pair(pending, preflight=preflight)
         rejected = None
         try:
             self._set_idle_timeout(RESAMPLE_IDLE_MS)
-            return self._capture_pair(pending)
+            return self._capture_pair(pending, preflight=preflight)
         except OutsideTarget as exc:
             rejected = exc
             raise
@@ -463,15 +628,41 @@ class Phone:
                 self._set_idle_timeout(original)
             except Exception as recovery:
                 if rejected is not None:
+                    if self.paired:
+                        # An uncertain settings restore rules out a spare read.
+                        raise OutsideTarget() from None
                     raise rejected from recovery
                 raise
 
+    def _device_pair(self):
+        self.retry_guard()
+        if not self._paired_owner:
+            raise OutsideTarget()
+        request = os.urandom(16).hex()
+        start = time.monotonic_ns()
+        data = self.cmd('POST', '/execute/sync',
+                        {'script': PAIR_SCRIPT, 'args': [{'request_id': request}]})
+        elapsed = (time.monotonic_ns() - start) // 1_000_000
+        self.retry_guard()
+        self._check_mode()
+        self.require_foreground()
+        try:
+            result = _decode_pair(data, self._paired_owner[1], request, elapsed)
+        except OutsideTarget:
+            raise
+        except Exception:
+            raise OutsideTarget() from None
+        self.retry_guard()
+        self._check_mode()
+        return result
+
     def _capture_pair(self, pending, *, preflight=False):
+        launch_probe = preflight or (self.paired and self._resampling)
         last = None
         previous = None
         probes = []
         previous_ns = None
-        remaining = 4_000_000  # bounded in-memory XML characters, no extra device reads
+        remaining = MAX_XML_BYTES  # bounded in-memory XML characters, no extra device reads
         for i in range(6):
             if self.scoped:
                 xml, view = self._scoped_source('barrier')
@@ -483,9 +674,7 @@ class Phone:
                 view = self.interpret(xml, self.package, front)
             # A repeated all-risk splash is not a useful stopping point.
             # Give it the remaining preflight reads, never interact with it.
-            transient = (preflight and i < 5 and view.choices and
-                         all(c['reason'] in ('风险操作或涉及数据变更', '上层控件有风险',
-                                             '受阻 · 登录、验证码或授权') for c in view.choices))
+            transient = launch_probe and i < 5 and _all_risk(view)
             if (not transient and last == (view.state, view.barrier)
                     and (view.choices or view.barrier or i >= 4)):
                 break
@@ -499,13 +688,13 @@ class Phone:
                               and set(drift_categories(previous, view)) <= set(ROLL_FIELDS))
                 if not comparable:
                     probes.clear()
-                if comparable and previous.choices and view.choices:
+                if not transient and comparable and previous.choices and view.choices:
                     if self._resampling:
                         break
                     # On a slow link, don't spend all six probes on changing
                     # labels once two independent probes and a live navigation
                     # candidate agree. This decides timing only.
-                    if (preflight and slow and len(probes) >= 2 and
+                    if (preflight and (slow or self.paired) and len(probes) >= 2 and
                             any(not c['reason'] and c in previous.choices for c in view.choices)):
                         break
             previous = view
@@ -529,22 +718,40 @@ class Phone:
             return view, xml.encode(), png, front
         start_ns = self._source_received_ns
         while True:
-            before_ns = self._source_received_ns
-            encoded = self.cmd('GET', '/screenshot')
-            # Never write an unpaired or out-of-scope observation, even as a temporary XML.
-            next_xml, fresh = self._scoped_source('post_barrier')
-            if not isinstance(encoded, (bytes, str)) or len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
-                raise OutsideTarget()
-            try:
-                png = base64.b64decode(encoded, validate=True)
-            except ValueError:
-                raise OutsideTarget() from None
-            if not valid_screenshot(png):
-                raise OutsideTarget()
+            if self.paired:
+                # Each device window has its own pair of fresh source reads.
+                # No probe or previous post-read can stand in for either one.
+                prior = view
+                xml, view, png, fresh, row = self._device_pair()
+                if launch_probe and i < 5 and _all_risk(view):
+                    raise OutsideTarget()
+                if (prior.page != view.page or
+                        not set(drift_categories(prior, view)) <= set(ROLL_FIELDS)):
+                    probes.clear()
+                    if self.rolling_pairs:
+                        raise OutsideTarget()
+                if self.rolling_pairs and _policies(prior) != _policies(view):
+                    raise OutsideTarget()
+                self.device_pairs.append(row)
+                window_ms = row['host_ms']
+            else:
+                before_ns = self._source_received_ns
+                encoded = self.cmd('GET', '/screenshot')
+                # Never write an unpaired or out-of-scope observation, even as a temporary XML.
+                next_xml, fresh = self._scoped_source('post_barrier')
+                if not isinstance(encoded, (bytes, str)) or len(encoded) > MAX_IMAGE_B64:
+                    raise OutsideTarget()
+                try:
+                    png = base64.b64decode(encoded, validate=True)
+                except ValueError:
+                    raise OutsideTarget() from None
+                if not valid_screenshot(png):
+                    raise OutsideTarget()
+                window_ms = (self._source_received_ns - before_ns) // 1_000_000
             if fresh.state == view.state:
                 return view, xml.encode(), png, front
             failure = OutsideTarget('drift', changes=drift_categories(view, fresh))
-            failure.window_ms = (self._source_received_ns - before_ns) // 1_000_000
+            failure.window_ms = window_ms
             same_layout = view.page == fresh.page and set(failure.changes) <= set(ROLL_FIELDS)
             if same_layout and len(probes) >= 2:
                 from .screen import probe_inventory
@@ -556,12 +763,14 @@ class Phone:
                     and failure.window_ms >= ROLL_MIN_MS
                     and len(self.rolling_pairs) < ROLL_LIMIT
                     and time.monotonic_ns() - start_ns < ROLL_BUDGET_MS * 1_000_000
-                    and [(c['kind'], c['reason']) for c in view.choices] ==
-                        [(c['kind'], c['reason']) for c in fresh.choices]):
+                    and _policies(view) == _policies(fresh)):
                 raise failure
             self.rolling_pairs.append(dict(ms=failure.window_ms, changes=list(failure.changes)))
-            del encoded, png
-            xml, view = next_xml, fresh
+            del png
+            if not self.paired:
+                del encoded
+                xml = next_xml
+            view = fresh
             self.require_foreground()
             if time.monotonic_ns() - start_ns >= ROLL_BUDGET_MS * 1_000_000:
                 # The final scope query may itself consume the remaining time.

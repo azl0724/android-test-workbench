@@ -372,11 +372,13 @@ def unresolved(root):
 
 
 def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_idle=False,
-            explore_only=False):
+            explore_only=False, capture_mode=None):
     require(re.fullmatch('[A-Za-z0-9_-]{1,64}',key), '无效任务键')
     require(profile in ('legacy', 'paired', 'explore'), '未知任务类型')
     explore = profile == 'explore'
     require(not explore_only or (explore and origin == 'console'), '本轮仅允许通用探索')
+    require(capture_mode is None or (explore_only is True and capture_mode == 'paired-v1'),
+            '专用采集模式不明')
     if explore:
         from . import exploration
         exploration.validate(key, origin, package)
@@ -405,6 +407,8 @@ def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_
         task = dict(key=key, queued=time.time_ns(), status='queued', exit_code=2)
         if explore:
             task.update(exploration.prepare(key, origin, package))
+            if capture_mode is not None:
+                task['capture_mode'] = capture_mode
         elif profile == 'paired':
             from .paired import prepare
             require(origin in ('cli','console'), '未知提交入口')
@@ -421,7 +425,7 @@ def enqueue(root, key, profile='legacy', *, origin='cli', package=None, require_
         return task
 
 
-def work(root, *, only=None, explore_only=False):
+def work(root, *, only=None, explore_only=False, capture_mode=None):
     queue = root/'clone-v1'
     require((root/'device.lock').is_file() and queue.is_dir() and not queue.is_symlink(), '非原工作台')
     with exclusive(root/'device.lock') as lease:
@@ -434,6 +438,10 @@ def work(root, *, only=None, explore_only=False):
                     and not path.is_symlink(), '任务路径不符')
             paired = task.get('profile') == 'paired'
             explore = task.get('profile') == 'explore'
+            # Never infer a device capture opt-in from disk or the parent shell.
+            require(('capture_mode' not in task and capture_mode is None) or
+                    (explore_only is True and task.get('capture_mode') == capture_mode == 'paired-v1'),
+                    '排队时与本轮采集模式不一致')
             if explore_only:
                 # Bind the selected profile again under both leases. A key
                 # alone cannot attest which worker the disk record selects.
@@ -451,7 +459,7 @@ def work(root, *, only=None, explore_only=False):
             put(path, task)
         if explore:
             from .exploration import execute_exploration
-            return execute_exploration(path.parent, task, lease)
+            return execute_exploration(path.parent, task, lease, capture_mode=capture_mode)
         try:
             if paired:
                 from .paired import execute_pair
