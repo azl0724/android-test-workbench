@@ -22,7 +22,7 @@ jobs:
           path: upstream
           persist-credentials: false
       - name: Exercise the isolated driver without a phone
-        run: python3 -B -m unittest discover -s experiments/paired_capture/driver -p 'test_overlay.py' -v
+        run: python3 -B -m unittest discover -s experiments/paired_capture/driver -p 'test_*.py' -v
       - name: Validate the fixed session and source gates
         run: |
           d=experiments/paired_capture
