@@ -11,6 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from package_console import APK, ARCHIVE, NAME, ROOT, git
 
@@ -207,6 +208,47 @@ def click_through(tmp, root):
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#target").textContent') == package
             assert test('!document.querySelector("#exploreConsent, input[type=checkbox]")')
+
+            # Fresh page, so this observer counts only explicit export requests.
+            observe_posts()
+            explore_task, = (root/'clone-v1').glob('ex-*/task.json')
+            key = explore_task.parent.name
+            bundle = root/'exports'/key/'reports.zip'
+            assert test('document.querySelector("#viewSummary").pathname') == f'/files/{key}/run-summary.json'
+            assert test('!document.querySelector("#viewSummary").hasAttribute("download")')
+            click('#viewSummary')
+            wait(lambda: len(call(base+'/window/handles')) == 4)
+            inline = next(w for w in call(base+'/window/handles') if w not in (console_window, other, discovery))
+            call(base+'/window', {'handle':inline})
+            wait(lambda: test('!!document.querySelector("pre")?.textContent'))
+            viewed = test('document.querySelector("pre").textContent')
+            assert json.loads(viewed) == json.loads(data)
+            assert package not in viewed and key not in viewed
+            call(base+'/window', {'handle':console_window})
+            assert test('window.posts') == [] and not bundle.exists()
+            for attempt in range(2):
+                wait(lambda: test('!document.querySelector("#saveBundle").disabled'))
+                click('#saveBundle')
+                wait(lambda: test('!document.querySelector("#saveBundle").disabled && '
+                                  'document.querySelector("#exportStatus").textContent.includes("已保存")'))
+                message = test('document.querySelector("#exportStatus").textContent')
+                assert str(bundle.relative_to(root)) in message and str(root) not in message
+                assert test('window.posts') == [['/api/export/'+key, None]] * (attempt+1)
+                assert set((root/'clone-v1').glob('*/task.json')) == {task, explore_task}
+                assert list(bundle.parent.iterdir()) == [bundle]
+                if attempt == 0:
+                    original = bundle.stat()
+                else:
+                    assert os.path.samestat(original, bundle.stat())
+                    assert original.st_mtime_ns == bundle.stat().st_mtime_ns
+                with ZipFile(bundle) as archive:
+                    reports = ['report.html', 'features.xlsx', 'cases.json']
+                    assert archive.namelist() == reports + ['run-summary.json']
+                    for name in reports:
+                        content = archive.read(name)
+                        assert content and content == (explore_task.parent/name).read_bytes()
+                    assert json.loads(archive.read('run-summary.json')) == json.loads(viewed)
+            print("Chrome viewed the redacted JSON inline and saved the same four-file ZIP twice without resubmitting.")
             click('#pairedMode')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#steps tr").length === 11')
@@ -214,7 +256,6 @@ def click_through(tmp, root):
             assert test('!document.querySelector("#pairedForm input")')
             assert receipt.stat().st_mtime_ns == modified
             assert test('document.querySelector("#reviewStatus").innerText.includes("复核受阻")')
-            explore_task, = (root/'clone-v1').glob('ex-*/task.json')
             rec = json.loads(explore_task.read_bytes())
             assert rec['profile'] == 'explore' and rec['origin'] == 'console'
             assert rec['status'] == 'blocked' and rec['exit_code'] == 2

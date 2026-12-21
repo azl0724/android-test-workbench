@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import OutsideTarget, now
+from .device import OutsideTarget, now, valid_diagnostic
 
 
 class Limit(Exception):
@@ -94,6 +94,8 @@ class Engine:
             event['drift_checks'] = [list(exc.changes)]
             if exc.retry_spent:
                 raise
+            window = getattr(exc, 'window_ms', None)
+            inventory = getattr(exc, 'inventory', None)
             try:
                 self.budget()
             except Limit:
@@ -105,6 +107,11 @@ class Engine:
         except OutsideTarget as exc:
             if exc.code == 'drift':
                 event['drift_checks'].append(list(exc.changes))
+                if event.get('stage') == '探索' and len(self.run['events']) == 1 and not self.run['frames']:
+                    data = dict(windows_ms=[window, getattr(exc, 'window_ms', None)])
+                    if valid_diagnostic(data, event['drift_checks']):
+                        full = dict(data, inventory=inventory)
+                        event['launch_diagnostic'] = full if valid_diagnostic(full, event['drift_checks']) else data
             raise
 
     def capture(self, launching=False):

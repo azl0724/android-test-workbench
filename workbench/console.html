@@ -71,7 +71,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.14　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.15　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -139,6 +139,11 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <details id="reviewDetails"><summary>调用与返回记录</summary><div id="reviewMeta"></div></details>
 </section>
 <section><h2>报告与证据</h2><div id="exports"></div>
+<div id="localExport" hidden>
+<p>报告可能包含应用信息和截图，请妥善保管。</p>
+<button id="saveBundle">保存四份文件到本机（ZIP）</button>
+<p id="exportStatus" role="status" style="overflow-wrap:anywhere"></p>
+</div>
 <details><summary id="frameTitle"></summary><div id="frames"></div></details>
 </section>
 </div>
@@ -151,7 +156,8 @@ Object.assign(labels,{completed:'导航复测达标',insufficient:'导航证据�
 const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
 const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
 let deepseek=false,tasks=[],selected='',active='',posting=false,online=false,epoch=0,last='',stopping=''
-let blocker=null
+let blocker=null,saving=false
+const exportMessages=new Map()
 let exploring=location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const packageName=()=>$('package').value.trim()
@@ -178,6 +184,7 @@ $('showBlocker').onclick=()=>{
 }
 function controls(){
  const t=visible().find(t=>t.key===selected)
+ $('saveBundle').disabled=saving||posting||!online||!!active||blocker?.reason==='running'||t?.artifacts?.length!==3
  const current=blockingTask()
  const busy=!!active||!!blocker||posting||!online
  const profile=current?.profile||blocker?.profile
@@ -328,6 +335,15 @@ function render(){
  $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+(descriptions[name]?descriptions[name]+' · ':'')+name,true)))
  if(files.includes('report.html'))$('exports').prepend(link('report.html','查看报告 ↗'))
  if(!files.length)$('exports').textContent='任务生成报告后可在此查看和下载。'
+ const finished=exploring&&t.run_summary&&t.ended&&!t.checking
+ $('localExport').hidden=!finished
+ if(finished){
+   const view=link('run-summary.json','查看脱敏摘要 · run-summary.json ↗')
+   view.id='viewSummary'
+   $('exports').append(view)
+   $('exportStatus').textContent=files.length!==3?'三份原报告不齐，暂无法打包。':
+     exportMessages.get(t.key)||'包含测试报告、功能需求表、复测用例和脱敏摘要。'
+ }
  $('frameTitle').textContent='配套截图与界面结构（'+(t.frames||[]).length+'）'
  $('frames').replaceChildren(...(t.frames||[]).map(stem=>{
    const row=node('div',stem)
@@ -354,6 +370,28 @@ async function refresh(){
  }catch{
    if(request!==epoch)return
    online=false;controls();$('live').textContent='连接中断 · 数据可能过期'
+ }
+}
+$('saveBundle').onclick=async()=>{
+ if($('saveBundle').disabled)return
+ const key=selected
+ saving=true
+ controls()
+ function show(message){
+   exportMessages.set(key,message)
+   if(selected===key)$('exportStatus').textContent=message
+ }
+ show('正在核对并保存…')
+ try{
+   const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
+   const response=await fetch('/api/export/'+key,{method:'POST',headers})
+   if(!response.ok)throw Error()
+   show('已保存。请在访达中打开工作台数据目录（含 device.lock），双击解压 '+(await response.json()).path)
+ }catch{
+   show('未确认保存。请检查本机连接、任务状态、报告完整性和保存位置。已有文件不会被覆盖。')
+ }finally{
+   saving=false
+   controls()
  }
 }
 async function submit(path){

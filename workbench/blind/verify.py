@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import POLICY, canonical, read, require, sha, manifest
 from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
-                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_screenshot)
+                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_diagnostic, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
 from .screen import DRIFT_CATEGORIES, navigation_view
@@ -82,7 +82,8 @@ def _check_retries(folder, run):
 
 def _has_checks(value):
     if isinstance(value, dict):
-        return 'drift_checks' in value or any(_has_checks(v) for v in value.values())
+        return ('drift_checks' in value or 'launch_diagnostic' in value or
+                any(_has_checks(v) for v in value.values()))
     if isinstance(value, list):
         return any(_has_checks(v) for v in value)
     return False
@@ -438,6 +439,13 @@ def _blocked_trace(folder, task):
     checks = _drift_checks(event, last_drift=run['capture_code'] == 'drift')
     if checks:
         launch['drift_checks'] = checks
+    diagnostic_ms = 0
+    if 'launch_diagnostic' in event:
+        data = event['launch_diagnostic']
+        require(valid_diagnostic(data, checks), '首屏统计不符')
+        launch['launch_diagnostic'] = data
+        reads = data.get('inventory', {}).get('reads', 1)
+        diagnostic_ms = sum(data['windows_ms']) + (reads - 1) * STABILITY_WAIT_MS
     first = dict(phase='自主探索', cleanup='confirmed', at=session['at'], alias=session['alias'])
     elapsed = run['elapsed']
     expected = dict(blank(), events=[launch], sessions=[first], actions=1, phase='受阻',
@@ -490,7 +498,7 @@ def _blocked_trace(folder, task):
         require(ms[6] + 2 >= earliest_end, '只读重试早于首次采集')
         earliest_end = max(ms[6], earliest_end) + OBSERVATION_RETRY_MS + OBSERVATION_WAIT_MS
     elif 'resampled' in event:
-        earliest_end += STABILITY_WAIT_MS + OBSERVATION_WAIT_MS
+        earliest_end += STABILITY_WAIT_MS + OBSERVATION_WAIT_MS + diagnostic_ms
     elif run['capture_code'] == 'drift':
         require(elapsed >= POLICY['max_exploration_seconds'], '首次漂移缺少补采记录')
     if run['capture_code'] in ('post_barrier', 'drift'):

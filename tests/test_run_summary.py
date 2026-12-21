@@ -1,5 +1,6 @@
 """Offline checks of the exact object offered as the local summary download."""
 import json
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -24,6 +25,8 @@ class RunSummaryTest(unittest.TestCase):
         (self.folder / name).write_text(json.dumps(obj))
 
     def report(self, **updates):
+        if (self.folder / 'run.json').is_file():
+            updates.setdefault('artifacts', {'run.json': sha256((self.folder / 'run.json').read_bytes()).hexdigest()})
         self.write('task.json', dict(self.task, **updates))
         report = console.snapshot(self.folder)['run_summary']
         for text in ('private', self.folder.name, '2026-06-', 'L01'):

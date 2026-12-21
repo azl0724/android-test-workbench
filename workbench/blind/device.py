@@ -54,6 +54,26 @@ def target_tree(xml, package):
     return packages == {package}
 
 
+def valid_diagnostic(data, checks):
+    """Closed schema for two rejected launch pairs. No labels or frame data."""
+    if not (isinstance(data, dict) and set(data) in ({'windows_ms'}, {'windows_ms', 'inventory'})
+            and isinstance(checks, list) and len(checks) == 2):
+        return False
+    windows = data['windows_ms']
+    if not (isinstance(windows, list) and len(windows) == 2
+            and all(type(ms) is int and 0 <= ms <= 1_200_000 for ms in windows)):
+        return False
+    if 'inventory' not in data:
+        return True
+    counts = data['inventory']
+    return (isinstance(counts, dict) and set(counts) == {'reads', 'controls', 'repeated', 'navigable'}
+            and all(type(n) is int for n in counts.values())
+            and 2 <= counts['reads'] <= 5
+            and 0 <= counts['navigable'] <= counts['repeated'] <= counts['controls'] <= 10_000
+            and all(isinstance(row, list) and row and
+                    all(key in ('text', 'description', 'policy') for key in row) for row in checks))
+
+
 MAX_PNG_BYTES = 16 * 1024 * 1024
 
 
@@ -330,6 +350,7 @@ class Phone:
         # check here guards the screenshot that immediately preceded this read.
         self.require_foreground()
         xml = self.cmd("GET", "/source")
+        self._source_received_ns = time.monotonic_ns()
         try:
             if not target_tree(xml, self.package):
                 raise OutsideTarget('tree')
@@ -402,7 +423,7 @@ class Phone:
         # Wait through the splash or transitions. Ignore changing geometry.
         time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
         if not self._resampling:
-            return self._capture_pair(pending)
+            return self._capture_pair(pending, preflight=self.scoped and launching)
         # Only the spare, read-only observation of an acknowledged launch.
         # UiAutomator2 waits for UI idle before clearing the source cache.
         # Never change device settings or leave the reduced timeout in use
@@ -427,9 +448,11 @@ class Phone:
                     raise rejected from recovery
                 raise
 
-    def _capture_pair(self, pending):
+    def _capture_pair(self, pending, *, preflight=False):
         last = None
         previous = None
+        probes = []
+        remaining = 4_000_000  # bounded in-memory XML characters, no extra device reads
         for i in range(6):
             if self.scoped:
                 xml, view = self._scoped_source('barrier')
@@ -450,10 +473,20 @@ class Phone:
                 break
             previous = view
             last = (view.state, view.barrier)
+            # Only a read followed by another pre-shot probe qualifies. Never
+            # count either XML from the actual pair, even on the sixth read.
+            if preflight and i < 5:
+                remaining -= len(xml)
+                if remaining >= 0:
+                    probes.append(xml)
+                else:
+                    probes.clear()
             # Sleep between reads only. Do not let the last foreground check
             # go stale while waiting for a seventh stability probe that never runs.
             if not self.scoped or i < 5:
                 time.sleep(STABILITY_WAIT_MS / 1000)
+        if self.scoped:
+            before_ns = self._source_received_ns
         encoded = self.cmd('GET', '/screenshot')
         if self.scoped:
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
@@ -467,7 +500,12 @@ class Phone:
             if not valid_screenshot(png):
                 raise OutsideTarget()
             if fresh.state != view.state:
-                raise OutsideTarget('drift', changes=drift_categories(view, fresh))
+                failure = OutsideTarget('drift', changes=drift_categories(view, fresh))
+                failure.window_ms = (self._source_received_ns - before_ns) // 1_000_000
+                if len(probes) >= 2 and set(failure.changes) <= {'text', 'description', 'policy'}:
+                    from .screen import probe_inventory
+                    failure.inventory = probe_inventory(probes, self.package)
+                raise failure
         else:
             png = base64.b64decode(encoded, validate=True)
             require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')

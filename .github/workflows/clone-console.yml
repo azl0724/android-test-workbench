@@ -52,7 +52,7 @@ jobs:
       - name: Upload the tested ZIP with launcher permissions preserved
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: clone-console-0.3.0-preview.14-${{ github.event.pull_request.head.sha }}
-          path: dist/workbench-console-0.3.0-preview.14.zip
+          name: clone-console-0.3.0-preview.15-${{ github.event.pull_request.head.sha }}
+          path: dist/workbench-console-0.3.0-preview.15.zip
           if-no-files-found: error
           retention-days: 30

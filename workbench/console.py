@@ -1,5 +1,8 @@
 """One local queue for read-only discovery and paired Clone App runs."""
 import argparse
+from contextlib import contextmanager
+import fcntl
+import io
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -11,6 +14,7 @@ import secrets
 import stat
 import threading
 import webbrowser
+import zipfile
 
 from .clone import queue
 
@@ -29,18 +33,32 @@ FIELDS = ('phase', 'status', 'queued', 'started', 'ended', 'restored', 'cleanup'
           'build', 'apk_sha256', 'revision', 'profile', 'origin', 'exit_code')
 
 
+@contextmanager
+def directory_fd(name, parent=None, *, create=False):
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+    try:
+        if create:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise ValueError('导出目录需要当前用户独占')
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def read_file(folder, name):
     # Open each component without following links, including during rotation.
-    flags = os.O_RDONLY | os.O_NOFOLLOW
-    parent = os.open(folder.parent, flags | os.O_DIRECTORY)
-    try:
-        directory = os.open(folder.name, flags | os.O_DIRECTORY, dir_fd=parent)
-        try:
-            fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=directory)
-        finally:
-            os.close(directory)
-    finally:
-        os.close(parent)
+    with directory_fd(folder.parent) as parent, directory_fd(folder.name, parent) as directory:
+        return read_at(directory, name)
+
+
+def read_at(directory, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -95,6 +113,7 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=
     """Build a download from fixed labels and counts only. Never copy task text."""
     from .blind.device import CAPTURE_REASONS
     from .blind.engine import feature_rows
+    from .blind.report import launch_metrics
 
     explore = run is not None
     outcomes = ({'completed': '导航达标', 'failed': '导航复测失败',
@@ -132,6 +151,8 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=
                 '复测一致占全部入口': f"{progress['matched']/len(rows):.1%}" if rows else None,
                 '最深层级': metric(progress['depth']), '复测一致': progress['matched'],
                 '未覆盖（含受阻）': progress['uncovered']}
+            if status == 'blocked' and (observed := launch_metrics(run)):
+                summary['首屏采样诊断（未点击，不计覆盖）'] = observed
             issues.update({'导航复测差异': progress['failed'],
                            '探索受阻': sum(r['status'] == 'blocked' for r in rows),
                            '复测受阻': sum(r.get('replay', {}).get('status') == 'blocked'
@@ -188,13 +209,21 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=
     return summary
 
 
-def exploration_snapshot(folder, task):
+def exploration_snapshot(folder, task, *, run=None, directory=None):
     from .blind.report import stats
     if not (re.fullmatch(EXPLORE, folder.name) and task.get('origin') == 'console'
             and task.get('id') == folder.name and re.fullmatch(PACKAGE, task.get('package') or '')):
         return None
     result = {k: task.get(k) for k in FIELDS}
-    run = record(folder, 'run.json')
+    if run is None:
+        if task.get('status') in ('running', 'queued'):
+            run = record(folder, 'run.json')
+        else:
+            try:
+                raw = read_file(folder, 'run.json')
+                run = checked_run(raw, task)
+            except (ValueError, OSError, KeyError, TypeError):
+                run = {}
     # No client needs raw labels, device IDs, selectors or session keys to poll progress.
     counts = {}
     try:
@@ -210,7 +239,7 @@ def exploration_snapshot(folder, task):
     progress = {k: counts.get(k, 0) for k in ('pages', 'states', 'actions', 'depth', 'failed', 'uncovered')}
     progress.update(matched=counts.get('passed', 0), end=counts.get('end', ''),
                     entries=sum(progress[k] for k in ('failed', 'uncovered')) + counts.get('passed', 0))
-    names = set(os.listdir(folder))
+    names = set(os.listdir(folder if directory is None else directory))
     frames = [f['name'] for f in run.get('frames', []) if isinstance(f, dict)
               and re.fullmatch('frame-[0-9]{4,6}', f.get('name', ''))
               and all(f['name'] + ext in names for ext in ('.png', '.xml'))]
@@ -260,6 +289,98 @@ def snapshot(folder, active=False):
                 artifacts=[n for n in EXPORTS if n in names and task.get('status') not in ('queued','running')])
 
 
+SUMMARY = 'run-summary.json'
+BUNDLE = 'reports.zip'
+
+
+def summary_bytes(row):
+    return (json.dumps(row['run_summary'], ensure_ascii=False, indent=2) + '\n').encode()
+
+
+def checked_run(raw, task):
+    if sha256(raw).hexdigest() != task['artifacts']['run.json']:
+        raise ValueError
+    run = json.loads(raw)
+    if not isinstance(run, dict) or not run:
+        raise ValueError
+    return run
+
+
+def export_summary(folder, source, *, require_run):
+    ledger = read_at(source, 'task.json')
+    task = json.loads(ledger)
+    if (task['profile'] != 'explore' or task['key'] != folder.name
+            or task.get('checking', False) is not False or task.get('active', False) is not False):
+        raise ValueError
+    datetime.fromisoformat(task['ended'])
+    run = {}
+    if require_run or 'run.json' in task.get('artifacts', {}):
+        run = checked_run(read_at(source, 'run.json'), task)
+    row = exploration_snapshot(folder, task, run=run, directory=source)
+    if not row or not row['run_summary'] or read_at(source, 'task.json') != ledger:
+        raise ValueError
+    return ledger, task, summary_bytes(row)
+
+
+def bundle_bytes(folder, source):
+    ledger, task, summary = export_summary(folder, source, require_run=True)
+
+    def verified(name):
+        data = read_at(source, name)
+        if not data or sha256(data).hexdigest() != task['artifacts'][name]:
+            raise ValueError
+        return data
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        # Fixed order, timestamp and stored bytes make repeated saves comparable.
+        for name in DISCOVERY_EXPORTS:
+            archive.writestr(zipfile.ZipInfo(name), verified(name))
+        archive.writestr(zipfile.ZipInfo(SUMMARY), summary)
+    if read_at(source, 'task.json') != ledger:
+        raise ValueError
+    return buffer.getvalue()
+
+
+def publish_bundle(destination, data):
+    def check_existing():
+        info = os.stat(BUNDLE, dir_fd=destination, follow_symlinks=False)
+        if (info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or read_at(destination, BUNDLE) != data):
+            raise ValueError
+
+    try:
+        check_existing()
+    except FileNotFoundError:
+        pass
+    else:
+        return
+
+    # Stage privately on the same filesystem. link() cannot replace a winner.
+    temporary = '.' + secrets.token_hex(16) + '.tmp'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(temporary, flags, 0o600, dir_fd=destination)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(fd)
+            staged = os.fstat(fd)
+        if staged.st_nlink != 1 or not os.path.samestat(
+                staged, os.stat(temporary, dir_fd=destination, follow_symlinks=False)):
+            raise ValueError
+        try:
+            os.link(temporary, BUNDLE, src_dir_fd=destination, dst_dir_fd=destination,
+                    follow_symlinks=False)
+        except FileExistsError:
+            check_existing()
+        else:
+            if not os.path.samestat(staged, os.stat(BUNDLE, dir_fd=destination, follow_symlinks=False)):
+                raise ValueError
+    finally:
+        os.unlink(temporary, dir_fd=destination)
+
+
 class Console(ThreadingHTTPServer):
     def __init__(self, root, port=0, *, deepseek=True):
         self.deepseek = deepseek
@@ -268,6 +389,7 @@ class Console(ThreadingHTTPServer):
         self.folder = self.root / 'clone-v1'
         if lock.is_symlink() or not lock.is_file() or self.folder.is_symlink():
             raise ValueError('请指定保留原 device.lock 的工作台目录')
+        self.root_stat = self.root.stat()
         self.token = secrets.token_hex(32)
         self.guard = threading.Lock()
         self.active = None
@@ -323,6 +445,31 @@ class Console(ThreadingHTTPServer):
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
         return dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
+
+    def save_bundle(self, key):
+        if not re.fullmatch(EXPLORE, key):
+            raise ValueError
+        with self.guard, directory_fd(self.root) as root:
+            if self.active or not os.path.samestat(self.root_stat, os.fstat(root)):
+                raise ValueError
+            # Also exclude workers from other consoles without creating a lock.
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open('device.lock', flags, dir_fd=root), 'rb') as lease:
+                if not stat.S_ISREG(os.fstat(lease.fileno()).st_mode):
+                    raise ValueError
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if (self.blocker() or {}).get('reason') == 'running':
+                    raise ValueError
+                with directory_fd('clone-v1', root) as tasks, directory_fd(key, tasks) as source:
+                    data = bundle_bytes(self.folder / key, source)
+                with directory_fd('exports', root, create=True) as exports, \
+                        directory_fd(key, exports, create=True) as destination:
+                    publish_bundle(destination, data)
+                    for parent, name, fd in ((root, 'exports', exports), (exports, key, destination)):
+                        if not os.path.samestat(os.fstat(fd), os.stat(name, dir_fd=parent,
+                                                                     follow_symlinks=False)):
+                            raise ValueError
+        return f'exports/{key}/{BUNDLE}'
 
     def stop_exploration(self, key):
         with self.guard:
@@ -446,6 +593,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized(True):
             return self.reply(403, {})
+        export = re.fullmatch('/api/export/(' + EXPLORE + ')', self.path)
+        if export:
+            if (self.headers.get_all('Content-Length', ['0']) != ['0']
+                    or 'Transfer-Encoding' in self.headers):
+                return self.reply(400, {})
+            try:
+                path = self.server.save_bundle(export.group(1))
+            except Exception:
+                return self.reply(409, dict(error='请确认任务已结束、报告完整且保存位置无冲突。'))
+            return self.reply(200, dict(path=path))
         retry = re.fullmatch('/api/retry/(' + OWN + ')', self.path)
         stop = re.fullmatch('/api/stop/(' + EXPLORE + ')', self.path)
         explore = self.path == '/api/explore'
@@ -514,6 +671,10 @@ class Handler(BaseHTTPRequestHandler):
             mode, key, name = match.groups()
             folder = self.server.folder / key
             try:
+                if name == SUMMARY and mode == 'files' and re.fullmatch(EXPLORE, key):
+                    with directory_fd(folder.parent) as tasks, directory_fd(key, tasks) as source:
+                        _, _, data = export_summary(folder, source, require_run=False)
+                    return self.reply(200, data, 'application/json; charset=utf-8')
                 row = snapshot(folder)
                 mime = EXPORTS.get(name)
                 if row and row['profile'] == 'explore':
@@ -542,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                 if row and mime:
                     data = read_file(folder, name)
                     return self.reply(200, data, mime, name if mode == 'download' else None)
-            except (ValueError, OSError):
+            except (ValueError, OSError, TypeError, KeyError, AttributeError):
                 pass
         self.reply(404, {})
 

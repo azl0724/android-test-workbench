@@ -1,6 +1,6 @@
 # Android Test Workbench
 
-[通用探索与 Clone App 双轮 · 0.3.0-preview.14](docs/workbench-exploration.md) · 在同一工作台输入已安装应用的包名，启动只读探索，查看进度和三份报告。另可选择 [Clone App 双轮回归](docs/workbench-console.md)。本版的真机结论只看本次构建的记录。
+[通用探索与 Clone App 双轮 · 0.3.0-preview.15](docs/workbench-exploration.md) · 在同一工作台输入已安装应用的包名，启动只读探索，查看进度和三份报告。另可选择 [Clone App 双轮回归](docs/workbench-console.md)。本版的真机结论只看本次构建的记录。
 
 [产品方向与验收](docs/decisions/ADR-003.md)
 
