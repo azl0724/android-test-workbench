@@ -137,6 +137,8 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=
     if explore:
         if task.get('capture_mode') == 'paired-v1':
             summary['任务']['capture_mode'] = 'paired-v1'
+            if task.get('confirmed_abort') is True:
+                summary['任务']['清理核验'] = '原任务建会失败，应用未启动。已独立核验无残留，原受阻结论保留。'
         if status == 'completed' and not (minimum_met and not progress['failed']
                 and task.get('cleanup') == 'confirmed' and metric(task.get('exit_code')) == 0):
             summary['任务']['运行结果'] = '导航记录待核对'
@@ -222,6 +224,8 @@ def exploration_snapshot(folder, task, *, run=None, directory=None):
         if task['capture_mode'] != 'paired-v1':
             return None
         result['capture_mode'] = 'paired-v1'
+        if queue.confirmed_abort(folder, task):
+            result['confirmed_abort'] = True
     if run is None:
         if task.get('status') in ('running', 'queued'):
             run = record(folder, 'run.json')

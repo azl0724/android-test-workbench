@@ -297,7 +297,28 @@ def blocked_entries(rows, port):
     return entries, program
 
 
-def sessions_closed(folder, *, reviewed_first=False):
+def confirmed_abort(folder, task):
+    """Read-only exception for one proven failed creation, never a retry."""
+    if not (folder.parent.name == 'clone-v1' and re.fullmatch('ex-[a-f0-9]{16}', folder.name)
+            and task.get('key') == task.get('id') == folder.name
+            and task.get('profile') == 'explore' and task.get('origin') == 'console'
+            and task.get('capture_mode') == 'paired-v1' and task.get('status') == 'blocked'
+            and task.get('cleanup') == 'unknown' and task.get('restored') is True and task.get('exit_code') == 2
+            and task.get('active', False) is False and task.get('checking', False) is False):
+        return False
+    from . import launch_evidence
+    try:
+        if launch_evidence.confirmed_abort(folder) is not True:
+            return False
+        marker = idle_evidence.read(folder/'session.private.json')
+        return (isinstance(marker, dict) and set(marker) == {'creating'}
+                and isinstance(marker['creating'], str) and bool(marker['creating'])
+                and idle_evidence.read(folder/'task.json') == task)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return False
+
+
+def sessions_closed(folder, *, reviewed_first=False, abort_task=None):
     # Only inspect the known local queue layouts. Older workspaces have
     # their own, independently verified private driver exit protocol.
     for phase in (folder, folder/'first', folder/'replay'):
@@ -306,6 +327,12 @@ def sessions_closed(folder, *, reviewed_first=False):
         marker = phase/'session.private.json'
         if reviewed_first and phase == folder/'first':
             continue  # The old, individually verified marker stays unchanged.
+        if abort_task is not None and phase == folder:
+            # Never extend this exception to a missing marker, an acquired
+            # session, a second phase or evidence changed since admission.
+            if not confirmed_abort(folder, abort_task):
+                return False
+            continue
         if os.path.lexists(marker):
             try:
                 state = idle_evidence.read(marker)
@@ -325,6 +352,8 @@ def _scan(root):
     """
     queue = root/'clone-v1'
     tasks = []
+    aborted = None
+    continuation = root/'.unlaunched-v1'
     terminal = {'completed', 'finished', 'verified', 'failed', 'blocked',
                 'stopped', 'insufficient', 'passed'}
     for parent in (root, root/'exploration', queue):
@@ -333,6 +362,8 @@ def _scan(root):
             continue
         local = parent == queue
         for folder in sorted(parent.iterdir()):
+            if folder == continuation:
+                continue  # This evidence tree is never a FIFO task.
             if local:
                 require(not folder.is_symlink(), '任务路径不符')
             if not folder.is_dir():
@@ -351,11 +382,16 @@ def _scan(root):
             reviewed = (local and status == 'blocked' and task.get('restored') is False
                         and task.get('cleanup') == 'unknown' and task.get('version') == '0.3.0-preview.11'
                         and idle_evidence.reconciled(folder) and read(path) == task)
+            abort = local and confirmed_abort(folder, task)
+            if abort:
+                if aborted is not None:
+                    return folder, []
+                aborted = folder
             if ((status not in terminal and not (local and status == 'queued'))
                     or task.get('checking', False) is not False or task.get('active', False) is not False
-                    or (not reviewed and task.get('cleanup') not in (None, 'confirmed', 'not_created'))):
+                    or (not reviewed and not abort and task.get('cleanup') not in (None, 'confirmed', 'not_created'))):
                 return folder, []
-            if local and not sessions_closed(folder, reviewed_first=reviewed):
+            if local and not sessions_closed(folder, reviewed_first=reviewed, abort_task=task if abort else None):
                 return folder, []
             if not reviewed and task.get('restored', True) is not True and not (
                     local and task.get('restored') is False
@@ -363,6 +399,12 @@ def _scan(root):
                 return folder, []
             if local and task['status'] == 'queued':
                 tasks.append((task['queued'], path, task))
+    # An orphan claim or sidecar is not evidence of a closed session. Its
+    # exact contents are checked by confirmed_abort on the original ledger.
+    if os.path.lexists(continuation):
+        if (aborted is None or continuation.is_symlink() or not continuation.is_dir()
+                or set(os.listdir(continuation)) != {aborted.name, aborted.name+'.claim.json'}):
+            return continuation, []
     return None, tasks
 
 

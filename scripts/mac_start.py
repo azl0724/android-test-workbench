@@ -15,12 +15,15 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.18'
+EXPLORER_VERSION = '0.3.0-preview.19'
+CONTINUATION_SOURCE = 'd0395c0f2ae3356c39494101ef857c9ce208d69c'
+CONTINUATION_BUNDLE = '15b0789457b9a7b64b5d7552830c563c124b26e12d0a2f889dc802f66c314d16'
 PAIRED_CAPTURE = 'paired-v1'
 DRIVER_READY = 'ATW_CAPTURE_DRIVER_8_7_3_READY_V1'
 CAPTURE_LOG_SHA256 = '823a362b63d2fa90e719b8e74f2d275931b7aa190497b543f3784c373f6140ee'
 PRIOR_EXPLORER = '0.3.0-preview.1'
 IDLE_EVIDENCE_SHA256 = '179a92e80356dd9b42fad34e3e496221e929ba97481e431fc1f9734be4daa589'
+LAUNCH_EVIDENCE_SHA256 = '098de38b7d7d97edd684cd0bf5d149d7139ed9707edb556eb67fcfc9ff3aeb61'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
 BUILD = 'c41fc8e1d5063b82761640fb3a5c51ff8a462c3bfd34b80aff17bfa8ab24fb98'
 HOME = Path.home()
@@ -79,19 +82,22 @@ def atomic(p, data):
         Path(tmp).unlink(missing_ok=True)
 
 
-def inventory(base, allowed=()):
+def inventory(base, allowed=(), *, exact_files=None):
     # The approved distribution must be self-contained, including driver dependencies.
     result = {}
     for parent, dirs, files in os.walk(base, onerror=lambda e: fail_io(e)):
         for name in dirs + files:
             p = Path(parent) / name
             if p.is_symlink():
+                check(exact_files is None, '续接包中出现链接')
                 check(any(p.resolve(strict=True).is_relative_to(t) for t in (base, *allowed)), '外部依赖链接')
                 result[str(p.relative_to(base))] = 'link:' + os.readlink(p)
             elif name in files:
-                regular(p)
+                st = regular(p)
+                check(exact_files is None or st.st_nlink == 1, '续接包中出现硬链接')
                 result[str(p.relative_to(base))] = digest(p.read_bytes())
     check(result, '空制品')
+    check(exact_files is None or len(result) == exact_files, '续接包文件数量不匹配')
     return digest(canonical(result))
 
 
@@ -155,37 +161,64 @@ def historical_exit(marker):
                                           'Got response with status 200'))
 
 
-def exploration_ended(task, key):
+def exploration_ended(task, key, *, reviewed_abort=False):
     check(re.fullmatch('ex-[a-f0-9]{16}', key) and task.get('key') == key
           and task.get('profile') == 'explore'
           and task.get('status') in {'completed', 'insufficient', 'stopped', 'failed', 'blocked'}
           and task.get('checking', False) is False and task.get('active', False) is False
           and task.get('restored', True) is True
           and (task.get('cleanup') == 'confirmed' or
+               (reviewed_abort is True and task.get('cleanup') == 'unknown' and task['status'] == 'blocked') or
                (task.get('cleanup') == 'not_created' and task['status'] in ('blocked', 'stopped')))
           and not task.get('review_consent') and not task.get('deputy'),
           '通用探索未结束或清理未确认')
 
 
-def evidence(name, *args):
+def _reviewed_source(stem, expected, name, *args):
     """Only run the reviewed standalone source bytes. Never import from the bundle."""
     scripts = Path(__file__).resolve(strict=True).parent
-    source = scripts/'idle_evidence.py'
+    source = scripts/(stem+'.py')
     if not os.path.lexists(source) and scripts.name == 'scripts':
-        source = scripts.parent/'workbench/clone/idle_evidence.py'
+        source = scripts.parent/'workbench/clone'/(stem+'.py')
     try:
         regular(source)
         data = source.read_bytes()
-        check(digest(data) == IDLE_EVIDENCE_SHA256, '未核准的只读复核程序')
+        check(digest(data) == expected, '未核准的只读复核程序')
         # The launcher runs with -I. No sys.path change, bytecode lookup or
         # second read of the source after digest verification.
-        module = {'__name__': '_idle_evidence', '__file__': str(source)}
+        module = {'__name__': '_'+stem, '__file__': str(source)}
         exec(compile(data, str(source), 'exec', dont_inherit=True), module)
         return module[name](*args)
     except Hold:
         raise
     except Exception:
         raise Hold('只读复核程序或证据不可用') from None
+
+
+def evidence(name, *args):
+    return _reviewed_source('idle_evidence', IDLE_EVIDENCE_SHA256, name, *args)
+
+
+def launch_evidence(name, *args):
+    return _reviewed_source('launch_evidence', LAUNCH_EVIDENCE_SHA256, name, *args)
+
+
+def aborted_idle(folder, task):
+    # Only the independently attested failed creation. Do not close a marker
+    # or change the original verdict from the device or HTTP response alone.
+    if not (task.get('profile') == 'explore' and task.get('origin') == 'console'
+            and re.fullmatch('ex-[a-f0-9]{16}', folder.name)
+            and task.get('key') == task.get('id') == folder.name
+            and task.get('capture_mode') == PAIRED_CAPTURE
+            and task.get('restored') is True and task.get('cleanup') == 'unknown'
+            and task.get('status') == 'blocked' and task.get('exit_code') == 2
+            and task.get('checking', False) is False and task.get('active', False) is False
+            and launch_evidence('confirmed_abort', folder) is True):
+        return False
+    marker = read(folder/'session.private.json')
+    return (isinstance(marker, dict) and set(marker) == {'creating'}
+            and isinstance(marker['creating'], str) and marker['creating']
+            and read(folder/'task.json') == task)
 
 
 def no_change(folder):
@@ -216,8 +249,9 @@ def activation_idle(folder, task):
             and no_change(folder) is True and read(folder/'task.json') == task)
 
 
-def idle_queue(root):
+def idle_queue(root, *, with_abort=False):
     incident = None
+    aborted = None
     seen = False
     for parent in (root, root/'exploration', root/'clone-v1'):
         check(not parent.is_symlink(), '队列路径异常')
@@ -236,7 +270,10 @@ def idle_queue(root):
             seen |= parent == root/'exploration'
             if parent == root/'clone-v1' and (task.get('profile') == 'explore'
                                               or re.fullmatch('ex-[a-f0-9]{16}', folder.name)):
-                exploration_ended(task, folder.name)
+                if aborted_idle(folder, task):
+                    check(aborted is None, '多份建会失败复核记录')
+                    aborted = folder
+                exploration_ended(task, folder.name, reviewed_abort=folder == aborted)
                 check(not any(os.path.lexists(folder/name) for name in ('deputy-consent.json', 'deputy.json')),
                       '通用探索出现非预期委派')
             if parent == root/'clone-v1' and reconciled_idle(folder, task):
@@ -246,7 +283,7 @@ def idle_queue(root):
             else:
                 check(task.get('status') in {'completed', 'finished', 'verified', 'failed', 'blocked',
                                              'stopped', 'insufficient', 'passed'}
-                      and task.get('cleanup') in (None, 'confirmed', 'not_created')
+                      and (task.get('cleanup') in (None, 'confirmed', 'not_created') or folder == aborted)
                       and (task.get('restored', True) is True or
                            (parent == root/'clone-v1' and activation_idle(folder, task))),
                       '任务活动或清理未确认')
@@ -256,15 +293,20 @@ def idle_queue(root):
                 check(terminal(folder, receipt),
                       '委派未确认终态')
     check(seen, '缺原队列')
+    checked_abort = False
     for parent, dirs, files in os.walk(root, onerror=fail_io):
         check(not any((Path(parent)/d).is_symlink() for d in dirs), '队列目录链接')
         if 'session.private.json' in files:
             marker = Path(parent)/'session.private.json'
             if incident and marker == incident/'first/session.private.json':
                 check(reconciled_idle(incident, read(incident/'task.json')), '事故复核已变化')
+            elif aborted and marker == aborted/'session.private.json':
+                check(aborted_idle(aborted, read(aborted/'task.json')), '建会失败复核已变化')
+                checked_abort = True
             else:
                 check(historical_exit(marker), '会话未确认关闭')
-    return incident
+    check(aborted is None or checked_abort, '建会失败原始标记缺失')
+    return (incident, aborted) if with_abort else incident
 
 
 def trace_idle(text):
@@ -393,6 +435,21 @@ def capture_option(host):
     return value
 
 
+def check_exploration_bundle(host):
+    bundle = host.p['bundle']
+    version = read(bundle/'workbench/clone/contract.json')['operator']['version']
+    if version == EXPLORER_VERSION:
+        return
+    # The unlaunched task was sealed against one immutable preview.18 build.
+    # Recheck both the independent pins and the actual directory before option 5.
+    check(version == '0.3.0-preview.18' and os.environ.get('ATW_CAPTURE_MODE') == PAIRED_CAPTURE
+          and host.pins.get('source_commit') == CONTINUATION_SOURCE
+          and host.pins.get('bundle') == CONTINUATION_BUNDLE
+          and (bundle/'SOURCE_COMMIT').read_bytes() == (CONTINUATION_SOURCE+'\n').encode()
+          and inventory(bundle, exact_files=144) == CONTINUATION_BUNDLE,
+          '请先核对支持仅探索模式的发行版本')
+
+
 def drained(data, root=None, *, explore_only=False, capture_mode=None):
     check(data['active'] is None, '控制台忙')
     check(exploration_only(data) is explore_only and data.get('capture_mode') == capture_mode
@@ -400,10 +457,22 @@ def drained(data, root=None, *, explore_only=False, capture_mode=None):
     for task in data['tasks']:
         if task.get('profile') == 'explore':
             check(task.get('active') is False, '通用探索活动状态未知')
-            exploration_ended(task, task['key'])
+            abort = task.get('cleanup') == 'unknown'
+            if abort:
+                check(root and re.fullmatch('ex-[a-f0-9]{16}', task['key']), '缺少建会失败原件')
+                folder = root/'clone-v1'/task['key']
+                saved = read(folder/'task.json')
+                fields = ('profile', 'origin', 'status', 'phase', 'exit_code', 'cleanup',
+                          'restored', 'build', 'package')
+                check(aborted_idle(folder, saved) and task.get('confirmed_abort', True) is True
+                      and all(k in saved and task.get(k) == saved[k] for k in fields)
+                      and all(k not in task or task[k] == saved[k] for k in ('revision', 'capture_mode')),
+                      '建会失败记录不一致或未确认退出')
+            exploration_ended(task, task['key'], reviewed_abort=abort)
             if root:
-                saved = read(root/'clone-v1'/task['key']/'task.json')
-                exploration_ended(saved, task['key'])
+                if not abort:
+                    saved = read(root/'clone-v1'/task['key']/'task.json')
+                exploration_ended(saved, task['key'], reviewed_abort=abort)
                 check(all(saved[k] == task[k] for k in ('status', 'cleanup')),
                       '通用探索终态不一致')
             continue
@@ -461,7 +530,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', '0.3.0-preview.18', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -556,14 +625,29 @@ class Mac:
     def driver_trace(self, path, raw):
         check(path.parent == STORE and re.fullmatch('[0-9a-f]{32}[.]log', path.name)
               and path != self.p['log'], '专属日志路径异常')
-        incident = idle_queue(self.p['root'])
+        incident, aborted = idle_queue(self.p['root'], with_abort=True)
         # The verifier binds the original log identity and exact bytes. A damaged
         # original must raise. Only a different generation may return None.
         offset = evidence('reviewed_prefix', incident, path, raw) if incident else None
         text = re.sub(r'\x1b\[[0-9;]*m', '', raw.decode())
         check('ATW_CAPTURE_AUDIT_INVALID' not in text.splitlines(), '专用日志含未识别的会话记录')
         if offset is None:
-            trace_idle(text)
+            rejected = b'--> POST /session -\n<-- POST /session 500 -\n'
+            reviewed = None
+            lines = raw.splitlines(keepends=True)
+            imports = b''
+            if (len(lines) >= 3 and lines[-2].startswith(b'[Appium] Requiring driver at ')
+                    and lines[-2] in lines[:4]):
+                imports = lines[-2]
+                rejected = b'--> POST /session -\n'+imports+b'<-- POST /session 500 -\n'
+            if aborted and b'\n'+rejected in raw and text.splitlines().count(DRIVER_READY) == 1:
+                reviewed = launch_evidence('reviewed_abort', self.p['root'], path, raw)
+            if reviewed is not None:
+                # Only the exact reviewed two lines may be absent. Check every
+                # other byte, including the complete prior probe and any tail.
+                check(type(reviewed) is bytes and raw.count(rejected) == 1
+                      and reviewed == raw.replace(rejected, imports, 1), '建会失败日志边界异常')
+            trace_idle(text if reviewed is None else reviewed.decode())
         else:
             check(type(offset) is int and 0 < offset <= len(raw) and raw[offset-1:offset] == b'\n'
                   and raw.endswith(b'\n') and text.count('Welcome to Appium') == 1
@@ -938,8 +1022,7 @@ def main():
         if choice in ('2', '5'):
             only = choice == '5'
             if only:
-                contract = read(flow.host.p['bundle']/'workbench/clone/contract.json')
-                check(contract['operator']['version'] == EXPLORER_VERSION, '请先核对支持仅探索模式的发行版本')
+                check_exploration_bundle(flow.host)
             check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
             flow.start(lambda: interact(only), explore_only=only)
         else:
