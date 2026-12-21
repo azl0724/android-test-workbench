@@ -33,6 +33,23 @@ def _drift_summary(event):
     return (' · 截图前后有差异的项目　' + ' / '.join(names) + '（按位置比较，顺序变化可能影响多项）') if names else ''
 
 
+def foreground_diagnostic(task, run):
+    """Only a fixed stage label and probe ordinal, never the foreground package."""
+    from .device import valid_foreground_check
+    check = run.get('foreground_check')
+    events = run.get('events')
+    if (task.get('profile') != 'explore' or task.get('capture_mode') != 'paired-v1'
+            or task.get('status') != 'blocked' or run.get('capture_code') != 'foreground'
+            or run.get('frames') != [] or type(run.get('actions')) is not int or run['actions'] != 1
+            or type(events) is not list or len(events) != 1 or type(events[0]) is not dict
+            or events[0].get('kind') != 'launch' or events[0].get('session_start') is not True
+            or not valid_foreground_check(check)):
+        return ''
+    stages = {'before_source': '读取界面树前', 'after_source': '读取界面树后', 'after_pair': '设备端配对返回后'}
+    attempt = '补采' if events[0].get('resampled') is True else '首采'
+    return f"{attempt}第 {check['index']} 次预读，{stages[check['stage']]}发现前台应用与目标不一致。"
+
+
 def launch_metrics(run):
     """Anonymous, non-actionable observations only. Never feed feature_rows."""
     from .device import valid_diagnostic
@@ -224,6 +241,8 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
         color = '' if result(r)=='通过' else 'red'
         html.append(f'<article id="{r["id"]}"><strong class="{color}">{r["id"]}　{h(vals[2])} · {vals[8]} · {vals[9]}</strong>'
                     f'<br>{h(vals[5])}<br>{h(vals[6])} {h(vals[10])}<br>探索 {links(r["proof"])}　复测 {links(rp.get("proof",[]))}</article>')
+    if diagnostic := foreground_diagnostic(task, run):
+        html.append(f'<h2>首屏前台检查</h2><p>{h(diagnostic)}本次未保存有效帧，不计入覆盖。</p>')
     observed = launch_metrics(run) if explore else {}
     if observed:
         if 'device_pairs' in run['events'][0]:

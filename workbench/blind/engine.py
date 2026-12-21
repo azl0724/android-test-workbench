@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import OutsideTarget, now, valid_device_pairs, valid_diagnostic
+from .device import OutsideTarget, now, valid_device_pairs, valid_diagnostic, valid_foreground_check
 
 
 class Limit(Exception):
@@ -182,6 +182,13 @@ class Engine:
                     self.capture(kind == 'launch')
                     event.update(after=self.frame, target=self.current.state,
                                  barrier=self.current.barrier, notice=self.current.notice)
+            except OutsideTarget as exc:
+                check = getattr(exc, 'foreground_check', None)
+                if (initial and getattr(self.phone, 'paired', False) and stage == '探索'
+                        and len(self.run['events']) == 1 and not self.run['frames']
+                        and exc.code == 'foreground' and valid_foreground_check(check)):
+                    self.run['foreground_check'] = check.copy()
+                raise
             finally:
                 if initial and getattr(self.phone, 'paired', False):
                     rows = getattr(self.phone, 'device_pairs', None)

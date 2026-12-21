@@ -30,6 +30,7 @@ ROLL_BUDGET_MS = 30_000
 ROLL_FIELDS = ('text', 'description', 'policy')
 SETTINGS = '/appium/settings'
 CAPTURE_REASONS = {
+    'assistants': '设备端采集助手未通过核验，未发起本次建会',
     'foreground': '前台应用与目标不一致，已停止采集',
     'tree': '界面结构无法归属到单一目标应用，已停止采集',
     'barrier': '截图前检测到阻断界面，已停止采集',
@@ -67,6 +68,12 @@ def _all_risk(view):
 
 def _policies(view):
     return [(c['kind'], c['reason']) for c in view.choices]
+
+
+def valid_foreground_check(check):
+    return (type(check) is dict and set(check) == {'stage', 'index'}
+            and type(check['stage']) is str and check['stage'] in ('before_source', 'after_source', 'after_pair')
+            and type(check['index']) is int and 1 <= check['index'] <= 6)
 
 
 def valid_rolls(rows):
@@ -370,6 +377,42 @@ def release(folder):
     return "confirmed"
 
 
+# Only the reviewed, separately installed paired-v1 services can handle
+# these commands. Never auto-install, downgrade to the default server or
+# create a session marker on a missing or stale installation.
+CAPTURE_HELPER = 'dev.workbench.uiautomator2.server'
+CAPTURE_APKS = {
+    CAPTURE_HELPER: 'ddd516f0a8ad28c371b4f38efa8d1931a1a3d26e866da1fb842e1bb88956b109',
+    CAPTURE_HELPER+'.test': '3cb6f7ba3b93da83d5464f8ba086061fc0f5eb532540fc181960cb1d707cf0ce'
+}
+
+
+def require_capture_assistants(serial, guard):
+    def read(*args):
+        guard()
+        try:
+            return adb('-s', serial, 'shell', *args)
+        except (RuntimeError, OSError, subprocess.SubprocessError, UnicodeError):
+            raise OutsideTarget('assistants') from None
+
+    def check(ok):
+        if not ok:
+            raise OutsideTarget('assistants')
+
+    user = read('am', 'get-current-user')
+    check(re.fullmatch('[0-9]+', user))
+    for package, expected in CAPTURE_APKS.items():
+        location = read('pm', 'path', '--user', user, package)
+        check(re.fullmatch(r'package:/data/app/[A-Za-z0-9_+~=/.-]+/base[.]apk', location)
+              and '..' not in location)
+        path = location.removeprefix('package:')
+        check(read('sha256sum', path).split() == [expected, path])
+    expected = ('instrumentation:' + CAPTURE_HELPER + '.test/androidx.test.runner.AndroidJUnitRunner '
+                '(target=' + CAPTURE_HELPER + ')')
+    check(read('pm', 'list', 'instrumentation', CAPTURE_HELPER) == expected)
+    check(read('am', 'get-current-user') == user)
+
+
 class Phone:
     def __init__(self, folder, guard=lambda: None, *, interpreter=interpret):
         self.folder = Path(folder)
@@ -416,6 +459,7 @@ class Phone:
                 "appium:newCommandTimeout": 60}
         if self.paired:
             caps['appium:skipServerInstallation'] = True
+            require_capture_assistants(self.serial, self.guard)
         self.guard()
         marker = self.folder / "session.private.json"
         dump(marker, {"creating": now()})
@@ -495,11 +539,11 @@ class Phone:
         ET.fromstring(xml)
         return xml
 
-    def _scoped_source(self, barrier_code=None):
+    def _scoped_source(self, barrier_code=None, *, probe_index=None):
         # The final foreground check follows parsing. With no intervening wait
         # or RPC, it can also guard the next screenshot. Conversely, the first
         # check here guards the screenshot that immediately preceded this read.
-        self.require_foreground()
+        self.require_foreground('before_source', probe_index)
         xml = self.cmd("GET", "/source")
         self._source_received_ns = time.monotonic_ns()
         if self.paired:
@@ -517,7 +561,7 @@ class Phone:
                 raise OutsideTarget() from None
             view = self.interpret(xml, self.package, self.package) if barrier_code else None
         try:
-            self.require_foreground()
+            self.require_foreground('after_source', probe_index)
         except (TimeoutError, ConnectionError, RemoteError):
             # A late timeout cannot erase an already observed barrier.
             if view and view.barrier:
@@ -530,9 +574,12 @@ class Phone:
                 raise OutsideTarget()
         return xml, view
 
-    def require_foreground(self):
+    def require_foreground(self, stage=None, index=None):
         if self.front() != self.package:
-            raise OutsideTarget('foreground')
+            failure = OutsideTarget('foreground')
+            if self.paired and index is not None:
+                failure.foreground_check = dict(stage=stage, index=index)
+            raise failure
 
     def observe(self, launching=False, *, after_drift=False):
         # Paired reads are never retried on a transport error. A spare read
@@ -629,12 +676,15 @@ class Phone:
             except Exception as recovery:
                 if rejected is not None:
                     if self.paired:
-                        # An uncertain settings restore rules out a spare read.
-                        raise OutsideTarget() from None
+                        # An uncertain restore rules out a spare read. Keep
+                        # terminal rejections, including their original stage.
+                        if rejected.code == 'drift':
+                            raise OutsideTarget() from None
+                        raise rejected from None
                     raise rejected from recovery
                 raise
 
-    def _device_pair(self):
+    def _device_pair(self, probe_index):
         self.retry_guard()
         if not self._paired_owner:
             raise OutsideTarget()
@@ -645,7 +695,7 @@ class Phone:
         elapsed = (time.monotonic_ns() - start) // 1_000_000
         self.retry_guard()
         self._check_mode()
-        self.require_foreground()
+        self.require_foreground('after_pair', probe_index)
         try:
             result = _decode_pair(data, self._paired_owner[1], request, elapsed)
         except OutsideTarget:
@@ -665,7 +715,7 @@ class Phone:
         remaining = MAX_XML_BYTES  # bounded in-memory XML characters, no extra device reads
         for i in range(6):
             if self.scoped:
-                xml, view = self._scoped_source('barrier')
+                xml, view = self._scoped_source('barrier', probe_index=i + 1)
                 front = self.package  # verified immediately after interpreting this XML
             else:
                 xml = self.source()
@@ -722,7 +772,7 @@ class Phone:
                 # Each device window has its own pair of fresh source reads.
                 # No probe or previous post-read can stand in for either one.
                 prior = view
-                xml, view, png, fresh, row = self._device_pair()
+                xml, view, png, fresh, row = self._device_pair(i + 1)
                 if launch_probe and i < 5 and _all_risk(view):
                     raise OutsideTarget()
                 if (prior.page != view.page or
@@ -771,7 +821,7 @@ class Phone:
                 del encoded
                 xml = next_xml
             view = fresh
-            self.require_foreground()
+            self.require_foreground('after_pair', i + 1)
             if time.monotonic_ns() - start_ns >= ROLL_BUDGET_MS * 1_000_000:
                 # The final scope query may itself consume the remaining time.
                 self.rolling_pairs.pop()

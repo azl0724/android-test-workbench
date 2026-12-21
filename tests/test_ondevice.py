@@ -61,10 +61,12 @@ class OnDevice(unittest.TestCase):
     def test_scoped_caps_and_legacy_isolation(self):
         target = dict(package=PKG, activity=PKG + '/.Main')
         for phone in (self.phone, Phone(self.root)):
-            with patch('workbench.blind.device.identify', return_value=('fake', target.copy())), \
+            with patch('workbench.blind.device.require_capture_assistants') as preflight, \
+                    patch('workbench.blind.device.identify', return_value=('fake', target.copy())), \
                     patch('workbench.blind.device.rpc',
                           side_effect=[{'ready': True}, {'sessionId': 'fake'}]) as transport:
                 phone.connect(target)
+            self.assertEqual(preflight.call_count, int(phone.scoped))
             caps = transport.call_args.args[2]['capabilities']['alwaysMatch']
             self.assertIs(caps.get('appium:skipServerInstallation'), True if phone.scoped else None)
             self.assertIs(caps['appium:skipDeviceInitialization'], True)
