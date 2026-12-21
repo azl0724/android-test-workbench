@@ -1,12 +1,16 @@
 """Build a synthetic npm tree in a private temporary directory. No device."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from overlay import CACHE, ENTRY, HERE, MARKER, NAME, PACKAGES, SERVER, prepare
+import overlay
+from overlay import CACHE, ENTRY, HERE, MARKER, NAME, PACKAGES, POLICY, SERVER, prepare
 
 
 # Model the two argument transformations in AndroidDriver / BaseDriver and
@@ -116,6 +120,115 @@ class OverlayTest(unittest.TestCase):
         self.assertFalse(entry.samefile(external / ENTRY))
         self.assertEqual((external / ENTRY).read_text(), INDEX)
         self.assertTrue((self.target / "node_modules" / NAME / "node_modules").samefile(deps))
+
+    def make_peer(self):
+        peer = self.root / "approved" / "appium"
+        (peer / "build/lib").mkdir(parents=True)
+        meta = dict(name="appium", version="3.9.0", main="./build/lib/main.js")
+        (peer / "package.json").write_text(json.dumps(meta))
+        for file in ("build/lib/main.js", "driver.js", "support.js"):
+            (peer / file).write_text("module.exports = 'approved';")
+        return peer
+
+    def test_explicit_appium_peer(self):
+        peer = self.make_peer()
+        deps = self.root / "driver_deps"
+        deps.mkdir()
+        (self.pkg / "node_modules").symlink_to(deps)
+        subprocess.run([sys.executable, "-I", "-B", str(HERE / "overlay.py"), self.home,
+                        self.target, "--appium-peer", peer, "--dependency-root", peer.parent,
+                        "--dependency-root", deps], check=True, capture_output=True)
+        link = self.target / "node_modules/appium"
+        self.assertTrue(link.is_symlink() and link.samefile(peer))
+        self.assertFalse((self.home / "node_modules/appium").exists())
+        self.assertEqual(list(deps.iterdir()), [])
+        test = "import driver from 'appium/driver.js'; if (driver !== 'approved') process.exit(1);"
+        subprocess.run([shutil.which("node"), "--input-type=module", "-e", test],
+                       cwd=self.target / "node_modules" / NAME / PACKAGES.parent,
+                       env={}, check=True, capture_output=True)
+
+    def test_peer_requires_real_approved_target(self):
+        peer = self.make_peer()
+        unrelated = self.root / "other"
+        unrelated.mkdir()
+        alias = unrelated / "appium"
+        alias.symlink_to(peer)
+        for allowed in ([], [unrelated]):
+            with self.assertRaises(ValueError):
+                prepare(self.home, self.target, appium_peer=alias, dependency_roots=allowed)
+            self.assertFalse(self.target.exists())
+        file = peer / "driver.js"
+        file.rename(unrelated / "driver.js")
+        file.symlink_to(unrelated / "driver.js")
+        with self.assertRaises(ValueError):
+            prepare(self.home, self.target, appium_peer=peer, dependency_roots=[peer.parent])
+        self.assertFalse(self.target.exists())
+
+    def test_wrong_or_shadowed_peer(self):
+        peer = self.make_peer()
+        source = peer / "package.json"
+        meta = json.loads(source.read_text())
+        for change in (dict(version="3.9.1"), dict(name="other"), dict(main="../external.js")):
+            source.write_text(json.dumps(meta | change))
+            with self.assertRaises(ValueError):
+                prepare(self.home, self.target, appium_peer=peer, dependency_roots=[peer.parent])
+            self.assertFalse(self.target.exists())
+        source.write_text(json.dumps(meta))
+        for directory in (self.home, self.pkg, self.pkg / ENTRY.parent):
+            shadow = directory / "node_modules/appium"
+            shadow.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                prepare(self.home, self.target, appium_peer=peer, dependency_roots=[peer.parent])
+            self.assertFalse(self.target.exists())
+            shadow.rmdir()
+
+    def test_policy_is_opt_in_and_both_hashes_required(self):
+        guard = self.pkg / POLICY
+        guard.write_bytes(b"fixture-old")
+        profile = self.root / "policy_caps.mjs"
+        profile.write_bytes(b"fixture-new")
+        prepare(self.home, self.target)
+        self.assertEqual((self.target / "node_modules" / NAME / POLICY).read_bytes(), guard.read_bytes())
+        output = self.root / "paired"
+        # Use fixture hashes only in this test. Neither real file is needed.
+        old = sha256(guard.read_bytes()).hexdigest()
+        new = sha256(profile.read_bytes()).hexdigest()
+        for legacy, proposed in ((old, overlay.PAIRED_GUARD), (overlay.OLD_GUARD, new)):
+            with patch.multiple(overlay, OLD_GUARD=legacy, PAIRED_GUARD=proposed):
+                with self.assertRaises(ValueError):
+                    prepare(self.home, output, policy_profile=profile)
+            self.assertFalse(output.exists())
+        peer = self.make_peer()
+        with patch.multiple(overlay, OLD_GUARD=old, PAIRED_GUARD=new):
+            prepare(self.home, output, policy_profile=profile, appium_peer=peer,
+                    dependency_roots=[peer.parent])
+        self.assertEqual((output / "node_modules" / NAME / POLICY).read_bytes(), b"fixture-new")
+        self.assertEqual(guard.read_bytes(), b"fixture-old")
+        self.assertEqual(profile.read_bytes(), b"fixture-new")
+
+    def test_policy_refuses_external_guard_and_symlink_profile(self):
+        guard = self.pkg / POLICY
+        external = self.root / "approved"
+        external.mkdir()
+        saved = external / "old.js"
+        saved.write_bytes(b"fixture-old")
+        guard.symlink_to(saved)
+        profile = self.root / "policy_caps.mjs"
+        profile.write_bytes(b"fixture-new")
+        with patch.multiple(overlay, OLD_GUARD=sha256(saved.read_bytes()).hexdigest(),
+                            PAIRED_GUARD=sha256(profile.read_bytes()).hexdigest()):
+            with self.assertRaises(ValueError):
+                prepare(self.home, self.target, dependency_roots=[external], policy_profile=profile)
+            self.assertEqual(saved.read_bytes(), b"fixture-old")
+            self.assertFalse(self.target.exists())
+            guard.unlink()
+            guard.write_bytes(saved.read_bytes())
+            alias = self.root / "alias.js"
+            alias.symlink_to(profile)
+            with self.assertRaises(ValueError):
+                prepare(self.home, self.target, policy_profile=alias)
+            self.assertFalse(self.target.exists())
+            self.assertEqual(guard.read_bytes(), b"fixture-old")
 
     def test_refuse_inplace_nested_or_repeated(self):
         for out in (self.home, self.home / "nested"):
