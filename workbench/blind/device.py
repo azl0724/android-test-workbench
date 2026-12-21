@@ -22,6 +22,12 @@ OBSERVATION_WAIT_MS = 240
 STABILITY_WAIT_MS = 340
 OBSERVATION_RETRY_MS = 1100
 RESAMPLE_IDLE_MS = 150
+# Only a slow, still moving launch can use contiguous windows within
+# the spare observation. Cap both admissions and cumulative rejected time.
+ROLL_MIN_MS = 2 * STABILITY_WAIT_MS
+ROLL_LIMIT = 3
+ROLL_BUDGET_MS = 30_000
+ROLL_FIELDS = ('text', 'description', 'policy')
 SETTINGS = '/appium/settings'
 CAPTURE_REASONS = {
     'foreground': '前台应用与目标不一致，已停止采集',
@@ -52,6 +58,17 @@ class OutsideTarget(RuntimeError):
 def target_tree(xml, package):
     packages = {n.get('package') for n in ET.fromstring(xml).iter() if n.get('package')}
     return packages == {package}
+
+
+def valid_rolls(rows):
+    """Intermediate rejected pairs, never an action, evidence or a locator."""
+    return (type(rows) is list and 1 <= len(rows) <= ROLL_LIMIT
+            and all(type(r) is dict and set(r) == {'ms', 'changes'}
+                    and type(r['ms']) is int and ROLL_MIN_MS <= r['ms'] < ROLL_BUDGET_MS
+                    and type(r['changes']) is list and r['changes']
+                    and r['changes'] == [k for k in ROLL_FIELDS if k in r['changes']]
+                    for r in rows)
+            and sum(r['ms'] for r in rows) < ROLL_BUDGET_MS)
 
 
 def valid_diagnostic(data, checks):
@@ -377,6 +394,7 @@ class Phone:
 
     def observe(self, launching=False, *, after_drift=False):
         # A transport timeout never causes a second tap. Only retry observations.
+        self.rolling_pairs = []
         pending = self.folder / 'pending.xml'
         # A resample consumes the same second attempt as a transport retry.
         for attempt in range(int(after_drift), 2):
@@ -452,6 +470,7 @@ class Phone:
         last = None
         previous = None
         probes = []
+        previous_ns = None
         remaining = 4_000_000  # bounded in-memory XML characters, no extra device reads
         for i in range(6):
             if self.scoped:
@@ -462,15 +481,33 @@ class Phone:
                 dump(pending, xml.encode())
                 front = self.front()
                 view = self.interpret(xml, self.package, front)
-            if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
+            # A repeated all-risk splash is not a useful stopping point.
+            # Give it the remaining preflight reads, never interact with it.
+            transient = (preflight and i < 5 and view.choices and
+                         all(c['reason'] in ('风险操作或涉及数据变更', '上层控件有风险',
+                                             '受阻 · 登录、验证码或授权') for c in view.choices))
+            if (not transient and last == (view.state, view.barrier)
+                    and (view.choices or view.barrier or i >= 4)):
                 break
-            # On the spare attempt, take the shot at the first opportunity
-            # after two reads of the same layout and control states. This
-            # chooses a time only. The adjacent full states MUST still match.
-            if (self._resampling and previous and previous.choices and view.choices
-                    and previous.page == view.page
-                    and set(drift_categories(previous, view)) <= {'text', 'description', 'policy'}):
-                break
+            if self.scoped:
+                slow = (previous_ns is not None and
+                        self._source_received_ns - previous_ns >= ROLL_MIN_MS * 1_000_000)
+                previous_ns = self._source_received_ns
+                # Bound the inventory to one consecutive layout. A splash or
+                # transition must not contaminate the later page's probes.
+                comparable = (previous is not None and previous.page == view.page
+                              and set(drift_categories(previous, view)) <= set(ROLL_FIELDS))
+                if not comparable:
+                    probes.clear()
+                if comparable and previous.choices and view.choices:
+                    if self._resampling:
+                        break
+                    # On a slow link, don't spend all six probes on changing
+                    # labels once two independent probes and a live navigation
+                    # candidate agree. This decides timing only.
+                    if (preflight and slow and len(probes) >= 2 and
+                            any(not c['reason'] and c in previous.choices for c in view.choices)):
+                        break
             previous = view
             last = (view.state, view.barrier)
             # Only a read followed by another pre-shot probe qualifies. Never
@@ -485,12 +522,17 @@ class Phone:
             # go stale while waiting for a seventh stability probe that never runs.
             if not self.scoped or i < 5:
                 time.sleep(STABILITY_WAIT_MS / 1000)
-        if self.scoped:
+        if not self.scoped:
+            encoded = self.cmd('GET', '/screenshot')
+            png = base64.b64decode(encoded, validate=True)
+            require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
+            return view, xml.encode(), png, front
+        start_ns = self._source_received_ns
+        while True:
             before_ns = self._source_received_ns
-        encoded = self.cmd('GET', '/screenshot')
-        if self.scoped:
+            encoded = self.cmd('GET', '/screenshot')
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
-            _, fresh = self._scoped_source('post_barrier')
+            next_xml, fresh = self._scoped_source('post_barrier')
             if not isinstance(encoded, (bytes, str)) or len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
                 raise OutsideTarget()
             try:
@@ -499,17 +541,32 @@ class Phone:
                 raise OutsideTarget() from None
             if not valid_screenshot(png):
                 raise OutsideTarget()
-            if fresh.state != view.state:
-                failure = OutsideTarget('drift', changes=drift_categories(view, fresh))
-                failure.window_ms = (self._source_received_ns - before_ns) // 1_000_000
-                if len(probes) >= 2 and set(failure.changes) <= {'text', 'description', 'policy'}:
-                    from .screen import probe_inventory
-                    failure.inventory = probe_inventory(probes, self.package)
+            if fresh.state == view.state:
+                return view, xml.encode(), png, front
+            failure = OutsideTarget('drift', changes=drift_categories(view, fresh))
+            failure.window_ms = (self._source_received_ns - before_ns) // 1_000_000
+            same_layout = view.page == fresh.page and set(failure.changes) <= set(ROLL_FIELDS)
+            if same_layout and len(probes) >= 2:
+                from .screen import probe_inventory
+                failure.inventory = probe_inventory(probes, self.package)
+            # An earlier PNG is never paired with a later, non-adjacent XML.
+            # Roll the verified post-read forward, discard the old pair,
+            # recheck the foreground after decoding and take a new live PNG.
+            if not (self._resampling and same_layout and view.choices
+                    and failure.window_ms >= ROLL_MIN_MS
+                    and len(self.rolling_pairs) < ROLL_LIMIT
+                    and time.monotonic_ns() - start_ns < ROLL_BUDGET_MS * 1_000_000
+                    and [(c['kind'], c['reason']) for c in view.choices] ==
+                        [(c['kind'], c['reason']) for c in fresh.choices]):
                 raise failure
-        else:
-            png = base64.b64decode(encoded, validate=True)
-            require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
-        return view, xml.encode(), png, front
+            self.rolling_pairs.append(dict(ms=failure.window_ms, changes=list(failure.changes)))
+            del encoded, png
+            xml, view = next_xml, fresh
+            self.require_foreground()
+            if time.monotonic_ns() - start_ns >= ROLL_BUDGET_MS * 1_000_000:
+                # The final scope query may itself consume the remaining time.
+                self.rolling_pairs.pop()
+                raise failure
 
     def operate(self, operation, current):
         if operation == 'launch':

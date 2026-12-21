@@ -20,6 +20,7 @@ from .clone import queue
 
 KEY = r'[A-Za-z0-9_-]{1,64}'
 EXPLORE = r'ex-[0-9a-f]{16}'
+EXPLORE_TERMINAL = ('completed', 'failed', 'insufficient', 'blocked', 'stopped')
 OWN = r'(?:ui|ex)-[0-9a-f]{16}'
 PACKAGE = r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+'
 DISCOVERY_EXPORTS = ('report.html', 'features.xlsx', 'cases.json')
@@ -244,7 +245,7 @@ def exploration_snapshot(folder, task, *, run=None, directory=None):
               and re.fullmatch('frame-[0-9]{4,6}', f.get('name', ''))
               and all(f['name'] + ext in names for ext in ('.png', '.xml'))]
     artifacts = [n for n in DISCOVERY_EXPORTS if n in names and n in task.get('artifacts', {})
-                 and result['status'] in ('completed', 'failed', 'insufficient', 'blocked', 'stopped')]
+                 and result['status'] in EXPLORE_TERMINAL]
     return dict(result, key=folder.name, package=task['package'], checking=checking,
                 run_summary=run_summary(result, progress, run=run, minimum_met=counts.get('minimum_met')),
                 progress=progress, frames=frames, artifacts=artifacts,
@@ -395,6 +396,9 @@ class Console(ThreadingHTTPServer):
         self.token = secrets.token_hex(32)
         self.guard = threading.Lock()
         self.active = None
+        # Keep the latest accepted key per package across worker exits and
+        # page reloads. Only a normal console can explicitly advance it.
+        self.explorations = {}
         self.messages = {}
         self.worker = None
         super().__init__(('127.0.0.1', port), Handler)
@@ -415,6 +419,8 @@ class Console(ThreadingHTTPServer):
                     if task.get('key') != key or not re.fullmatch(KEY, key):
                         raise ValueError
                     if task.get('profile') == 'explore' and exploration_snapshot(path.parent, task):
+                        if self.explorations.get(task['package'], key) != key:
+                            return dict(reason='queued', profile='explore', key=key), None
                         return None, key
                     profile = 'paired' if task.get('profile') == 'paired' else 'legacy'
                     return dict(reason='queued', profile=profile, key=key if profile == 'paired' else None), None
@@ -450,6 +456,7 @@ class Console(ThreadingHTTPServer):
         with self.guard:
             active = self.active
             messages = dict(self.messages)
+            explorations = dict(self.explorations)
             blocker, head = (None, None) if active else self.queue_state()
         rows = []
         if self.folder.is_dir() and not self.folder.is_symlink():
@@ -459,9 +466,12 @@ class Console(ThreadingHTTPServer):
                 row = snapshot(folder, folder.name == active)
                 if row:
                     key = row['key']
+                    if row['profile'] == 'explore' and explorations.get(row['package']) == key:
+                        row['this_handoff'] = True
                     row.update(active=key == active, message=messages.get(key, ''),
                                retryable=not active and not blocker and row['status'] == 'queued'
                                and bool(re.fullmatch(OWN, key))
+                               and explorations.get(row.get('package'), key) == key
                                and (not self.explore_only or (key == head and row['profile'] == 'explore')))
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
@@ -514,8 +524,10 @@ class Console(ThreadingHTTPServer):
             return package is None and re.fullmatch(EXPLORE, retry) is not None
         return package is not None
 
-    def submit(self, retry, consent=None, *, package=None):
+    def submit(self, retry, consent=None, *, package=None, previous=None):
         if not self.allows_submission(retry, package):
+            return None
+        if previous is not None and (self.explore_only or retry or package is None):
             return None
         # An omitted preference uses the server default on new paired tasks only.
         if consent is not None and (type(consent) is not bool or retry or package is not None):
@@ -525,6 +537,14 @@ class Console(ThreadingHTTPServer):
         with self.guard:
             if self.active or self.folder.is_symlink():
                 return None
+            # An initial POST has no predecessor. A new round must identify
+            # the exact terminal task being replaced, once, under this lock.
+            if self.explorations.get(package) != previous:
+                return None
+            if previous is not None:
+                prior = snapshot(self.folder / previous)
+                if not prior or prior.get('package') != package or prior['status'] not in EXPLORE_TERMINAL:
+                    return None
             blocker, head = self.queue_state()
             if blocker or (self.explore_only and retry != head):
                 return None
@@ -536,13 +556,26 @@ class Console(ThreadingHTTPServer):
                 if not row or row['status'] != 'queued' or (
                         retry.startswith('ex-') != (row['profile'] == 'explore')):
                     return None
+                if row['profile'] == 'explore':
+                    # Only an explicitly retried, still queued original may run.
+                    if self.explorations.setdefault(row['package'], key) != key:
+                        return None
             elif package is not None:
                 key = 'ex-' + secrets.token_hex(8)
                 if consent or (self.folder / key).exists():
                     return None
-                if queue.enqueue(self.root, key, profile='explore', origin='console',
-                                 package=package, require_idle=True, **self._queue_options) is None:
+                try:
+                    task = queue.enqueue(self.root, key, profile='explore', origin='console',
+                                         package=package, require_idle=True, **self._queue_options)
+                except Exception:
+                    # A write can succeed before a later error. Fail closed if
+                    # the directory was created, even without a client receipt.
+                    if (self.folder / key).exists():
+                        self.explorations[package] = key
+                    raise
+                if task is None:
                     return None
+                self.explorations[package] = key
             else:
                 key = 'ui-' + secrets.token_hex(8)
                 if (self.folder / key).exists():
@@ -651,6 +684,9 @@ class Handler(BaseHTTPRequestHandler):
             length = int(lengths[0])
             consent = None
             package = None
+            previous = self.headers.get_all('X-Explore-Previous', [])
+            if previous and (not explore or len(previous) != 1 or not re.fullmatch(EXPLORE, previous[0])):
+                raise ValueError
             if explore:
                 if not length or self.headers.get_content_type() != 'application/json':
                     raise ValueError
@@ -689,10 +725,18 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.stop_exploration(stop.group(1)):
                     return self.reply(202, dict(key=stop.group(1), status='stopping'))
                 return self.reply(409, dict(error='探索已结束或尚未启动。'))
-            key = self.server.submit(retry_key, consent, package=package)
+            options = dict(previous=previous[0]) if previous else {}
+            key = self.server.submit(retry_key, consent, package=package, **options)
         except Exception:
+            if explore:
+                return self.reply(409, dict(error='提交结果未确认，请核对任务历史。', uncertain=True))
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
+            if explore:
+                with self.server.guard:
+                    current = self.server.explorations.get(package)
+                if current:
+                    return self.reply(409, dict(error='本次已提交该应用，请查看任务历史。', key=current))
             return self.reply(409, dict(error='队列受阻或排队状态已变化，请核对前序任务。'))
         self.reply(202, dict(key=key))
 

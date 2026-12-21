@@ -26,7 +26,8 @@ p,small,summary,#meta{color:#5b6c81}small{font-size:12px}
 button,a{font:inherit;cursor:pointer;color:#066858}
 button{border:0;border-radius:9px;background:#057664;color:white;padding:10px 15px;font-weight:600}
 button:hover{filter:brightness(.92)}button:disabled{background:#dbe3ea;color:#617389;cursor:default}
-#start,#retry,#exploreStart{width:100%;margin-top:12px}
+#start,#retry,#exploreStart,#exploreAgain{width:100%;margin-top:12px}
+#exploreAgain:enabled{background:#eaf7f2;color:#056353}
 #package{width:100%;padding:10px;margin:5px 0;border:1px solid #9aaec0;border-radius:7px;font:14px ui-monospace,monospace}
 #package:focus{outline:2px solid #057664}
 #stop:enabled{color:#963714;background:#fff3e6}
@@ -71,7 +72,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.16　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.17　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="__PAIRED__">__PAIR_LABEL__</button>
 <button id="exploreMode" aria-pressed="__EXPLORE_ONLY__">通用探索</button>
@@ -97,6 +98,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <small id="packageHint">包名通常由英文单词和点号组成，可从应用详情中查找。</small>
 <p id="exploreCapture" style="margin-top:14px">截图和 XML 仅保存在本机，可能含隐私信息。运行期间请勿操作设备。</p>
 <button id="exploreStart" aria-describedby="exploreScope exploreCapture" disabled>开始探索</button>
+<button id="exploreAgain" aria-describedby="exploreScope exploreCapture" hidden disabled>新一轮探索</button>
 </div>
 <button id="retry" hidden disabled>重试当前排队任务</button>
 <div id="blocker" hidden><div id="blockReason" role="status"></div>
@@ -164,6 +166,14 @@ let exploring=exploreOnly||location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const pendingRetry=()=>exploreOnly&&tasks.find(t=>t.retryable)
 const packageName=()=>$('package').value.trim()
+// Remember the predecessor until a newer key arrives. A lost reply must
+// never turn another click into a new submission.
+const attempts=new Map()
+function receipt(){
+ const name=packageName()
+ const key=tasks.find(t=>t.this_handoff&&t.package===name)?.key
+ return attempts.has(name)&&(!key||attempts.get(name)===key)?'':key
+}
 const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
 function switchMode(next){
  if(posting||exploring===next)return
@@ -218,10 +228,22 @@ function controls(){
    (current?.profile==='explore'?'探索进行中':'配对任务进行中'):'开始探索'
  $('retry').disabled=$('retry').hidden||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
  if(pending||(t?.retryable&&exploring))$('exploreStart').disabled=true
+ const previous=receipt()
+ const again=$('exploreAgain')
+ again.hidden=exploreOnly||!exploring||!previous||previous!==t?.key||
+   !['completed','failed','insufficient','blocked','stopped'].includes(t.status)
+ again.disabled=again.hidden||busy
+ if(previous!==undefined&&!busy){
+   $('exploreStart').disabled ||= exploreOnly||!previous
+   $('exploreStart').textContent=!previous?'提交结果未确认':exploreOnly?'本次已提交':'查看已提交的探索'
+ }
  $('stop').hidden=!(exploring&&t&&active===t.key&&t.status==='running'&&!t.checking)
  $('stop').disabled=$('stop').hidden||posting||!online||stopping===selected
  $('stop').textContent=stopping===selected?'已请求停止，等待清理':'停止本次探索'
- $('packageHint').textContent=packageName()&&!validPackage()?'请填写至少两段，用点号分隔，每段以英文字母开头。':'包名通常由英文单词和点号组成，可从应用详情中查找。'
+ $('packageHint').textContent=previous===''&&!posting?'请先核对任务历史，页面不会重发。':
+   previous&&exploreOnly?'本次工作台已提交该应用。如需重测，请重新启动仅探索工作台。':
+   previous?'查看已提交的任务。任务结束后，可单独点击「新一轮探索」重测。':
+   packageName()&&!validPackage()?'请填写至少两段，用点号分隔，每段以英文字母开头。':'包名通常由英文单词和点号组成，可从应用详情中查找。'
 }
 function renderExplore(t,p){
  const stats=[['已见页面','pages'],['页面状态','states'],['发现入口','entries'],['最深层级','depth'],
@@ -402,18 +424,30 @@ $('saveBundle').onclick=async()=>{
    controls()
  }
 }
-async function submit(path){
+async function submit(path,previous){
  if(posting||!online||((active||blocker)&&!path.startsWith('/api/stop/')))return
+ const target=path==='/api/explore'?packageName():''
+ if(target){
+   const current=receipt()
+   if(previous!==undefined&&(exploreOnly||!previous||previous!==current))return
+   if(previous===undefined&&current!==undefined){
+     if(current){selected=current;render()}
+     return
+   }
+   attempts.set(target,previous)
+ }
  posting=true;epoch++;controls();$('notice').textContent=''
  try{
    const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
    const options={method:'POST',headers}
    if(path==='/api/explore'){
      headers['Content-Type']='application/json'
+     if(previous)headers['X-Explore-Previous']=previous
      options.body=JSON.stringify({package:packageName()})
    }
    const res=await fetch(path,options)
    const data=await res.json()
+   if(target&&!data.uncertain&&res.status>=400&&res.status<500)attempts.delete(target)
    if(res.ok){
      if(path.startsWith('/api/stop/'))stopping=selected
      else selected=data.key
@@ -427,6 +461,7 @@ $('pairedMode').onclick=()=>switchMode(false)
 $('exploreMode').onclick=()=>switchMode(true)
 $('package').oninput=controls
 $('exploreStart').onclick=e=>{if(!$('exploreStart').disabled&&!(e?.detail>1))submit('/api/explore')}
+if(!exploreOnly)$('exploreAgain').onclick=e=>{if(!$('exploreAgain').disabled&&!(e?.detail>1))submit('/api/explore',selected)}
 $('stop').onclick=()=>submit('/api/stop/'+selected)
 if(!exploreOnly)$('start').onclick=e=>{if(!$('start').disabled&&!(e?.detail>1))submit('/api/start')}
 $('retry').onclick=e=>{if(!$('retry').disabled&&!(e?.detail>1))submit('/api/retry/'+selected)}
