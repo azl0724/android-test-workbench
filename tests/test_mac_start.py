@@ -16,7 +16,7 @@ class Fake:
         self.busy = False
         self.fail = None
 
-    def prepare(self):
+    def prepare(self, *, capture_mode=None):
         return dict(scope=self.scope, old=self.live['old'], alias='sample',
                     inode=[17, 21], original='frozen-service')
 
@@ -68,6 +68,124 @@ class TestHandoff(unittest.TestCase):
         self.reopen().recover()
         self.assertEqual(self.host.history, ['-old', '+driver', '+console', '-console', '-driver', '+old'])
         self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+
+    def prepare_capture(self):
+        self.host.p = {key: self.root/key for key in m.PATHS}
+        self.host.p['driver'].write_text(m.DRIVER_READY)
+        log_filter = self.host.p['bundle']/'scripts/capture_log.js'
+        log_filter.parent.mkdir(parents=True)
+        log_filter.write_bytes(Path(m.__file__).with_name('capture_log.js').read_bytes())
+        return log_filter
+
+    def test_device_capture_requires_checked_exploration_handoff(self):
+        path = self.prepare_capture()
+        with patch.dict(m.os.environ, ATW_CAPTURE_MODE='unsupported'), self.assertRaises(m.Hold):
+            self.flow.start(None, explore_only=True)
+        with patch.dict(m.os.environ, ATW_CAPTURE_MODE='paired-v1'):
+            approved = path.read_bytes()
+            path.write_text('other')
+            with self.assertRaises(m.Hold):
+                self.flow.start(None, explore_only=True)
+            self.assertFalse(self.host.history)
+            path.write_bytes(approved)
+            self.host.p['driver'].write_text('stock')
+            with self.assertRaises(m.Hold):
+                self.flow.start(None, explore_only=True)
+            self.assertFalse(self.host.history)
+            self.flow.start(lambda: self.assertNotIn('capture_mode', self.reopen().s))
+            self.host.p['driver'].write_text(m.DRIVER_READY)
+            self.reopen().start(lambda: self.assertEqual(self.reopen().s['capture_mode'], 'paired-v1'),
+                                explore_only=True)
+        self.assertEqual(self.reopen().s['phase'], 'restored')
+        self.assertEqual(set(self.host.live), {'old'})
+        self.assertEqual(self.reopen().s['capture_mode'], 'paired-v1')
+        data = dict(active=None, tasks=[], deepseek=False, explore_only=True)
+        with self.assertRaises(m.Hold):
+            m.drained(data, explore_only=True, capture_mode='paired-v1')
+        data['capture_mode'] = 'paired-v1'
+        m.drained(data, explore_only=True, capture_mode='paired-v1')
+        with self.assertRaises(m.Hold):
+            m.drained(data, explore_only=True)
+        with self.assertRaises(m.Hold):
+            m.exploration_only(dict(capture_mode='paired-v1'))
+
+    def test_capture_driver_path_and_environment_are_scoped(self):
+        path = self.prepare_capture()
+        host = m.Mac.__new__(m.Mac)
+        host.p, host.env, host.proc = self.host.p, m.SYSTEM.copy(), {}
+        state = dict(alias='test', log='dedicated.log', explore_only=True, capture_mode='paired-v1')
+        with self.assertRaisesRegex(m.Hold, '设备端采集驱动'):
+            host.prepare()
+        with patch.object(m, 'STORE', self.root), patch.object(m, 'token'), \
+                patch.dict(m.os.environ, ATW_CAPTURE_MODE='paired-v1', APPIUM_HOME='untrusted'), \
+                patch.object(m.subprocess, 'Popen') as start:
+            for role in ('driver', 'console', 'old'):
+                host.spawn(role, state)
+                argv = start.call_args.args[0]
+                env = start.call_args.kwargs['env']
+                self.assertEqual('ATW_CAPTURE_MODE' in env, role == 'console')
+                self.assertEqual('APPIUM_HOME' in env, role == 'driver')
+                self.assertEqual('AT01_APPIUM_PORT' in env, role == 'console')
+                self.assertEqual('--require' in argv, role == 'driver')
+                if role == 'driver':
+                    self.assertEqual(argv[1:3], ['--require', str(path)])
+                    self.assertEqual(env['APPIUM_HOME'], str(host.p['appium_home']))
+                    self.assertIn('14723', argv)
+                elif role == 'console':
+                    self.assertEqual(env['ATW_CAPTURE_MODE'], 'paired-v1')
+                    self.assertEqual(env['AT01_APPIUM_PORT'], '14723')
+                    self.assertIn('--explore-only', argv)
+        self.assertNotIn('--require', host.command('driver', dict(explore_only=True))[0])
+
+    def test_device_capture_driver_marker_is_required_exactly_once(self):
+        self.prepare_capture()
+        host = m.Mac.__new__(m.Mac)
+        host.p = self.host.p
+        state = dict(driver=[101], log='driver.log', explore_only=True, capture_mode='paired-v1')
+        base = '[Appium] Requiring driver at ' + str(host.p['driver']) + '\n'
+        with patch.object(m, 'listener', return_value=101), patch.object(host, 'ticket', return_value=[101]), \
+                patch.object(m, 'get', return_value={'value': {'ready': True}}), \
+                patch.object(host, 'log_idle') as logs, patch.object(m, 'quiet'):
+            for suffix in ('', m.DRIVER_READY+'x\n', (m.DRIVER_READY+'\n')*2):
+                logs.return_value = base + suffix
+                with self.assertRaises(m.Hold):
+                    host.driver(state)
+            logs.return_value = base + m.DRIVER_READY+'\n'
+            host.driver(state)
+            logs.return_value = base
+            del state['capture_mode']
+            host.driver(state)
+
+    def test_capture_log_filter_keeps_lifecycle_without_data(self):
+        path = self.prepare_capture()
+        lines = ('[Appium] Welcome to Appium v2\n[Appium] Requiring driver at /approved/index.js\n'
+                 + m.DRIVER_READY + '\n[Appium] Appium REST http interface listener started on loopback\n'
+                 '[HTTP] --> POST /session {"token":"PRIVATE"}\n'
+                 '[Appium] New AndroidUiautomator2Driver session created successfully, session aabb added to master session list\n'
+                 '[aabb][HTTP] <-- POST /session 200 50 ms PRIVATE\n'
+                 '[aabb][HTTP] --> POST /session/aabb/execute/sync PRIVATE\n'
+                 '[aabb][Proxy] Got response with status 200: PRIVATE' + 'x'*20000 + '\n'
+                 '[aabb][HTTP] <-- POST /session/aabb/execute/sync 200 PRIVATE\n'
+                 '[aabb][HTTP] --> DELETE /session/aabb PRIVATE\n'
+                 "[aabb][Appium] Removing session 'aabb' from our master session list\n"
+                 '[aabb][HTTP] <-- DELETE /session/aabb 200 PRIVATE\n')
+
+        def filtered(text):
+            code = ("const b=require('fs').readFileSync(0);"
+                    "for(let i=0;i<b.length;i+=27)process.stdout.write(b.subarray(i,i+27));"
+                    "process.stderr.write('PRIVATE\\n');")
+            return m.subprocess.run(['node', '--require', str(path), '-e', code], check=True, input=text,
+                                    text=True, stdout=m.subprocess.PIPE, stderr=m.subprocess.STDOUT).stdout
+
+        log = filtered(lines)
+        self.assertNotIn('PRIVATE', log)
+        self.assertLess(len(log), 500)
+        self.assertIn('[Appium] Requiring driver at /approved/index.js', log)
+        self.assertIn(m.DRIVER_READY, log)
+        m.trace_idle(log)
+        with self.assertRaises(m.Hold):
+            m.trace_idle(filtered(lines.split('Removing')[0]))
+        self.assertIn('ATW_CAPTURE_AUDIT_INVALID', filtered('[HTTP] --> POST /session/?bad PRIVATE\n'))
 
     def test_busy_before_stop(self):
         self.host.busy = True
@@ -315,7 +433,7 @@ class TestHandoff(unittest.TestCase):
                     patch.object(m, 'interact') as opened:
                 m.main()
                 opened.assert_called_once_with(True)
-        for version in ('0.3.0-preview.15', '0.3.0-preview.16'):
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17'):
             with self.subTest(version=version), self.assertRaises(m.Hold):
                 run_menu(version)
         self.assertFalse(self.host.history)
@@ -340,7 +458,7 @@ class TestHandoff(unittest.TestCase):
         source.write_text('a'*40+'\n')
         contract = paths['bundle']/'workbench/clone/contract.json'
         contract.parent.mkdir(parents=True)
-        for version in ('0.3.0-preview.15', '0.3.0-preview.16'):
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17'):
             with self.subTest(version=version):
                 contract.write_bytes(m.canonical(dict(operator=dict(version=version))))
                 m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))

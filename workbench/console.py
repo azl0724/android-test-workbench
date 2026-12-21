@@ -135,6 +135,8 @@ def run_summary(task, progress, *, run=None, receipt=None, consent=False, cases=
                       '费用': None, '人工干预次数': None}}
     issues = {'已证实缺陷数': None}
     if explore:
+        if task.get('capture_mode') == 'paired-v1':
+            summary['任务']['capture_mode'] = 'paired-v1'
         if status == 'completed' and not (minimum_met and not progress['failed']
                 and task.get('cleanup') == 'confirmed' and metric(task.get('exit_code')) == 0):
             summary['任务']['运行结果'] = '导航记录待核对'
@@ -216,6 +218,10 @@ def exploration_snapshot(folder, task, *, run=None, directory=None):
             and task.get('id') == folder.name and re.fullmatch(PACKAGE, task.get('package') or '')):
         return None
     result = {k: task.get(k) for k in FIELDS}
+    if 'capture_mode' in task:
+        if task['capture_mode'] != 'paired-v1':
+            return None
+        result['capture_mode'] = 'paired-v1'
     if run is None:
         if task.get('status') in ('running', 'queued'):
             run = record(folder, 'run.json')
@@ -386,6 +392,11 @@ class Console(ThreadingHTTPServer):
     def __init__(self, root, port=0, *, deepseek=True, explore_only=False):
         self.explore_only = explore_only
         self._queue_options = dict(explore_only=True) if explore_only else {}
+        self.capture_mode = os.environ.get('ATW_CAPTURE_MODE') if explore_only is True else None
+        if self.capture_mode is not None:
+            if self.capture_mode != 'paired-v1':
+                raise ValueError('专用采集模式不明')
+            self._queue_options['capture_mode'] = self.capture_mode
         self.deepseek = deepseek and not explore_only
         self.root = Path(root).resolve(strict=True)
         lock = self.root / 'device.lock'
@@ -470,6 +481,7 @@ class Console(ThreadingHTTPServer):
                         row['this_handoff'] = True
                     row.update(active=key == active, message=messages.get(key, ''),
                                retryable=not active and not blocker and row['status'] == 'queued'
+                               and row.get('capture_mode') == self.capture_mode
                                and bool(re.fullmatch(OWN, key))
                                and explorations.get(row.get('package'), key) == key
                                and (not self.explore_only or (key == head and row['profile'] == 'explore')))
@@ -478,6 +490,8 @@ class Console(ThreadingHTTPServer):
         data = dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
         if self.explore_only:
             data['explore_only'] = True
+            if self.capture_mode is not None:
+                data['capture_mode'] = self.capture_mode
         return data
 
     def save_bundle(self, key):
@@ -553,7 +567,7 @@ class Console(ThreadingHTTPServer):
                     return None
                 key = retry
                 row = snapshot(self.folder / key)
-                if not row or row['status'] != 'queued' or (
+                if not row or row.get('capture_mode') != self.capture_mode or row['status'] != 'queued' or (
                         retry.startswith('ex-') != (row['profile'] == 'explore')):
                     return None
                 if row['profile'] == 'explore':

@@ -10,7 +10,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 APK = "fixtures/clone_probe/clone-probe.apk"
 DOCS = ("docs/workbench-console.md", "docs/workbench-exploration.md")
-VERSION = "0.3.0-preview.17"
+CAPTURE_LOG = "scripts/capture_log.js"
+VERSION = "0.3.0-preview.18"
 NAME = f"workbench-console-{VERSION}"
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 LAUNCHER = """#!/bin/bash
@@ -41,8 +42,8 @@ def git(*args):
 
 def sources():
     # Never walk a local workbench directory for inputs. Only tracked runtime files.
-    git("diff", "--exit-code", "HEAD", "--", "workbench", *DOCS, "fixtures/clone_probe")
-    for name in git("ls-files", "-z", "--", "workbench", *DOCS).split("\0"):
+    git("diff", "--exit-code", "HEAD", "--", "workbench", *DOCS, CAPTURE_LOG, "fixtures/clone_probe")
+    for name in git("ls-files", "-z", "--", "workbench", *DOCS, CAPTURE_LOG).split("\0"):
         path = ROOT / name
         if not name or "__pycache__" in path.parts:
             continue
@@ -55,6 +56,8 @@ def sources():
 def main():
     commit = git("rev-parse", "HEAD")
     files = sorted(sources())
+    if CAPTURE_LOG not in files:
+        raise SystemExit("Missing device capture log filter")
     contract = json.loads((ROOT / "workbench/clone/contract.json").read_bytes())
     if contract["operator"]["version"] != VERSION:
         raise SystemExit("Console version does not match the contract")

@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import OutsideTarget, now, valid_diagnostic
+from .device import OutsideTarget, now, valid_device_pairs, valid_diagnostic
 
 
 class Limit(Exception):
@@ -183,6 +183,12 @@ class Engine:
                     event.update(after=self.frame, target=self.current.state,
                                  barrier=self.current.barrier, notice=self.current.notice)
             finally:
+                if initial and getattr(self.phone, 'paired', False):
+                    rows = getattr(self.phone, 'device_pairs', None)
+                    rejected = len(event.get('drift_checks', [])) + len(event.get('rolling_pairs', []))
+                    if (valid_device_pairs(rows) and rows[-1]['matched'] == ('after' in event)
+                            and len(rows) == rejected + int('after' in event)):
+                        event['device_pairs'] = [row.copy() for row in rows]
                 self.save()
         if kind == 'launch':
             self.unconfirmed_scroll = False

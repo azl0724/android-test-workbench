@@ -1,6 +1,6 @@
-# T030 · 在 PNG 编码前取第二份完整界面树
+# 在 PNG 编码前取第二份完整界面树
 
-该实验未进入工作台发行包。只编译已有测试会话可用的设备侧函数，并用合成输入检验时序和主机收件规则。没有安装脚本、手机服务、路由或自动回退。它不能令现有驱动凭空多出一个命令，也不能证明实机已提速。
+工作台 preview.18 的可选模式通过独立的 Appium 驱动和同签名测试包采集。标准安装不使用此接口。源代码编译、设备连接、有效首帧和覆盖分别验收。
 
 ## 第 32 项的观测
 
@@ -37,6 +37,19 @@ python3 -B "$src/timing.py"
 python3 -B -m unittest discover -s tests -p test_local_capture_pair.py -v
 ```
 
-本机已装的 UiAutomator2 Driver 8.7.3 和 Server 10.7.6 没有核实到支持此协议的读指令。下一步需要与已安装版本匹配的可审源码，在隔离测试会话中实现完整的会话策略和读接口，禁止把未核验原件写入驱动日志。需验证默认屏幕与原始分辨率、内存上限、取消与会话清理，再审核发行物及回退路径。不得用其他版本的 APK 直接覆盖现用服务。
+## 隔离构建与真机验收
+
+使用 Appium Android 提交 `31de0505539af35602cbe62519d95702702b8195` 的干净独立副本。工作台仓库根目录执行以下命令。变量分别代表上游源码、经过核验的原专用 Appium 目录、新空路径、原受保护驱动入口及核准的依赖目录。
+
+```sh
+d=experiments/paired_capture
+python3 -B "$d/prepare_server.py" "$UPSTREAM"
+(cd "$UPSTREAM/packages/uiautomator2-server" && env -u CI bash gradlew --no-daemon --max-workers=2 :vendor-xpath2:jar :app:assembleServerDebug :app:assembleServerDebugAndroidTest)
+python3 -B "$d/driver/overlay.py" "$OLD_HOME" "$NEW_HOME" --driver "$DRIVER" --dependency-root "$DRIVER_DEPS" --dependency-root "$DEPENDENCIES" --dependency-root "$MODULES"
+```
+
+核验 `dev.workbench.uiautomator2.server` 与其 `.test` 包的签名、摘要、目标和权限。禁止覆盖系统中已有的包。驱动保留原 8.7.3 的能力约束和平台保护。新驱动只在受控 Appium 进程中加载，禁止由驱动自动安装、重签或替换测试包。设备服务仅监听本机回环地址，关闭视频流与调度历史。主机专用日志仅保留服务身份和会话生命周期。对应启动、核验和清理步骤见 [Mac 交接](../../docs/mac-start.md)。
+
+只对已绑定的同一前台应用使用 `mobile: atwCapturePair`。传输故障时不重发。一次动作后的状态漂移仅可在现有采样预算内丢弃后重新取完整配对。任何一次丢失归属或命中阻断均停止。配对时间不含 PNG 编码与回传。界面两次读数相同不能排除中途短暂变化。
 
 最终验收要求在设备上实测窗口和总耗时，独立确认状态一致、PNG 可解码、拒收原件无残留。若仅节省编码等待仍无法匹配，保持受阻。离线测试、编译成功及假设时延均不折算为真机成功。

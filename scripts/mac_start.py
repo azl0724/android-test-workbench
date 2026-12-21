@@ -15,7 +15,10 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.17'
+EXPLORER_VERSION = '0.3.0-preview.18'
+PAIRED_CAPTURE = 'paired-v1'
+DRIVER_READY = 'ATW_CAPTURE_DRIVER_8_7_3_READY_V1'
+CAPTURE_LOG_SHA256 = '823a362b63d2fa90e719b8e74f2d275931b7aa190497b543f3784c373f6140ee'
 PRIOR_EXPLORER = '0.3.0-preview.1'
 IDLE_EVIDENCE_SHA256 = '179a92e80356dd9b42fad34e3e496221e929ba97481e431fc1f9734be4daa589'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
@@ -368,12 +371,31 @@ def get(port, path='/api/tasks'):
 def exploration_only(state):
     flag = state.get('explore_only', False)
     check(type(flag) is bool, '交接模式不明')
+    check('capture_mode' not in state or (flag and state['capture_mode'] == PAIRED_CAPTURE),
+          '专用采集模式不明')
     return flag
 
 
-def drained(data, root=None, *, explore_only=False):
+def capture_filter(p):
+    path = p['bundle']/'scripts/capture_log.js'
+    regular(path)
+    check(digest(path.read_bytes()) == CAPTURE_LOG_SHA256, '专用日志过滤程序不匹配')
+    regular(p['driver'])
+    check(DRIVER_READY.encode() in p['driver'].read_bytes(), '缺少经核准的设备端采集驱动入口')
+    return path
+
+
+def capture_option(host):
+    value = os.environ.get('ATW_CAPTURE_MODE')
+    check(value in (None, PAIRED_CAPTURE), '专用采集模式不明')
+    if value is not None:
+        capture_filter(host.p)
+    return value
+
+
+def drained(data, root=None, *, explore_only=False, capture_mode=None):
     check(data['active'] is None, '控制台忙')
-    check(data.get('explore_only', False) is explore_only
+    check(exploration_only(data) is explore_only and data.get('capture_mode') == capture_mode
           and data['deepseek'] is (not explore_only), '控制台模式与交接记录不一致')
     for task in data['tasks']:
         if task.get('profile') == 'explore':
@@ -439,7 +461,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -511,7 +533,9 @@ class Mac:
             return [str(p['python']), '-B', '-m', 'workbench.blind.service', '--root', str(p['root']),
                     '--port', '8711', '--device', state['alias'], '--commit', OLD], p['frozen']
         if role == 'driver':
-            return [str(p['node']), './'+p['appium'].name, '--address', '127.0.0.1', '--port',
+            exploration_only(state)
+            options = ['--require', str(capture_filter(p))] if 'capture_mode' in state else []
+            return [str(p['node']), *options, './'+p['appium'].name, '--address', '127.0.0.1', '--port',
                     str(PORT[role]), '--use-drivers', 'uiautomator2', '--log-no-colors'], p['appium'].parent
         mode = ['--no-deepseek', '--explore-only'] if exploration_only(state) else ['--deepseek']
         return [str(p['python']), '-B', '-m', 'workbench', 'console', *mode,
@@ -537,6 +561,7 @@ class Mac:
         # original must raise. Only a different generation may return None.
         offset = evidence('reviewed_prefix', incident, path, raw) if incident else None
         text = re.sub(r'\x1b\[[0-9;]*m', '', raw.decode())
+        check('ATW_CAPTURE_AUDIT_INVALID' not in text.splitlines(), '专用日志含未识别的会话记录')
         if offset is None:
             trace_idle(text)
         else:
@@ -595,7 +620,12 @@ class Mac:
         quiet(pid, 8711)
         return self.ticket('old', state, pid)
 
-    def prepare(self):
+    def prepare(self, *, capture_mode=None):
+        # An isolated capture driver cannot serve ordinary tasks. Detect a
+        # stale paths.json before stopping anything, never during restoration.
+        if capture_mode is None:
+            check(DRIVER_READY.encode() not in self.p['driver'].read_bytes(),
+                  '当前为设备端采集驱动，请核对仅探索配置或恢复原驱动路径')
         state = dict(scope=self.scope, inode=self.inode())
         self.shared(state)
         check(os.access(self.p['old_log'], os.W_OK) and os.access(self.oldpid.parent, os.W_OK)
@@ -608,10 +638,13 @@ class Mac:
         return state
 
     def driver(self, state):
+        exploration_only(state)
         pid = state['driver'][0]
         check(listener(PORT['driver']) == pid and self.ticket('driver', state, pid) == state['driver'],
               '独立服务身份发生变化')
         text = self.log_idle(pid, STORE/state['log'], dedicated=True)
+        if 'capture_mode' in state:
+            check(text.splitlines().count(DRIVER_READY) == 1, '设备端采集驱动未确认')
         paths = re.findall(r'^\[Appium\] Requiring driver at (.+)$', text, re.M)
         check(len(set(paths)) == 1 and (self.p['protected']/paths[0]).resolve(strict=True) == self.p['driver']
               and get(PORT['driver'], '/status')['value']['ready'] is True, '受保护驱动未确认')
@@ -629,7 +662,8 @@ class Mac:
         check(not listener(8711), '原服务意外重开')
         if role == 'console':
             check(listener(PORT[role]) == state[role][0], '控制台已变更')
-            drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state))
+            drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state),
+                    capture_mode=state.get('capture_mode'))
             quiet(state[role][0], PORT[role])
         else:
             check(not listener(PORT['console']), '控制台未退出')
@@ -640,7 +674,8 @@ class Mac:
             self.guard(role, state)
             pid = state[role][0]
             if role == 'console':
-                drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state))
+                drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state),
+                        capture_mode=state.get('capture_mode'))
                 self.lock_owner(state)
             elif role == 'old':
                 check(get(8711)['active'] is None, '旧队列重新活动')
@@ -669,6 +704,8 @@ class Mac:
         env = self.env.copy()
         if role == 'console':
             env['AT01_APPIUM_PORT'] = str(PORT['driver'])
+            if 'capture_mode' in state:
+                env['ATW_CAPTURE_MODE'] = state['capture_mode']
         elif role == 'driver':
             env['APPIUM_HOME'] = str(self.p['appium_home'])
         from contextlib import nullcontext
@@ -826,9 +863,9 @@ class Handoff:
             self.launch('old')
         check(s['phase'] == 'restored', '未决交接，先人工对账，勿重复启动')
 
-    def preflight(self):
+    def preflight(self, *, capture_mode=None):
         check(self.s['phase'] in ('new', 'restored'), '已有交接，请选择恢复')
-        current = self.host.prepare()
+        current = self.host.prepare(capture_mode=capture_mode)
         if self.s['phase'] == 'restored':
             # A new bundle changes scope. Only the same, freshly checked original
             # service may be handed off after a previous completed handoff.
@@ -841,7 +878,8 @@ class Handoff:
 
     def start(self, interact, *, explore_only=False):
         check(type(explore_only) is bool, '交接模式不明')
-        current = self.preflight()
+        capture_mode = capture_option(self.host) if explore_only else None
+        current = self.preflight(capture_mode=capture_mode)
         if self.s['phase'] == 'restored':
             previous = self.path.read_bytes()
             backup = self.path.with_name('handoff-restored-' + digest(previous) + '.json')
@@ -853,6 +891,8 @@ class Handoff:
         self.s = current
         if explore_only:
             self.s['explore_only'] = True
+            if capture_mode is not None:
+                self.s['capture_mode'] = capture_mode
         self.s.update(previous=self.s['old'][0], log=os.urandom(16).hex()+'.log')
         self.stop('old')
         try:
@@ -892,7 +932,7 @@ def main():
         fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
         flow = Handoff(Mac(paths), STORE/'handoff.json')
         if choice == '4':
-            flow.preflight()
+            flow.preflight(capture_mode=capture_option(flow.host))
             print('发行物、原服务、队列与锁已核实。未启动测试或切换服务。')
             return
         if choice in ('2', '5'):

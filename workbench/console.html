@@ -72,7 +72,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.17　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.18　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="__PAIRED__">__PAIR_LABEL__</button>
 <button id="exploreMode" aria-pressed="__EXPLORE_ONLY__">通用探索</button>
@@ -92,6 +92,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <div__HIDE_EXPLORE__ id="exploreForm">
 <span class="tag">只读导航 · 本机设备</span>
 <h2 style="margin-top:10px">探索已安装的应用</h2>
+<p id="captureMode" hidden>已启用设备端截图与界面结构配对采集</p>
 <p id="exploreScope">在绑定设备上只读探索并独立复测。跳过登录、授权、支付、发送和数据修改。</p>
 <label for="package"><b>Android 应用包名</b></label>
 <input id="package" maxlength="255" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="填写完整包名" aria-describedby="packageHint">
@@ -392,6 +393,7 @@ async function refresh(){
    const data=await response.json()
    if(request!==epoch)return
    if(!!data.explore_only!==exploreOnly){location.reload();return}
+   $('captureMode').hidden=data.capture_mode!=='paired-v1'
    deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;blocker=data.blocker||null;online=true
    if(stopping!==active)stopping=''
    render()

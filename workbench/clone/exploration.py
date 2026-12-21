@@ -58,13 +58,18 @@ def enrollment(root):
         raise RuntimeError(BINDING) from None
 
 
-def _run(folder, serial, lease):
+def _run(folder, serial, lease, *, capture_mode=None):
     # Keep the lease across exec and parent exit. No model configuration, flow files or
     # operator-supplied Python path are passed to the explorer.
     allowed = ('PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'AT01_MODEL', 'AT01_ADB',
                'AT01_APPIUM_PORT', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ADB_SERVER_SOCKET')
     env = {key: os.environ[key] for key in allowed if key in os.environ}
     env['ANDROID_SERIAL'] = serial
+    if capture_mode is not None:
+        require(capture_mode == 'paired-v1', CHANGED)
+        # CLI --explore-only must never fall back to the shared Appium (4723).
+        env['AT01_APPIUM_PORT'] = '14723'
+        env['ATW_CAPTURE_MODE'] = capture_mode
     with (folder/'worker.log').open('xb') as log:
         process = subprocess.run(
             [sys.executable, '-B', '-E', '-S', '-m', 'workbench.blind.worker',
@@ -74,10 +79,13 @@ def _run(folder, serial, lease):
     return process.returncode
 
 
-def _check(folder, task):
+def _check(folder, task, *, capture_mode=None):
     # Recompute the sealed submission. A stale queued task cannot silently switch apps.
     expected = dict(key=folder.name, status='queued', exit_code=2, queued=task['queued'],
                     **prepare(folder.name, task['origin'], task['package']))
+    if capture_mode is not None:
+        require(capture_mode == 'paired-v1', CHANGED)
+        expected['capture_mode'] = capture_mode
     path = folder/'submission.json'
     raw = canonical(expected)
     require(not path.is_symlink() and path.read_bytes() == raw and
@@ -129,10 +137,10 @@ def _result(folder, task, run):
     return 'completed', 0, ''
 
 
-def execute_exploration(folder, task, lease):
+def execute_exploration(folder, task, lease, *, capture_mode=None):
     """The caller holds device.lock. Only the subprocess creates or deletes a session."""
     try:
-        _check(folder, task)
+        _check(folder, task, capture_mode=capture_mode)
         require({p.name for p in folder.iterdir()} <= {'submission.json', 'task.json', 'stop'},
                 CHANGED)
     except Exception:
@@ -155,7 +163,8 @@ def execute_exploration(folder, task, lease):
         put(folder/'run.json', run)
         put(folder/'task.json', task)
         try:
-            code = _run(folder, serial, lease)
+            options = {} if capture_mode is None else dict(capture_mode=capture_mode)
+            code = _run(folder, serial, lease, **options)
         except FileNotFoundError:
             if not os.path.lexists(folder/'session.private.json'):
                 task['cleanup'] = 'not_created'

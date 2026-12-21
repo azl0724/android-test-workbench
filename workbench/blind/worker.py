@@ -9,6 +9,15 @@ from .engine import Engine, Stopped, seal, load_sealed
 from .screen import interpret, navigation_view
 
 
+def check_capture_mode(task):
+    mode = os.environ.get('ATW_CAPTURE_MODE')
+    if mode is None and 'capture_mode' not in task:
+        return
+    require(mode == task.get('capture_mode') == 'paired-v1'
+            and task.get('profile') == 'explore' and task.get('origin') == 'console',
+            '设备采集模式与任务范围不一致')
+
+
 def execute(folder, owner):
     persist = audit(folder)
     task = read(folder/'task.json')
@@ -18,6 +27,7 @@ def execute(folder, owner):
     def guard():
         if stop.exists() or os.getppid() != owner:
             raise Stopped()
+        check_capture_mode(task)
     def on_stop(*_):
         stop.touch(exist_ok=True)
     signal.signal(signal.SIGTERM,on_stop)
@@ -47,6 +57,7 @@ def execute(folder, owner):
         require(session['cleanup']=='confirmed', '未确认会话清理')
 
     try:
+        check_capture_mode(task)
         require(manifest()==task['manifest'],'程序或策略变更')
         persist()
         if not task['retest_of']:
