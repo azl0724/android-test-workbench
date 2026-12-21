@@ -4,24 +4,149 @@ import http.client
 import json
 import os
 import re
+import struct
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from .common import put as dump, read as load, sha as digest, require
-from .screen import interpret, navigation_view
+from .screen import DRIFT_CATEGORIES, drift_categories, interpret, navigation_view
+
+
+LAUNCH_WAIT_MS = 1350
+OBSERVATION_WAIT_MS = 240
+STABILITY_WAIT_MS = 340
+OBSERVATION_RETRY_MS = 1100
+RESAMPLE_IDLE_MS = 150
+SETTINGS = '/appium/settings'
+CAPTURE_REASONS = {
+    'foreground': '前台应用与目标不一致，已停止采集',
+    'tree': '界面结构无法归属到单一目标应用，已停止采集',
+    'barrier': '截图前检测到阻断界面，已停止采集',
+    'post_barrier': '截图后检测到阻断界面，已丢弃本次采样',
+    'drift': '截图前后页面状态不一致，已丢弃不匹配的采样',
+    'pre_action': '操作前无法确认原页面和目标控件仍满足条件，未执行本次操作',
+    'invalid': '无法确认页面或状态，已停止采集',
+}
 
 
 class OutsideTarget(RuntimeError):
-    """A read-only navigation sample is not scoped to the selected target."""
+    """Only a fixed category may cross the sample's privacy boundary."""
+
+    def __init__(self, code='invalid', *, changes=()):
+        self.changes = ('unknown',)
+        if code == 'drift' and isinstance(changes, tuple) and changes:
+            # Reconstruct using trusted constants. No input value reaches the log.
+            fixed = tuple(key for key in DRIFT_CATEGORIES if key in changes)
+            if changes == fixed and 'unknown' not in fixed:
+                self.changes = fixed
+        self.code = code if code in CAPTURE_REASONS else 'invalid'
+        self.retry_spent = True
+        super().__init__(CAPTURE_REASONS[self.code])
 
 
 def target_tree(xml, package):
     packages = {n.get('package') for n in ET.fromstring(xml).iter() if n.get('package')}
     return packages == {package}
+
+
+def valid_diagnostic(data, checks):
+    """Closed schema for two rejected launch pairs. No labels or frame data."""
+    if not (isinstance(data, dict) and set(data) in ({'windows_ms'}, {'windows_ms', 'inventory'})
+            and isinstance(checks, list) and len(checks) == 2):
+        return False
+    windows = data['windows_ms']
+    if not (isinstance(windows, list) and len(windows) == 2
+            and all(type(ms) is int and 0 <= ms <= 1_200_000 for ms in windows)):
+        return False
+    if 'inventory' not in data:
+        return True
+    counts = data['inventory']
+    return (isinstance(counts, dict) and set(counts) == {'reads', 'controls', 'repeated', 'navigable'}
+            and all(type(n) is int for n in counts.values())
+            and 2 <= counts['reads'] <= 5
+            and 0 <= counts['navigable'] <= counts['repeated'] <= counts['controls'] <= 10_000
+            and all(isinstance(row, list) and row and
+                    all(key in ('text', 'description', 'policy') for key in row) for row in checks))
+
+
+MAX_PNG_BYTES = 16 * 1024 * 1024
+
+
+def _inflate(data, limit):
+    decoder = zlib.decompressobj()
+    try:
+        raw = decoder.decompress(data, limit + 1)
+    except zlib.error:
+        return b''
+    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail or len(raw) > limit:
+        return b''
+    return raw
+
+
+def valid_screenshot(png):
+    """Check static 8-bit Android screenshots, including grayscale test frames.
+
+    Keep this within the audited blind runtime. Unlike page_png's RGB-only
+    format, Android screenshots may include color and density information.
+    """
+    if (type(png) is not bytes or len(png) > MAX_PNG_BYTES
+            or not png.startswith(b'\x89PNG\r\n\x1a\n')):
+        return False
+    data = memoryview(png)
+    pos, parts, metadata = 8, [], set()
+    while pos + 12 <= len(data):
+        size, tag = struct.unpack_from('>I4s', data, pos)
+        end = pos + 8 + size
+        if end + 4 > len(data) or zlib.crc32(data[pos+4:end]) != struct.unpack_from('>I', data, end)[0]:
+            return False
+        chunk = data[pos+8:end]
+        if pos == 8:
+            if tag != b'IHDR' or size != 13:
+                return False
+            width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', chunk)
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(color)
+            if (not channels or depth != 8 or compression or filtering or interlace
+                    or not 0 < width <= 8192 or not 0 < height <= 8192 or width * height > 12_000_000):
+                return False
+            stride = 1 + width * channels
+        elif tag == b'IDAT':
+            if len(parts) >= 4096:
+                return False
+            parts.append(chunk)
+        elif tag == b'IEND':
+            if not parts or size or end + 4 != len(data):
+                return False
+            raw = _inflate(b''.join(parts), stride * height)
+            # At 8 bits all scanline filters 0..4 are invertible for every
+            # byte string of the right length. No pixel conversion is needed.
+            return len(raw) == stride * height and max(raw[::stride]) <= 4
+        elif parts or tag in metadata:
+            return False
+        elif tag == b'iCCP':
+            if b'sRGB' in metadata or size > 4 * 1024 * 1024:
+                return False
+            name, _, profile = bytes(chunk).partition(b'\0')
+            if not 1 <= len(name) <= 79 or not profile.startswith(b'\0'):
+                return False
+            icc = _inflate(profile[1:], 4 * 1024 * 1024)
+            if len(icc) < 132 or icc[36:40] != b'acsp' or int.from_bytes(icc[:4], 'big') != len(icc):
+                return False
+            metadata.add(tag)
+        else:
+            sizes = {b'sRGB': 1, b'sBIT': channels, b'pHYs': 9, b'cHRM': 32, b'gAMA': 4, b'cICP': 4}
+            if (sizes.get(tag) != size or tag == b'sRGB' and (chunk[0] > 3 or b'iCCP' in metadata)
+                    or tag == b'sBIT' and not all(1 <= n <= 8 for n in chunk)
+                    or tag == b'pHYs' and chunk[8] > 1 or tag == b'gAMA' and not any(chunk)):
+                return False
+            metadata.add(tag)
+        pos = end + 4
+    return False
+
 
 W3C = "element-6066-11e4-a52e-4f735466cecf"
 MAIN = "android.intent.action.MAIN"
@@ -65,7 +190,18 @@ def identify(package):
 
 
 class RemoteError(RuntimeError):
-    pass
+    # Keep the existing printable diagnostic, but never reconstruct protocol
+    # fields by splitting it. No extra raw message or response is retained.
+    complete_unknown_error = False
+
+    @classmethod
+    def from_response(cls, status, detail):
+        code = detail.get("error", "")
+        message = detail.get("message", "Appium error")
+        err = cls(f"{status} {code}: {str(message)[:420]}")
+        err.complete_unknown_error = (status == 500 and code == "unknown error"
+                                      and isinstance(message, str) and len(message) < 420)
+        return err
 
 
 def rpc(method, path, body=None, timeout=20):
@@ -78,7 +214,7 @@ def rpc(method, path, body=None, timeout=20):
         value = payload.get("value")
         if not 200 <= r.status < 300 or isinstance(value, dict) and value.get("error"):
             detail = value if isinstance(value, dict) else {}
-            raise RemoteError(f"{r.status} {detail.get('error', '')}: {str(detail.get('message', 'Appium error'))[:420]}")
+            raise RemoteError.from_response(r.status, detail)
         return value
     finally:
         c.close()
@@ -113,6 +249,9 @@ class Phone:
     def __init__(self, folder, guard=lambda: None, *, interpreter=interpret):
         self.folder = Path(folder)
         self.guard = guard
+        self.retry_guard = guard
+        self._retrying = False
+        self._resampling = False
         self.interpret = interpreter
         self.scoped = interpreter is navigation_view
         self.route = None
@@ -157,6 +296,8 @@ class Phone:
 
     def cmd(self, method, suffix, body=None):
         self.guard()
+        if self._retrying and (method == 'GET' or suffix == SETTINGS):
+            self.retry_guard()
         timeout = 90 if suffix == '/screenshot' else 45
         try:
             return rpc(method, self.route + suffix, body, timeout=timeout)
@@ -198,65 +339,176 @@ class Phone:
 
     def source(self):
         if self.scoped:
-            self.require_foreground()
+            return self._scoped_source()[0]
         xml = self.cmd("GET", "/source")
-        if self.scoped:
-            if not target_tree(xml, self.package):
-                raise OutsideTarget()
-            self.require_foreground()
-        else:
-            ET.fromstring(xml)
+        ET.fromstring(xml)
         return xml
+
+    def _scoped_source(self, barrier_code=None):
+        # The final foreground check follows parsing. With no intervening wait
+        # or RPC, it can also guard the next screenshot. Conversely, the first
+        # check here guards the screenshot that immediately preceded this read.
+        self.require_foreground()
+        xml = self.cmd("GET", "/source")
+        self._source_received_ns = time.monotonic_ns()
+        try:
+            if not target_tree(xml, self.package):
+                raise OutsideTarget('tree')
+        except (ET.ParseError, TypeError, ValueError, LookupError):
+            raise OutsideTarget() from None
+        view = self.interpret(xml, self.package, self.package) if barrier_code else None
+        try:
+            self.require_foreground()
+        except (TimeoutError, ConnectionError, RemoteError):
+            # A late timeout cannot erase an already observed barrier.
+            if view and view.barrier:
+                raise OutsideTarget(barrier_code) from None
+            raise
+        if view is not None:
+            if view.barrier:
+                raise OutsideTarget(barrier_code)
+            if not view.page or not view.state:
+                raise OutsideTarget()
+        return xml, view
 
     def require_foreground(self):
         if self.front() != self.package:
-            raise OutsideTarget()
+            raise OutsideTarget('foreground')
 
-    def observe(self, launching=False):
+    def observe(self, launching=False, *, after_drift=False):
         # A transport timeout never causes a second tap. Only retry observations.
         pending = self.folder / 'pending.xml'
-        for attempt in range(2):
+        # A resample consumes the same second attempt as a transport retry.
+        for attempt in range(int(after_drift), 2):
             try:
-                return self._observe(launching and not attempt, pending)
+                # Guard every retry read after waits and slow RPCs. Never apply
+                # the exploration budget to initial reads or session cleanup.
+                self._retrying = self.scoped and bool(attempt)
+                self._resampling = self.scoped and after_drift
+                result = self._observe(launching and not attempt, pending)
+                if self._retrying:
+                    self.retry_guard()
+                return result
+            except OutsideTarget as exc:
+                exc.retry_spent = bool(attempt)
+                raise
             except (TimeoutError, ConnectionError, RemoteError) as error:
                 if attempt:
                     raise
+                self.retry_guard()
                 log = self.folder / 'observation-retries.json'
                 retries = load(log) if log.exists() else []
                 retries.append(dict(at=now(), error=type(error).__name__,
                                     message='' if self.scoped else str(error)[:180]))
                 dump(log, retries)
                 self.guard()
-                time.sleep(1.1)
+                time.sleep(OBSERVATION_RETRY_MS / 1000)
+                self.retry_guard()
+            finally:
+                self._retrying = False
+                self._resampling = False
         raise RuntimeError('页面采样失败')
+
+    def _idle_timeout(self):
+        settings = self.cmd('GET', SETTINGS)
+        delay = settings.get('waitForIdleTimeout') if isinstance(settings, dict) else None
+        require(type(delay) is int and 0 <= delay <= 2**31 - 1, '无法核对会话空闲等待')
+        return delay
+
+    def _set_idle_timeout(self, delay):
+        self.cmd('POST', SETTINGS, {'settings': {'waitForIdleTimeout': delay}})
+        require(self._idle_timeout() == delay, '会话空闲等待回读不符')
 
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
-        time.sleep(1.35 if launching else .24)
+        time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
+        if not self._resampling:
+            return self._capture_pair(pending, preflight=self.scoped and launching)
+        # Only the spare, read-only observation of an acknowledged launch.
+        # UiAutomator2 waits for UI idle before clearing the source cache.
+        # Never change device settings or leave the reduced timeout in use
+        # for element location, gestures, verification or the next capture.
+        original = self._idle_timeout()
+        if original <= RESAMPLE_IDLE_MS:
+            return self._capture_pair(pending)
+        rejected = None
+        try:
+            self._set_idle_timeout(RESAMPLE_IDLE_MS)
+            return self._capture_pair(pending)
+        except OutsideTarget as exc:
+            rejected = exc
+            raise
+        finally:
+            # If stopped or over budget, the guard refuses further RPCs and
+            # the worker tears down this session. Never proceed on uncertainty.
+            try:
+                self._set_idle_timeout(original)
+            except Exception as recovery:
+                if rejected is not None:
+                    raise rejected from recovery
+                raise
+
+    def _capture_pair(self, pending, *, preflight=False):
         last = None
+        previous = None
+        probes = []
+        remaining = 4_000_000  # bounded in-memory XML characters, no extra device reads
         for i in range(6):
-            xml = self.source()
-            if not self.scoped:
+            if self.scoped:
+                xml, view = self._scoped_source('barrier')
+                front = self.package  # verified immediately after interpreting this XML
+            else:
+                xml = self.source()
                 dump(pending, xml.encode())
-            front = self.front()
-            view = self.interpret(xml, self.package, front)
-            if self.scoped and (front != self.package or view.barrier or
-                                not target_tree(xml, self.package)):
-                raise OutsideTarget()
+                front = self.front()
+                view = self.interpret(xml, self.package, front)
             if last == (view.state, view.barrier) and (view.choices or view.barrier or i >= 4):
                 break
+            # On the spare attempt, take the shot at the first opportunity
+            # after two reads of the same layout and control states. This
+            # chooses a time only. The adjacent full states MUST still match.
+            if (self._resampling and previous and previous.choices and view.choices
+                    and previous.page == view.page
+                    and set(drift_categories(previous, view)) <= {'text', 'description', 'policy'}):
+                break
+            previous = view
             last = (view.state, view.barrier)
-            time.sleep(.34)
+            # Only a read followed by another pre-shot probe qualifies. Never
+            # count either XML from the actual pair, even on the sixth read.
+            if preflight and i < 5:
+                remaining -= len(xml)
+                if remaining >= 0:
+                    probes.append(xml)
+                else:
+                    probes.clear()
+            # Sleep between reads only. Do not let the last foreground check
+            # go stale while waiting for a seventh stability probe that never runs.
+            if not self.scoped or i < 5:
+                time.sleep(STABILITY_WAIT_MS / 1000)
         if self.scoped:
-            self.require_foreground()
-        png = base64.b64decode(self.cmd('GET', '/screenshot'), validate=True)
+            before_ns = self._source_received_ns
+        encoded = self.cmd('GET', '/screenshot')
         if self.scoped:
-            self.require_foreground()
             # Never write an unpaired or out-of-scope observation, even as a temporary XML.
-            fresh = self.interpret(self.source(), self.package, self.package)
-            if fresh.barrier or fresh.state != view.state:
+            _, fresh = self._scoped_source('post_barrier')
+            if not isinstance(encoded, (bytes, str)) or len(encoded) > 4 * ((MAX_PNG_BYTES + 2) // 3):
                 raise OutsideTarget()
-        require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
+            try:
+                png = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                raise OutsideTarget() from None
+            if not valid_screenshot(png):
+                raise OutsideTarget()
+            if fresh.state != view.state:
+                failure = OutsideTarget('drift', changes=drift_categories(view, fresh))
+                failure.window_ms = (self._source_received_ns - before_ns) // 1_000_000
+                if len(probes) >= 2 and set(failure.changes) <= {'text', 'description', 'policy'}:
+                    from .screen import probe_inventory
+                    failure.inventory = probe_inventory(probes, self.package)
+                raise failure
+        else:
+            png = base64.b64decode(encoded, validate=True)
+            require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
         return view, xml.encode(), png, front
 
     def operate(self, operation, current):
@@ -276,12 +528,29 @@ class Phone:
         prop = 'clickable' if operation['kind'] == 'tap' else 'scrollable'
         terms += ["@enabled='true'", "not(@displayed='false')", "@"+prop+"='true'"]
         xp = "//*[" + " and ".join(terms) + "]"
-        matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
-        require(len(matches) == 1, '实时定位不唯一')
-        element = matches[0][W3C]
-        fresh = self.interpret(self.source(), self.package, self.front())
-        require(fresh.state == current.state and not fresh.barrier and
-                operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
+        try:
+            matches = self.cmd('POST', '/elements', {'using': 'xpath', 'value': xp})
+            require(len(matches) == 1, '实时定位不唯一')
+            element = matches[0][W3C]
+            if self.scoped:
+                # A driver reference must be usable as a single path component
+                # and as a non-empty scroll target. No implicit default element.
+                require(type(element) is str and element not in ('.', '..')
+                        and re.fullmatch(r'[A-Za-z0-9_.:~-]{1,256}', element), '控件引用无效')
+                _, fresh = self._scoped_source('barrier')
+                self.require_foreground()
+            else:
+                fresh = self.interpret(self.source(), self.package, self.front())
+            require(fresh.state == current.state and not fresh.barrier and
+                    operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
+        except OutsideTarget:
+            raise
+        except Exception:
+            # Nothing was dispatched. Do not route a lost selector, new risk or
+            # unreadable precondition through post-action screenshot recovery.
+            if self.scoped:
+                raise OutsideTarget('pre_action') from None
+            raise
         if operation['kind'] == 'tap':
             return self.action('tap', '/element/' + quote(element, safe='') + '/click', {})
         return self.action('scroll', '/execute/sync', {'script': 'mobile: scrollGesture', 'args': [

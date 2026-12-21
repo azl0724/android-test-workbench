@@ -15,6 +15,43 @@ NAVIGATION = {'passed': ('matched', '导航一致'), 'failed': ('different', '�
               'blocked': ('blocked', '复测受阻'), 'uncovered': ('uncovered', '未复测')}
 
 
+DRIFT_LABEL = {'shape': '界面结构', 'heading': '标题', 'control': '控件状态',
+               'text': '文字', 'description': '无障碍描述', 'policy': '动作、定位或限制',
+               'unknown': '无法区分'}
+
+
+def _drift_summary(event):
+    # Only present fixed labels. Rejected views are deliberately unavailable.
+    rows = event.get('drift_checks')
+    if not isinstance(rows, list):
+        return ''
+    names = ['、'.join(label for key, label in DRIFT_LABEL.items() if key in row)
+             for row in rows[:2] if isinstance(row, list)]
+    return (' · 截图前后有差异的项目　' + ' / '.join(names) + '（按位置比较，顺序变化可能影响多项）') if names else ''
+
+
+def launch_metrics(run):
+    """Anonymous, non-actionable observations only. Never feed feature_rows."""
+    from .device import valid_diagnostic
+    events = run.get('events')
+    if (run.get('capture_code') != 'drift' or run.get('frames') != []
+            or not isinstance(events, list) or len(events) != 1 or not isinstance(events[0], dict)):
+        return {}
+    event = events[0]
+    data = event.get('launch_diagnostic')
+    if (event.get('kind') != 'launch' or event.get('session_start') is not True
+            or event.get('resampled') is not True or not valid_diagnostic(data, event.get('drift_checks'))):
+        return {}
+    first, second = data['windows_ms']
+    fields = {'首采间隔（毫秒）': first, '补采间隔（毫秒）': second}
+    if 'inventory' in data:
+        counts = data['inventory']
+        fields.update({'独立预读次数': counts['reads'], '首次可点控件': counts['controls'],
+                       '各次位置与内容均一致': counts['repeated'],
+                       '其中符合导航规则': counts['navigable']})
+    return fields
+
+
 def xlsx(rows):
     """Minimal OOXML with inline strings only (never evaluate screen text as formulas)."""
     buf = io.BytesIO()
@@ -173,6 +210,12 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
         color = '' if result(r)=='通过' else 'red'
         html.append(f'<article id="{r["id"]}"><strong class="{color}">{r["id"]}　{h(vals[2])} · {vals[8]} · {vals[9]}</strong>'
                     f'<br>{h(vals[5])}<br>{h(vals[6])} {h(vals[10])}<br>探索 {links(r["proof"])}　复测 {links(rp.get("proof",[]))}</article>')
+    observed = launch_metrics(run) if explore else {}
+    if observed:
+        html.append('<h2>首屏采样诊断</h2><p>截图两侧的界面读取均有变化。间隔从截图前一次界面读取返回算到截图后一次读取返回。</p>')
+        html.append('<aside>' + '　'.join(f'{k} {n}' for k, n in observed.items()) + '</aside>')
+        if '独立预读次数' in observed:
+            html.append('<p>统计来自首次截图配对前的独立预读。未点击、未复测，不计入入口或覆盖。拒收的原件未保存，无法离线重建页面。</p>')
     html.append('<h2 id="missing">未覆盖、跳过与受阻</h2>')
     for r in run['entries']:
         if result(r)=='未覆盖' and (r['entry']['kind']=='tap' or r['reason']):
@@ -181,11 +224,15 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
     for i,e in enumerate(run['events'],1):
         before = '会话启动前未采集其他应用' if e.get('session_start') else links([e['before']])
         detail = ''
-        if explore and e['kind'] == 'scroll':
+        if explore and e.get('resampled') is True:
+            detail = ' · 首次截图前后状态不同，丢弃该帧并追加一次只读采样'
+        elif explore and e['kind'] == 'scroll':
             detail = ' · 继续滚动' if e.get('continuation') else ''
             detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
         elif explore and e['stage'] == '恢复首屏':
             detail = ' · 已匹配首次状态' if e.get('matched') is True else ' · 未确认归位'
+        if explore:
+            detail += _drift_summary(e)
         html.append(f'<aside>{i}　{h(e["stage"])} · {h(e["label"])}{detail}　{before} → '
                     + (links([e['after']]) if 'after' in e else '缺少动作后证据')+
                     f'　{h(e.get("error",""))} {h(e.get("barrier",""))} {h(e.get("notice",""))}</aside>')

@@ -1,7 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
-from .device import OutsideTarget, now
+from .device import OutsideTarget, now, valid_diagnostic
 
 
 class Limit(Exception):
@@ -57,6 +57,8 @@ class Engine:
     def __init__(self, folder, run, phone, guard, limits=POLICY):
         self.folder, self.run, self.phone, self.guard = folder, run, phone, guard
         self.limits = limits
+        if getattr(phone, 'scoped', False) and hasattr(phone, 'retry_guard'):
+            phone.retry_guard = self.budget
         self.current = self.frame = None
         self.start = time.monotonic()
         self.times = {}
@@ -77,11 +79,46 @@ class Engine:
             if time.monotonic() - self.start >= self.limits['max_exploration_seconds']:
                 raise Limit('探索时间达到上限')
 
+    def _sample(self, launching):
+        try:
+            return self.phone.observe(launching)
+        except OutsideTarget as exc:
+            # Only a confirmed session start can spend the spare read. A tap,
+            # an uncertain launch or a new barrier never earns another try.
+            event = self.run['events'][-1] if self.run['events'] else {}
+            if not (launching and getattr(self.phone, 'scoped', False)
+                    and event.get('session_start') is True and event.get('kind') == 'launch'
+                    and 'error' not in event and 'resampled' not in event
+                    and exc.code == 'drift'):
+                raise
+            event['drift_checks'] = [list(exc.changes)]
+            if exc.retry_spent:
+                raise
+            window = getattr(exc, 'window_ms', None)
+            inventory = getattr(exc, 'inventory', None)
+            try:
+                self.budget()
+            except Limit:
+                raise OutsideTarget('drift') from None
+        event['resampled'] = True
+        self.save()
+        try:
+            return self.phone.observe(after_drift=True)
+        except OutsideTarget as exc:
+            if exc.code == 'drift':
+                event['drift_checks'].append(list(exc.changes))
+                if event.get('stage') == '探索' and len(self.run['events']) == 1 and not self.run['frames']:
+                    data = dict(windows_ms=[window, getattr(exc, 'window_ms', None)])
+                    if valid_diagnostic(data, event['drift_checks']):
+                        full = dict(data, inventory=inventory)
+                        event['launch_diagnostic'] = full if valid_diagnostic(full, event['drift_checks']) else data
+            raise
+
     def capture(self, launching=False):
         name = 'frame-%04d' % (len(self.run['frames'])+1)
         pending = self.folder / 'pending.xml'
         try:
-            screen, xml, png, front = self.phone.observe(launching)
+            screen, xml, png, front = self._sample(launching)
             if getattr(self.phone, 'scoped', False) and (
                     front != self.phone.package or screen.barrier or not screen.page or not screen.state):
                 raise OutsideTarget()

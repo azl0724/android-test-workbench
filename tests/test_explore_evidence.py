@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 from workbench.blind.common import manifest, put, read, sha
-from workbench.blind.device import OutsideTarget
+from workbench.blind.device import CAPTURE_REASONS, OutsideTarget
 from workbench.blind.engine import Engine, Stopped, UnknownAction, blank, seal
 from workbench.blind.report import HEADER, report
 from workbench.blind.screen import navigation_view
@@ -102,6 +102,104 @@ class Evidence(unittest.TestCase):
         for value in ('导航一致 2', '业务未验证', 'F0001', 'F0002', 'F0003', rows[3][-1]):
             self.assertIn(value, html)
         self.assertNotIn('已验证', html)
+
+    def test_rebuilt_exports_cannot_hide_a_blocked_capture_in_a_successful_run(self):
+        self.assertTrue(self.build()['minimum_met'])
+        reason = CAPTURE_REASONS['post_barrier']
+        for item in (dict(phase='受阻'), dict(error=reason), dict(end=reason),
+                     dict(capture_code='post_barrier'), dict(observation_retries_sha256='f'*64),
+                     dict(capture_code='post_barrier', phase='受阻', end=reason, error=reason)):
+            with self.subTest(fields=list(item)):
+                self.export(dict(self.run_data, **item))
+                with self.assertRaises(RuntimeError):
+                    verify(self.folder)
+
+    def test_drift_keys_cannot_be_duplicated_or_move_outside_launch(self):
+        self.build()
+        run = self.run_data
+        run['events'][0].update(resampled=True, drift_checks=[['text']])
+        self.export(run)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+        path = self.folder / 'run.json'
+        raw = path.read_bytes().replace(b'"drift_checks":', b'"drift_checks":[["secret"]],"drift_checks":')
+        put(path, raw)
+        self.task['artifacts']['run.json'] = sha(raw)
+        put(self.folder/'task.json', self.task)
+        with self.assertRaises(RuntimeError):
+            verify(self.folder)
+        for obj in (run, self.task, run['frames'][0]):
+            obj['drift_checks'] = [['shape']]
+            self.export(run)
+            with self.assertRaises(RuntimeError):
+                verify(self.folder)
+            obj.pop('drift_checks')
+        self.export(run)
+        receipts = self.folder / 'actions.json'
+        put(receipts, receipts.read_bytes().replace(b'{', b'{"drift_checks":[["secret"]],', 1))
+        with self.assertRaises(RuntimeError):
+            verify(self.folder)
+
+    def test_drift_keys_cannot_be_copied_to_auxiliary_records(self):
+        self.build()
+        for name in ('submission.json', 'session.private.json', 'cases.json', 'inputs.json', 'frozen.json'):
+            with self.subTest(name=name):
+                path = self.folder / name
+                saved = path.read_bytes()
+                task = deepcopy(self.task)
+                put(path, dict(read(path), extra={'drift_checks':[['unknown']]}))
+                digest = sha(path.read_bytes())
+                if name == 'submission.json':
+                    task['submission_sha256'] = digest
+                if name in task['artifacts']:
+                    task['artifacts'][name] = digest
+                put(self.folder/'task.json', task)
+                with self.assertRaisesRegex(RuntimeError, '附属证据'):
+                    verify(self.folder)
+                put(path, saved)
+                put(self.folder/'task.json', self.task)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+
+    def test_transport_retries_bound_to_distinct_non_resampled_frames(self):
+        self.build()
+        run = self.run_data
+        path = self.folder/'observation-retries.json'
+        actions = read(self.folder/'actions.json')
+        def stamp(second):
+            return f'2026-01-01T00:00:{second:02d}.000+00:00'
+        for i, frame in enumerate(run['frames']):
+            frame['at'] = stamp(i * 5 + 4)
+        for i in range(2):
+            actions[i]['ended_at'] = stamp(i * 5)
+        put(self.folder/'actions.json', actions)
+        rows = [dict(at=stamp(i * 5 + 2), error='TimeoutError', message='') for i in range(2)]
+        put(path, rows)
+        self.export(run)
+        with self.assertRaisesRegex(RuntimeError, '重试'):
+            verify(self.folder)
+        def bind(data):
+            put(path, data)
+            run['observation_retries_sha256'] = sha(path.read_bytes())
+            self.export(run)
+        bind(rows)
+        self.assertTrue(verify(self.folder)['minimum_met'])
+        for bad in ([rows[0]] * 3, [dict(rows[0], message='private')], [dict(rows[0], at=stamp(1))]):
+            bind(bad)
+            with self.assertRaisesRegex(RuntimeError, '重试'):
+                verify(self.folder)
+        run['events'][0]['resampled'] = True
+        bind(rows)
+        with self.assertRaisesRegex(RuntimeError, '重试'):
+            verify(self.folder)
+
+    def test_recomputed_hashes_and_reports_cannot_accept_undecodable_screenshot(self):
+        self.assertTrue(self.build()['minimum_met'])
+        frame = self.run_data['frames'][0]
+        invalid = PNG[:8] + b'IEND'
+        (self.folder/(frame['name'] + '.png')).write_bytes(invalid)
+        frame['png'] = sha(invalid)
+        self.export(self.run_data)
+        with self.assertRaisesRegex(RuntimeError, '现场证据'):
+            verify(self.folder)
 
     def test_no_runnable_case_does_not_require_second_session(self):
         summary = self.build(labels=('发送',), result=('insufficient', 2))

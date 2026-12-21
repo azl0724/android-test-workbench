@@ -248,6 +248,16 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(self.host.history, before)
         self.assertEqual(self.record.read_bytes(), original)
 
+    def test_console_launch_instructions_require_no_checkbox(self):
+        with patch.object(m.subprocess, 'run') as opened, patch('builtins.input') as prompt, patch('builtins.print') as output:
+            m.interact()
+        opened.assert_called_once()
+        prompt.assert_called_once()
+        hint = output.call_args.args[0]
+        self.assertIn('填好包名后点「开始探索」', hint)
+        self.assertNotIn('确认', hint)
+        self.assertNotIn('勾选', hint)
+
     def test_preflight_on_desktop_does_not_switch_services_or_submit(self):
         m.atomic(self.root/'paths.json', b'{}')
         with patch.object(m, 'STORE', self.root), patch('builtins.input', return_value='4'), \
@@ -295,10 +305,11 @@ class TestHandoff(unittest.TestCase):
             with self.assertRaises(m.Hold):
                 m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit=bad))
         source.write_text('a'*40+'\n')
-        contract.write_bytes(m.canonical(dict(operator=dict(version=m.PRIOR_EXPLORER))))
-        m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
-        with self.assertRaises(m.Hold):
-            m.verify_distribution(paths, approved)
+        for prior in (m.PRIOR_EXPLORER, '0.3.0-preview.9', '0.3.0-preview.10'):
+            contract.write_bytes(m.canonical(dict(operator=dict(version=prior))))
+            m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
+            with self.assertRaises(m.Hold):
+                m.verify_distribution(paths, approved)
         contract.write_bytes(m.canonical(dict(operator=dict(version='wrong'))))
         with self.assertRaises(m.Hold):
             m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
@@ -631,3 +642,113 @@ class TestHandoff(unittest.TestCase):
         log.write_text(text)
         m.atomic(self.root/'events.jsonl', events+b'\n')
         self.assertFalse(m.historical_exit(marker))
+
+    def incident(self):
+        self.disk_baseline()
+        folder = self.root/'clone-v1'/('ui-'+'f'*16)
+        (folder/'first').mkdir(parents=True)
+        task = dict(key=folder.name, profile='paired', origin='console', phase='first',
+                    version='0.3.0-preview.11', revision='88ffb4c966d4dd74434ba780b6c2637451dfd1b0',
+                    build='b'*64, status='blocked', exit_code=2, restored=False, cleanup='unknown')
+        m.atomic(folder/'task.json', m.canonical(task))
+        marker = folder/'first/session.private.json'
+        m.atomic(marker, m.canonical(dict(id='a'*32, at='then')))
+        return folder, task, marker
+
+    def test_review_is_required_and_read_only(self):
+        folder, task, marker = self.incident()
+        original = marker.read_bytes()
+        visible = dict(task, active=False, deputy={}, review_consent=False)
+        visible.pop('version')
+        api = dict(active=None, deepseek=True, tasks=[visible])
+        for call in (lambda: m.idle_queue(self.root), lambda: m.drained(api, self.root)):
+            with self.assertRaises(m.Hold):
+                call()  # unreviewed checkout, including a missing verifier
+            for answer in (None, False, 1):
+                with patch.object(m, 'evidence', return_value=answer), self.assertRaises(m.Hold):
+                    call()
+            with patch.object(m, 'evidence', return_value=True) as proof:
+                call()
+                proof.assert_called_with('reconciled', folder)
+        self.assertEqual(marker.read_bytes(), original)
+        self.assertEqual((folder/'task.json').read_bytes(), m.canonical(task))
+        with patch.object(m, 'evidence', return_value=True):
+            for k, v in (('revision', '0'*40), ('version', m.PRIOR_EXPLORER), ('origin', 'other'),
+                         ('phase', 'replay'), ('active', True), ('checking', True),
+                         ('cleanup', 'confirmed'), ('status', 'failed'), ('restored', True)):
+                m.atomic(folder/'task.json', m.canonical(dict(task, **{k:v})))
+                with self.assertRaises(m.Hold):
+                    m.idle_queue(self.root)
+            m.atomic(folder/'task.json', m.canonical(task))
+            visible.update(build='c'*64)
+            with self.assertRaises(m.Hold):
+                m.drained(api, self.root)
+            m.atomic(folder/'session.private.json', b'{}')
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+
+    def test_only_reviewed_dedicated_prefix_can_end_unknown_exit(self):
+        folder, _, _ = self.incident()
+        host = m.Mac.__new__(m.Mac)
+        host.p = dict(root=self.root, log=self.root/('c'*32+'.log'))
+        path = self.root/('b'*32+'.log')
+        state = dict(log=path.name)
+        header = b'Welcome to Appium\nAppium REST http interface listener started\n'
+        prefix = (header + b'--> POST /session {}\nNew driver session created successfully, session aa\n'
+                  b'<-- POST /session 200 OK\n--> DELETE /session/aa {}\nRemoving session aa from session list\n')
+        from test_reconciliation import STATUS
+        from workbench.clone import idle_evidence
+        def verify(name, candidate, *args):
+            if name == '_check_tail':
+                try:
+                    return idle_evidence._check_tail(candidate)
+                except ValueError:
+                    raise m.Hold('bad tail')
+            self.assertEqual(candidate, folder)
+            if name == 'reconciled':
+                return True
+            self.assertEqual(name, 'reviewed_prefix')
+            actual, raw = args
+            if actual != path:
+                return None
+            m.check(raw.startswith(prefix), 'prefix changed')
+            return offset
+
+        with patch.object(m, 'STORE', self.root), patch.object(m, 'evidence', side_effect=verify):
+            offset = len(prefix)
+            m.atomic(path, prefix+STATUS)
+            host.check_exit(state)
+            # Synthetic macOS file and process identity. No real lsof or token calls.
+            from types import SimpleNamespace
+            actual_regular = m.regular
+            def metadata(file, private=False):
+                info = actual_regular(file, private)
+                if file != path:
+                    return info
+                fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+                return SimpleNamespace(st_birthtime=0, **{k:getattr(info, k) for k in fields})
+            with patch.object(m, 'regular', side_effect=metadata), patch.object(
+                    m, 'lsof', return_value=['p42', 'n'+str(path)]) as log_owner, patch.object(
+                    m, 'token', return_value=[42, '00'*8]):
+                self.assertEqual(host.log_idle(42, path, dedicated=True), path.read_text())
+                with self.assertRaises(m.Hold):
+                    host.log_idle(42, path)
+                log_owner.return_value = []
+                with self.assertRaises(m.Hold):
+                    host.log_idle(42, path, dedicated=True)
+            other = self.root/('d'*32+'.log')
+            host.driver_trace(other, header)
+            for target in (other, host.p['log']):
+                with self.assertRaises(m.Hold):
+                    host.driver_trace(target, prefix)
+            for bad in (header, prefix[:-1], prefix.replace(b'aa', b'bb'), prefix+prefix,
+                        prefix+b'--> POST /session {}\n', prefix+b'<-- DELETE /session/aa 200 OK\n',
+                        prefix+b'--> GET /session/aa {}\n', prefix+b'--> POST /other {}\n',
+                        prefix+b'--> GET /status {}\n', prefix+b'partial'):
+                m.atomic(path, bad)
+                with self.assertRaises(m.Hold):
+                    host.check_exit(state)
+            m.atomic(path, prefix)
+            for offset in (None, True, 0, -1, len(prefix)-1, len(prefix)+1):
+                with self.assertRaises(m.Hold):
+                    host.check_exit(state)

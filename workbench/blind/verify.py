@@ -1,16 +1,20 @@
 """Offline cross-check. Does not contact the phone or rewrite a task."""
 import base64
+from datetime import datetime
+from io import BytesIO
 import json
+import math
 from pathlib import Path
 import re
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
-from .common import canonical, read, require, sha, manifest
-from .device import target_tree
-from .engine import feature_rows, load_sealed, cases_from
-from .report import stats, row_values, HEADER, navigation_result, render_html
-from .screen import navigation_view
+from .common import POLICY, canonical, read, require, sha, manifest
+from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
+                     OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_diagnostic, valid_screenshot)
+from .engine import blank, feature_rows, load_sealed, cases_from
+from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
+from .screen import DRIFT_CATEGORIES, navigation_view
 
 
 def _check_submission(folder, task):
@@ -33,6 +37,72 @@ def _check_submission(folder, task):
             and not (folder/'stop').exists(), '探索进程或会话未正常结束')
 
 
+def _retry_times(raw):
+    rows = json.loads(raw)
+    errors = {'TimeoutError', 'RemoteError', 'ConnectionError', 'ConnectionResetError',
+              'BrokenPipeError', 'ConnectionAbortedError', 'ConnectionRefusedError', 'RemoteDisconnected'}
+    require(isinstance(rows, list) and rows and all(row['error'] in errors for row in rows)
+            and raw == canonical([dict(at=r['at'], error=r['error'], message='') for r in rows]),
+            '只读重试回执异常')
+    return [r['at'] for r in rows]
+
+
+def _check_retries(folder, run):
+    path = folder/'observation-retries.json'
+    key = 'observation_retries_sha256'
+    if not path.exists():
+        require(key not in run, '缺少只读重试回执')
+        return
+    require(path.is_file() and path.stat().st_nlink == 1, '只读重试回执文件异常')
+    raw = path.read_bytes()
+    require(run.get(key) == sha(raw), '只读重试回执摘要不符')
+    retries = _retry_times(raw)
+    # A refresh before a relaunch also produces a frame. Assign retries to
+    # individual capture intervals, excluding frames that already spent a resample.
+    def millis(value):
+        require(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00', value), '时间格式异常')
+        return round(datetime.fromisoformat(value).timestamp()*1000)
+    actions = {e['after']: (e, a) for e, a in zip(run['events'], read(folder/'actions.json'))}
+    previous = 0
+    cursor = 0
+    for frame in run['frames']:
+        end = millis(frame['at'])
+        if cursor < len(retries) and millis(retries[cursor]) <= end:
+            at = millis(retries[cursor])
+            event, receipt = actions.get(frame['name'], ({}, {}))
+            start = millis(receipt['ended_at']) if receipt else previous
+            wait = LAUNCH_WAIT_MS if event.get('kind') == 'launch' else OBSERVATION_WAIT_MS
+            require('resampled' not in event and at + 2 >= max(previous, start) + wait
+                    and end + 2 >= at + OBSERVATION_RETRY_MS + OBSERVATION_WAIT_MS + STABILITY_WAIT_MS,
+                    '只读重试与采样不符')
+            cursor += 1
+        previous = end
+    require(cursor == len(retries), '存在多余只读重试')
+
+
+def _has_checks(value):
+    if isinstance(value, dict):
+        return ('drift_checks' in value or 'launch_diagnostic' in value or
+                any(_has_checks(v) for v in value.values()))
+    if isinstance(value, list):
+        return any(_has_checks(v) for v in value)
+    return False
+
+
+def _drift_checks(event, *, last_drift=False):
+    count = int(event.get('resampled') is True) + int(last_drift)
+    if not count:
+        require('drift_checks' not in event, '无关的首屏差异记录')
+        return []
+    checks = event.get('drift_checks')
+    require(isinstance(checks, list) and len(checks) == count, '首屏差异记录数量不符')
+    for row in checks:
+        require(isinstance(row, list) and row and
+                row == [key for key in DRIFT_CATEGORIES if key in row] and
+                ('unknown' not in row or len(row) == 1), '首屏差异类别异常')
+    return checks
+
+
 def _check_frames(folder, task, run):
     names = ['frame-%04d' % n for n in range(1, len(run['frames'])+1)]
     require(names and [f['name'] for f in run['frames']] == names and
@@ -44,9 +114,11 @@ def _check_frames(folder, task, run):
         xml = (folder/(key+'.xml')).read_bytes()
         require(frame['front'] == task['package'] and target_tree(xml, task['package']),
                 '证据超出目标应用范围')
-        png = (folder/(key+'.png')).read_bytes()
+        path = folder/(key+'.png')
+        require(path.stat().st_size <= MAX_PNG_BYTES, '现场截图过大')
+        png = path.read_bytes()
         require(sha(xml) == frame['xml'] and sha(png) == frame['png'] and
-                png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '现场证据未匹配')
+                valid_screenshot(png), '现场证据未匹配')
         view = navigation_view(xml.decode('utf-8'), task['package'], frame['front'])
         require(not view.barrier and view.page and view.state and
                 all(getattr(view, field) == frame[field]
@@ -56,8 +128,15 @@ def _check_frames(folder, task, run):
     # A launch always refreshes the source. All other events continue the same trace.
     cursor = 0
     receipts = read(folder/'actions.json')
+    require((folder/'actions.json').read_bytes() == canonical(receipts)
+            and not _has_checks(receipts), '原始动作回执格式或差异字段异常')
     require(len(receipts) == len(run['events']), '动作回执数量不符')
     for i, (event, receipt) in enumerate(zip(run['events'], receipts)):
+        require('resampled' not in receipt and ('resampled' not in event or
+                (event['resampled'] is True and event.get('session_start') is True
+                 and event['kind'] == 'launch' and (event['stage'] == '探索' if i == 0
+                 else re.fullmatch('C[0-9]{4}', event['stage'])))), '仅允许会话首次启动补采一次')
+        _drift_checks(event)
         require(event['kind'] == receipt['action'] and not event.get('error') and
                 receipt.get('acknowledged') is True and receipt.get('sent_at') and
                 receipt.get('ended_at'), '缺少已确认的设备动作')
@@ -274,6 +353,24 @@ def verify(folder):
     explore = task.get('profile') == 'explore'
     if explore or folder.name.startswith('ex-'):
         _check_submission(folder, task)
+        # A later duplicate JSON key must not hide a private or misplaced value.
+        require((folder/'run.json').read_bytes() == canonical(run)
+                and (folder/'task.json').read_bytes() == canonical(task)
+                and not _has_checks(task)
+                and not _has_checks({k:v for k,v in run.items() if k != 'events'})
+                and all(not _has_checks({k:v for k,v in e.items() if k != 'drift_checks'})
+                        for e in run['events']), '首屏差异归属或记录格式异常')
+        for name in ('submission.json', 'session.private.json', 'inputs.json', 'frozen.json', 'cases.json'):
+            raw = (folder/name).read_bytes()
+            value = json.loads(raw)
+            require(canonical(value) == raw and not _has_checks(value), '附属证据格式或首屏差异归属异常')
+        _check_retries(folder, run)
+        require(run['phase'] == task.get('phase', '完成') == '完成' and 'error' not in run
+                and 'capture_code' not in run and {'capture_code', 'observation_retries_sha256'}.isdisjoint(task)
+                and run['end'] not in CAPTURE_REASONS.values()
+                and task.get('error') not in CAPTURE_REASONS.values()
+                and (task['status'] != 'completed' or task.get('error', '') == ''),
+                '封存轨迹与采集终态冲突')
     require(task['cleanup']=='confirmed' and (explore or task['exit_code']==0), '任务退出或清理异常')
     for name,digest in task['artifacts'].items():
         require(sha((folder/name).read_bytes())==digest,'文件摘要不符 '+name)
@@ -327,5 +424,146 @@ def verify(folder):
     return dict(**summary, frames=len(keys), digest=run['plan_sha256'], artifacts=task['artifacts'])
 
 
+def _blocked_trace(folder, task):
+    run = read(folder/'run.json')
+    require(run['capture_code'] != 'pre_action', '首次启动时没有待操作的控件')
+    reason = CAPTURE_REASONS[run['capture_code']]
+    event, = run['events']
+    session, = run['sessions']
+    action, = read(folder/'actions.json')
+    closed = read(folder/'session.private.json')
+    launch = dict(stage='探索', kind='launch', label='launch', session_start=True,
+                  before=None, source=None, at=event['at'])
+    if 'resampled' in event:
+        launch['resampled'] = True
+    checks = _drift_checks(event, last_drift=run['capture_code'] == 'drift')
+    if checks:
+        launch['drift_checks'] = checks
+    diagnostic_ms = 0
+    if 'launch_diagnostic' in event:
+        data = event['launch_diagnostic']
+        require(valid_diagnostic(data, checks), '首屏统计不符')
+        launch['launch_diagnostic'] = data
+        reads = data.get('inventory', {}).get('reads', 1)
+        diagnostic_ms = sum(data['windows_ms']) + (reads - 1) * STABILITY_WAIT_MS
+    first = dict(phase='自主探索', cleanup='confirmed', at=session['at'], alias=session['alias'])
+    elapsed = run['elapsed']
+    expected = dict(blank(), events=[launch], sessions=[first], actions=1, phase='受阻',
+                    elapsed=elapsed, end=reason, error=reason, capture_code=run['capture_code'])
+    retry_at = []
+    retries = folder/'observation-retries.json'
+    if retries.exists():
+        raw = retries.read_bytes()
+        retry_at = _retry_times(raw)
+        require(len(retry_at) == 1 and 'resampled' not in event, '只读重试回执异常')
+        expected['observation_retries_sha256'] = sha(raw)
+    require(type(elapsed) is float and math.isfinite(elapsed) and elapsed >= 0
+            and re.fullmatch('[0-9a-f]{18}', first['alias'])
+            and (folder/'run.json').read_bytes() == canonical(expected), '非单次无帧受阻')
+    receipt = dict(action='launch', requested_at=action['requested_at'], sent_at=action['sent_at'],
+                   acknowledged=True, ended_at=action['ended_at'])
+    require((folder/'actions.json').read_bytes() == canonical([receipt]) and
+            (folder/'session.private.json').read_bytes() == canonical(dict(closed=True, at=closed['at'])),
+            '启动或关闭回执不完整')
+
+    audit = read(folder/'inputs.json')
+    modules, opened = audit['modules'], audit['opened']
+    scoped = ['workbench', 'workbench.blind', 'workbench.blind.common', 'workbench.blind.device',
+              'workbench.blind.engine', 'workbench.blind.screen', 'workbench.explore']
+    required = {Path(name).name for name in task['manifest']['runtime'] if name.endswith(('.py', '.json'))}
+    required.update({'task.json', 'run.json', 'session.private.json'})
+    if retry_at:
+        required.add(retries.name)
+    require(modules == scoped and isinstance(opened, list) and len(opened) == len(set(opened))
+            and required <= set(opened) and all(Path(m).name == m and 'at01' not in m.lower()
+            and not m.lower().startswith('flow') and (m in required or m.endswith(('.py', '.pyc')))
+            for m in opened)
+            and (folder/'inputs.json').read_bytes() == canonical(dict(modules=modules, opened=opened,
+                sample_ns=audit['sample_ns'], flow_files=[], target_rules=[], denied=[])), '输入审计异常')
+    def stamp(ns):
+        require(type(ns) is int and ns > 0, '无效时间')
+        return ns // 1_000_000
+    dates = [task['started'], session['at'], event['at'], action['requested_at'],
+             action['sent_at'], action['ended_at'], *retry_at, closed['at'], task['ended']]
+    require(all(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00', s)
+                for s in dates), '时间格式异常')
+    ms = [round(datetime.fromisoformat(s).timestamp()*1000) for s in dates]
+    times = [stamp(task['queued']), *ms[:-1], stamp(audit['sample_ns']), ms[-1]]
+    require(times == sorted(times), '回执顺序异常')
+    # Discovery encloses the launch and any retry, inside the session. Both clocks
+    # have millisecond precision, one rounded and the other truncated.
+    # Only post-screenshot failures necessarily completed a stability interval.
+    earliest_end = ms[5] + LAUNCH_WAIT_MS  # acknowledged launch ended
+    if retry_at:
+        require(ms[6] + 2 >= earliest_end, '只读重试早于首次采集')
+        earliest_end = max(ms[6], earliest_end) + OBSERVATION_RETRY_MS + OBSERVATION_WAIT_MS
+    elif 'resampled' in event:
+        earliest_end += STABILITY_WAIT_MS + OBSERVATION_WAIT_MS + diagnostic_ms
+    elif run['capture_code'] == 'drift':
+        require(elapsed >= POLICY['max_exploration_seconds'], '首次漂移缺少补采记录')
+    if run['capture_code'] in ('post_barrier', 'drift'):
+        earliest_end += STABILITY_WAIT_MS
+    require(elapsed == round(elapsed, 3) and earliest_end <= ms[-2] + 2 and
+            (earliest_end - ms[2] - 2)/1000 <= elapsed <= (ms[-2] - ms[1] + 2)/1000, '探索耗时异常')
+    return run
+
+
+def _blocked_launch(folder, task):
+    # The isolated worker never imports the console. Rebuild its receipt only offline.
+    from ..clone.exploration import prepare
+    artifacts = {'run.json', 'inputs.json', 'cases.json', 'features.xlsx', 'report.html'}
+    files = {'task.json', 'submission.json', 'session.private.json', 'worker.log', 'actions.json'}
+    if (folder/'observation-retries.json').exists():
+        files.add('observation-retries.json')
+    require({p.name for p in folder.iterdir()} == files | artifacts and
+            all(not p.is_symlink() and p.is_file() and p.stat().st_nlink == 1 for p in folder.iterdir())
+            and (folder/'worker.log').stat().st_size == 0, '受阻记录目录异常')
+    package, target = task['package'], task['target']
+    queued = dict(key=folder.name, status='queued', exit_code=2, queued=task['queued'],
+                  **prepare(folder.name, 'console', package))
+    raw = canonical(queued)
+    require((folder/'submission.json').read_bytes() == raw and re.fullmatch('[0-9a-f]{64}', task['device_key'])
+            and set(target) == {'package','model','sdk','app_version','version_code','activity'}
+            and target['package'] == package and all(isinstance(s, str) and s.strip() for s in target.values())
+            and target['sdk'].isdigit() and target['version_code'].isdigit()
+            and re.fullmatch(re.escape(package)+r'/[A-Za-z0-9_.$]+', target['activity']), '入队或目标异常')
+    run = _blocked_trace(folder, task)
+    metrics = stats(run)
+    expected = dict(queued, submission_sha256=sha(raw), status='blocked', phase='受阻',
+                    started=task['started'], ended=task['ended'], restored=True, worker_exit=2,
+                    cleanup='confirmed', error=run['error'], target=target, device_key=task['device_key'],
+                    summary=dict(metrics, missing=[]),
+                    artifacts={k:sha((folder/k).read_bytes()) for k in artifacts})
+    require((folder/'task.json').read_bytes() == canonical(expected), '任务或摘要不符')
+    cases = dict(target=target, cases=[], results={}, frozen_sha256=None,
+                 scope='navigation', business='unverified')
+    html, missing = render_html(folder, task, run, metrics)
+    require(not missing and (folder/'report.html').read_bytes() == html and
+            (folder/'cases.json').read_bytes() == canonical(cases), '空报告或用例不符')
+    # ZIP timestamps vary. Compare every member, including relationships.
+    with ZipFile(folder/'features.xlsx') as given, ZipFile(BytesIO(xlsx([]))) as empty:
+        require(given.namelist() == empty.namelist() and all(
+                given.getinfo(k).file_size == empty.getinfo(k).file_size and given.read(k) == empty.read(k)
+                for k in empty.namelist()), '空表不符')
+    return dict(status='blocked', minimum_met=False, business='unverified',
+                frames=0, reason_code=run['capture_code'])
+
+
+def main(args):
+    try:
+        path, = args
+        folder = Path(path)
+        require(not folder.is_symlink() and not (folder/'task.json').is_symlink()
+                and (folder/'task.json').is_file(), '无效任务')
+        task = read(folder/'task.json')
+        blocked = task.get('status') == 'blocked' and task.get('profile') == 'explore'
+        result = _blocked_launch(folder, task) if blocked else verify(folder)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 2 if blocked else 0
+    except Exception:
+        print('证据不完整或不一致', file=sys.stderr)
+        return 1
+
+
 if __name__=='__main__':
-    print(json.dumps(verify(Path(sys.argv[1])),ensure_ascii=False,indent=2))
+    sys.exit(main(sys.argv[1:]))

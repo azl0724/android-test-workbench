@@ -10,7 +10,7 @@ from ..blind.common import canonical, put, read, require, sha
 from ..blind.device import now
 from . import assessment, deepseek
 from .paired import VERSION, submission
-from .queue import build, frozen
+from .queue import build, frozen, matches_review
 
 SCHEMA = 'codex-deputy-v1'
 
@@ -30,9 +30,10 @@ def _source(folder):
                 (('blocked', 2), ('failed', 1), ('verified', 0)), '任务状态不允许委派')
     submission(task, folder)
     consent = folder/'deputy-consent.json'
-    require(not consent.is_symlink() and read(consent) == dict(
-        key=task['key'], submission_sha256=task['submission_sha256'], review=SCHEMA, explicit=True),
-        '任务未启用自动委派')
+    require(not consent.is_symlink() and consent.is_file() and consent.stat().st_nlink == 1,
+            '委派记录异常')
+    policy = consent.read_bytes()
+    require(matches_review(task, policy), '任务未启用自动委派')
     for name in ('task.json', 'submission.json', 'cases.json', 'progress.json'):
         require(not (folder/name).is_symlink(), '记录类型异常')
     if task['status'] == 'verified':
@@ -47,6 +48,7 @@ def _source(folder):
     binding = dict(schema=SCHEMA, assignment=assignment, input_bytes=len(data),
                    input_sha256=sha(data), facts_sha256=sha(canonical(facts)),
                    task_sha256=sha(canonical(task)), version=VERSION, revision=task['revision'])
+    binding['review_sha256'] = sha(policy)
     return binding, data, facts
 
 

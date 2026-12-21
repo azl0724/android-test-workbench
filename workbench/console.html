@@ -26,7 +26,7 @@ p,small,summary,#meta{color:#5b6c81}small{font-size:12px}
 button,a{font:inherit;cursor:pointer;color:#066858}
 button{border:0;border-radius:9px;background:#057664;color:white;padding:10px 15px;font-weight:600}
 button:hover{filter:brightness(.92)}button:disabled{background:#dbe3ea;color:#617389;cursor:default}
-#start,#retry,#exploreStart{width:100%;margin-top:12px}input{accent-color:#057664}
+#start,#retry,#exploreStart{width:100%;margin-top:12px}
 #package{width:100%;padding:10px;margin:5px 0;border:1px solid #9aaec0;border-radius:7px;font:14px ui-monospace,monospace}
 #package:focus{outline:2px solid #057664}
 #stop:enabled{color:#963714;background:#fff3e6}
@@ -46,7 +46,8 @@ label{display:flex;align-items:baseline;gap:6px;margin-top:12px}
 #history button{display:block;text-align:left;width:100%;color:inherit;background:white;padding:11px 9px;font-weight:500;border:1px solid transparent}
 #history button[aria-current=true]{background:#effaf6;border-color:#90d8c8}
 #history small{display:block}#history span{float:right}
-#notice,#issue{color:#a3411b;background:#fff3e6;padding:10px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+#blocker,#notice,#issue{color:#a3411b;background:#fff3e6;padding:10px;border-radius:8px;margin-top:12px;overflow-wrap:anywhere}
+#showBlocker{background:transparent;color:inherit;padding:6px 0 0;text-decoration:underline}
 :empty:is(#notice,#issue){display:none}
 #state{margin-left:auto}#summary{color:#475873;overflow-wrap:anywhere}
 .meters{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin:20px 0}
@@ -64,13 +65,13 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 #exports a{background:#eaf6f3;border-radius:7px;padding:6px 10px;text-decoration:none}
 #frames{max-height:230px;overflow:auto}#frames a{margin-left:15px}
 @media(max-width:800px){main{display:block}header small{display:none}section{padding:15px}th,td{padding:7px 4px}#history{max-height:150px}.meters{gap:8px}.meters div{padding:8px}body{font-size:13px}}
-#scope,#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
+#reviewStatus{padding:10px;border-radius:8px;background:#edf5ff;color:#234b75}
 #review{overflow-wrap:anywhere}#review p{white-space:pre-wrap}
 #reviewMeta{font-size:13px;margin-top:8px}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.6　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.15　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
 <button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
 <button id="exploreMode" aria-pressed="false">通用探索</button>
@@ -82,25 +83,23 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <div id="pairedForm">
 <span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
-<p>在原工作台设备上依次执行首轮和独立复测。每轮新装测试应用，创建分身并读写随机标记，结束时仅删除本轮分身、卸载本轮安装的测试应用并核对还原。</p>
-<p>本机会保存界面截图与 XML，可能包含隐私。运行期间请勿操作设备。清理未确认时请先人工核查。</p>
-<label><input type="checkbox" id="consent" autocomplete="off">我有设备授权，并同意上述操作与本机采集范围</label>
-<p id="scope"></p>
-<label><input type="checkbox" id="deputyConsent" autocomplete="off" disabled>仅为本次新任务授权一次 DeepSeek 付费复核（可选）</label>
-<button id="start" disabled>开始配对测试</button>
+<p id="pairScope">在已授权的绑定设备上执行首轮和独立复测。每轮临时安装测试应用，创建分身并读写随机标记。结束后仅清理本轮分身和测试应用。</p>
+<p id="pairCapture">截图和界面 XML 仅保存在本机，可能含隐私信息。测试期间请勿操作设备，清理未确认时请人工核查。</p>
+<button id="start" aria-describedby="pairScope pairCapture" disabled>开始配对测试</button>
 </div>
 <div id="exploreForm" hidden>
 <span class="tag">只读导航 · 本机设备</span>
 <h2 style="margin-top:10px">探索已安装的应用</h2>
-<p>工作台会启动应用，访问可识别的入口，滚动、返回并用新会话复测。跳过登录、支付、发送、数据修改及用途不明的操作。</p>
+<p id="exploreScope">在绑定设备上只读探索并独立复测。跳过登录、授权、支付、发送和数据修改。</p>
 <label for="package"><b>Android 应用包名</b></label>
 <input id="package" maxlength="255" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="填写完整包名" aria-describedby="packageHint">
 <small id="packageHint">包名通常由英文单词和点号组成，可从应用详情中查找。</small>
-<p style="margin-top:14px">截图和 XML 仅保存在本机，可能包含私密内容。运行期间请勿操作设备。本次不调用模型。</p>
-<label><input type="checkbox" id="exploreConsent" autocomplete="off">我有设备与应用授权，同意本次只读导航、复测和本机采集</label>
-<button id="exploreStart" disabled>开始探索</button>
+<p id="exploreCapture" style="margin-top:14px">截图和 XML 仅保存在本机，可能含隐私信息。运行期间请勿操作设备。</p>
+<button id="exploreStart" aria-describedby="exploreScope exploreCapture" disabled>开始探索</button>
 </div>
 <button id="retry" hidden disabled>重试当前排队任务</button>
+<div id="blocker" hidden><div id="blockReason" role="status"></div>
+<button id="showBlocker" hidden>查看受阻来源</button></div>
 <div id="notice" role="alert"></div>
 </section>
 <section><h2>任务历史</h2><p id="historyHint"></p><div id="history"></div></section>
@@ -126,15 +125,25 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 </div>
 <table><thead><tr><th>ID</th><th>核验步骤</th><th>首轮</th><th>复测</th></tr></thead><tbody id="steps"></tbody></table>
 </div>
+<details id="runSummary" hidden><summary>单任务指标与问题</summary>
+<div id="summaryRows"></div>
+<p>仅汇总本次记录，未知值在 JSON 中为 null。运行耗时不含排队和模型复核。受阻不计为缺陷，清单不能替代原件核验。</p>
+<button id="downloadSummary">下载脱敏问题与指标 JSON</button>
+</details>
 <details><summary>任务与构建信息</summary><div id="meta"></div></details>
 </section>
-<section id="review">
+<section id="review" hidden>
 <div class="row"><h2>DeepSeek 协作复核</h2><div id="receipt"></div></div>
 <p>仅供人工核对。模型意见不触发设备操作或更改验收结果。Mac 使用官方客户端的只读模式，若记录到工具事件则拒收。</p>
 <div id="reviewStatus" role="status"></div><div id="analysis"></div>
 <details id="reviewDetails"><summary>调用与返回记录</summary><div id="reviewMeta"></div></details>
 </section>
 <section><h2>报告与证据</h2><div id="exports"></div>
+<div id="localExport" hidden>
+<p>报告可能包含应用信息和截图，请妥善保管。</p>
+<button id="saveBundle">保存四份文件到本机（ZIP）</button>
+<p id="exportStatus" role="status" style="overflow-wrap:anywhere"></p>
+</div>
 <details><summary id="frameTitle"></summary><div id="frames"></div></details>
 </section>
 </div>
@@ -147,38 +156,61 @@ Object.assign(labels,{completed:'导航复测达标',insufficient:'导航证据�
 const label=s=>Object.hasOwn(labels,s)?labels[s]:s||'—'
 const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el}
 let deepseek=false,tasks=[],selected='',active='',posting=false,online=false,epoch=0,last='',stopping=''
+let blocker=null,saving=false
+const exportMessages=new Map()
 let exploring=location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
 const packageName=()=>$('package').value.trim()
 const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
-function clearConsent(){
- for(const id of ['consent','deputyConsent','exploreConsent'])$(id).checked=false
-}
 function switchMode(next){
  if(posting||exploring===next)return
  exploring=next
- clearConsent()
  $('notice').textContent=''
  window.history.replaceState(null,'',exploring?'#explore':'/')
  selected=''
  render()
 }
+function blockingTask(){
+ return tasks.find(t=>t.key===(active||blocker?.key)&&(active||t.profile===blocker?.profile))
+}
+$('showBlocker').onclick=()=>{
+ const t=blockingTask()
+ if(posting||!online||!t)return
+ switchMode(t.profile==='explore')
+ selected=t.key
+ $('notice').textContent=''
+ render()
+ $('history').querySelector('[aria-current=true]')?.focus()
+}
 function controls(){
  const t=visible().find(t=>t.key===selected)
- const current=tasks.find(t=>t.key===active)
- const busy=!!active||posting||!online
+ $('saveBundle').disabled=saving||posting||!online||!!active||blocker?.reason==='running'||t?.artifacts?.length!==3
+ const current=blockingTask()
+ const busy=!!active||!!blocker||posting||!online
+ const profile=current?.profile||blocker?.profile
+ const kind=profile==='explore'?'通用探索':profile==='paired'?'Clone App 双轮':'历史任务'
+ const reasons={running:'任务尚未结束，请核对执行状态。',cleanup:'会话清理未确认，请人工核查。',restore:'设备还原未确认，请人工核查。',unknown:'无法确认队列状态，请检查本机任务记录。'}
+ $('blocker').hidden=!online||(!blocker&&!active)
+ $('showBlocker').hidden=!current
+ $('showBlocker').disabled=posting||!online
+ $('showBlocker').textContent=active?'查看当前任务':'查看阻塞任务'
+ $('blockReason').textContent=active?'请等待当前任务结束。':blocker?
+   [kind,blocker.key,reasons[blocker.reason]].filter(Boolean).join(' · '):''
  $('pairedMode').disabled=$('exploreMode').disabled=posting
  $('package').disabled=posting
- $('consent').disabled=$('exploreConsent').disabled=posting
  const queued=tasks.filter(item=>item.status==='queued').length
  $('queueStatus').textContent=!online?'等待本机连接':active?
-   '队列运行中 · '+(current?.profile==='explore'?'通用探索':'Clone App 双轮')+' · '+active:
+   '队列运行中 · '+kind+' · '+active:
+   blocker?'队列受阻 · '+kind:
    queued?queued+' 项等待手动重试':'本机队列空闲'
  $('retry').hidden=!t?.retryable
- $('deputyConsent').disabled=exploring||!deepseek||busy
- $('retry').textContent=exploring?'重试选中的探索任务':t?.review_consent&&deepseek?'重试排队任务（沿用付费复核授权）':'重试排队任务（不复核）'
- $('start').disabled=exploring||busy||!$('consent').checked
- $('exploreStart').disabled=!exploring||busy||!validPackage()||!$('exploreConsent').checked
+ $('retry').textContent=exploring?'重试选中的探索任务':'重试选中的配对任务'
+ $('start').disabled=exploring||busy
+ $('start').textContent=posting?'正在提交…':!online?'等待本机连接':active?
+   (current?.profile==='explore'?'通用探索进行中':'配对任务进行中'):'开始配对测试'
+ $('exploreStart').disabled=!exploring||busy||!validPackage()
+ $('exploreStart').textContent=posting?'正在提交…':!online?'等待本机连接':active?
+   (current?.profile==='explore'?'探索进行中':'配对任务进行中'):'开始探索'
  $('retry').disabled=!t?.retryable||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
  if(t?.retryable&&exploring)$('exploreStart').disabled=true
  $('stop').hidden=!(exploring&&t&&active===t.key&&t.status==='running'&&!t.checking)
@@ -188,7 +220,7 @@ function controls(){
 }
 function renderExplore(t,p){
  const stats=[['已见页面','pages'],['页面状态','states'],['发现入口','entries'],['最深层级','depth'],
-   ['探索动作','actions'],['复测一致','matched'],['复测失败','failed'],['未覆盖','uncovered']]
+   ['探索动作','actions'],['复测一致','matched'],['复测差异','failed'],['未覆盖','uncovered']]
  $('stats').replaceChildren(...stats.map(([title,key])=>{
    const box=node('div',title)
    box.append(node('b',p[key]??'—'))
@@ -197,16 +229,32 @@ function renderExplore(t,p){
  }))
  $('end').textContent=p.end&&p.end!==t.error?'探索结束原因　'+p.end:''
 }
+function renderSummary(report){
+ $('runSummary').hidden=!report
+ $('summaryRows').replaceChildren(...Object.entries(report||{}).map(([title,fields])=>{
+   const row=node('p','')
+   row.append(node('b',title+'　'),Object.entries(fields).map(([k,v])=>k+' '+(v??'未知')).join(' · '))
+   return row
+ }))
+ $('downloadSummary').onclick=report?()=>{
+   const link=node('a','')
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}))
+   link.download='run-summary.json'
+   link.click()
+   setTimeout(()=>URL.revokeObjectURL(link.href),1000)
+ }:null
+}
 function render(){
  const rows=visible()
  if(!rows.some(t=>t.key===selected))selected=rows.find(t=>t.key===active)?.key||rows[0]?.key||''
  controls()
- const signature=JSON.stringify([rows,selected,deepseek,exploring])
+ const signature=JSON.stringify([rows,selected,deepseek,exploring,blocker,active])
  if(last===signature)return
  const t=rows.find(t=>t.key===selected)||{}
  $('pairedMode').setAttribute('aria-pressed',!exploring)
  $('exploreMode').setAttribute('aria-pressed',exploring)
- $('pairedForm').hidden=$('pairedProgress').hidden=$('review').hidden=exploring
+ $('pairedForm').hidden=$('pairedProgress').hidden=exploring
+ $('review').hidden=exploring||!t.key
  $('exploreForm').hidden=$('exploreProgress').hidden=!exploring
  $('heading').textContent=exploring?'探索进度':'链路进度'
  $('historyHint').textContent=exploring?'只显示本机通用探索任务。':'仅展示本机配对任务，成绩按单次任务计算。'
@@ -216,7 +264,7 @@ function render(){
    if(exploring)button.append(node('small',item.package))
    button.append(node('small',item.queued?new Date(item.queued/1e6).toLocaleString('zh-CN'):''))
    button.setAttribute('aria-current',item===t)
-   button.onclick=()=>{if(!posting){selected=item.key;clearConsent();$('notice').textContent='';render()}}
+   button.onclick=()=>{if(!posting){selected=item.key;$('notice').textContent='';render()}}
    return button
  }))
  if(!rows.length)$('history').textContent='暂无任务'
@@ -226,14 +274,15 @@ function render(){
  $('target').hidden=!exploring||!t.package
  $('target').textContent=t.package||''
  $('summary').textContent=t.key?[t.key,(t.phase||p.stage)?label(t.phase||p.stage):'',p.step||'',(p.frames??t.frames?.length??0)+' 帧',
-   exploring?'':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
-   t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
+   exploring?'':t.reconciled?'事后还原已核验':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
+   t.reconciled?'原会话清理未确认':t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
    '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
-   exploring?'填写已安装应用的包名，确认授权后开始探索。':'确认操作范围后即可开始测试'
- const retryTip=exploring?'核对前序任务已结束，输入选中任务的同一包名并确认授权后重试。':'请先确认前序任务已完成，再手动重试。'
+   blocker||active?'请先核对前序任务。':exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
+ const retryTip=exploring?'核对前序任务已结束，输入与选中任务相同的包名后重试。':'请先确认前序任务已完成，再手动重试。'
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
-   !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?(t.activation_only?'本次首步受阻，独立核查仅有唤醒动作。未安装、未写入，不计通过。':'尚未确认安全还原，请人工核查。'):''].filter(Boolean).join(' ')
+   !['queued','running'].includes(t.status)&&(t.restored===false||t.cleanup==='unknown')?(t.reconciled?'原任务受阻。后续独立还原已核验，不计通过。':t.activation_only?'本次首步受阻，独立核查仅有唤醒动作。未安装、未写入，不计通过。':'尚未确认安全还原，请人工核查。'):''].filter(Boolean).join(' ')
+ renderSummary(t.run_summary)
  if(exploring)renderExplore(t,p)
  const stages=['first','replay']
  for(const stage of stages){
@@ -262,9 +311,6 @@ function render(){
    else{a.target='_blank';a.rel='noopener'}
    return a
  }
- $('scope').textContent=deepseek
-   ?'勾选后，新任务结束并释放设备锁时调用一次 DeepSeek。即使测试受阻或失败也可能产生费用。不勾选可单独运行测试。重试仅沿用原授权。仅发送匿名事实（步骤序号、两轮状态、原因类别和统计计数），不发送截图或 XML。未授权的历史任务不会补发。'
-   :'DeepSeek 协作已关闭。本次运行不发送复核请求。'
  const d=t.deputy||{},result=d.result||{}
  const states={pending:'待复核',running:'复核中',completed:'已返回',blocked:'复核受阻',unknown:'调用结果未知',invalid:'回执无效'}
  const waiting=t.review_consent&&deepseek&&(t.active||['queued','running'].includes(t.status))
@@ -289,6 +335,15 @@ function render(){
  $('exports').replaceChildren(...files.map(name=>link(name,'↓ '+(descriptions[name]?descriptions[name]+' · ':'')+name,true)))
  if(files.includes('report.html'))$('exports').prepend(link('report.html','查看报告 ↗'))
  if(!files.length)$('exports').textContent='任务生成报告后可在此查看和下载。'
+ const finished=exploring&&t.run_summary&&t.ended&&!t.checking
+ $('localExport').hidden=!finished
+ if(finished){
+   const view=link('run-summary.json','查看脱敏摘要 · run-summary.json ↗')
+   view.id='viewSummary'
+   $('exports').append(view)
+   $('exportStatus').textContent=files.length!==3?'三份原报告不齐，暂无法打包。':
+     exportMessages.get(t.key)||'包含测试报告、功能需求表、复测用例和脱敏摘要。'
+ }
  $('frameTitle').textContent='配套截图与界面结构（'+(t.frames||[]).length+'）'
  $('frames').replaceChildren(...(t.frames||[]).map(stem=>{
    const row=node('div',stem)
@@ -307,7 +362,7 @@ async function refresh(){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(request!==epoch)return
-   deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;online=true
+   deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;blocker=data.blocker||null;online=true
    if(stopping!==active)stopping=''
    render()
    $('live').textContent='● 本机在线'
@@ -317,20 +372,38 @@ async function refresh(){
    online=false;controls();$('live').textContent='连接中断 · 数据可能过期'
  }
 }
+$('saveBundle').onclick=async()=>{
+ if($('saveBundle').disabled)return
+ const key=selected
+ saving=true
+ controls()
+ function show(message){
+   exportMessages.set(key,message)
+   if(selected===key)$('exportStatus').textContent=message
+ }
+ show('正在核对并保存…')
+ try{
+   const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
+   const response=await fetch('/api/export/'+key,{method:'POST',headers})
+   if(!response.ok)throw Error()
+   show('已保存。请在访达中打开工作台数据目录（含 device.lock），双击解压 '+(await response.json()).path)
+ }catch{
+   show('未确认保存。请检查本机连接、任务状态、报告完整性和保存位置。已有文件不会被覆盖。')
+ }finally{
+   saving=false
+   controls()
+ }
+}
 async function submit(path){
- if(posting||!online)return
+ if(posting||!online||((active||blocker)&&!path.startsWith('/api/stop/')))return
  posting=true;epoch++;controls();$('notice').textContent=''
  try{
    const headers={'X-Console-Token':document.querySelector('meta[name=token]').content}
    const options={method:'POST',headers}
    if(path==='/api/explore'){
      headers['Content-Type']='application/json'
-     options.body=JSON.stringify({package:packageName(),consent:$('exploreConsent').checked})
-   }else if(path==='/api/start'){
-     headers['Content-Type']='application/json'
-     options.body=JSON.stringify({deputyConsent:deepseek&&$('deputyConsent').checked})
+     options.body=JSON.stringify({package:packageName()})
    }
-   clearConsent()
    const res=await fetch(path,options)
    const data=await res.json()
    if(res.ok){
@@ -342,16 +415,13 @@ async function submit(path){
  await refresh()
  posting=false;controls()
 }
-clearConsent()
 $('pairedMode').onclick=()=>switchMode(false)
 $('exploreMode').onclick=()=>switchMode(true)
-$('package').oninput=()=>{clearConsent();controls()}
-$('exploreConsent').onchange=controls
-$('exploreStart').onclick=()=>submit('/api/explore')
+$('package').oninput=controls
+$('exploreStart').onclick=e=>{if(!$('exploreStart').disabled&&!(e?.detail>1))submit('/api/explore')}
 $('stop').onclick=()=>submit('/api/stop/'+selected)
-$('consent').onchange=controls
-$('start').onclick=()=>submit('/api/start')
-$('retry').onclick=()=>submit('/api/retry/'+selected)
+$('start').onclick=e=>{if(!$('start').disabled&&!(e?.detail>1))submit('/api/start')}
+$('retry').onclick=e=>{if(!$('retry').disabled&&!(e?.detail>1))submit('/api/retry/'+selected)}
 render()
 async function poll(){if(!posting)await refresh();setTimeout(poll,1500)}
 poll()

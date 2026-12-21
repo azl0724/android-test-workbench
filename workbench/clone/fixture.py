@@ -10,11 +10,14 @@ from pathlib import Path
 import re
 import subprocess
 
+from ..blind.common import canonical
 from .lifecycle import Blocked
 from .port import HOST, PROBE, check, one
 
 
 _NUMBER = r'(?:0|[1-9][0-9]*)'
+_BASE_APK = (r'/data/app/(?:~~[A-Za-z0-9_=-]+/)?' + re.escape(PROBE)
+             + r'-[A-Za-z0-9_=-]+/base\.apk')
 
 
 def _timestamp(raw):
@@ -74,6 +77,33 @@ def package_identity(package, current, listing, dump):
           and [x.strip() for x in block if x.strip().startswith('versionName=')] == ['versionName=1.0'],
           '夹具多用户或版本冲突')
     return uid, _timestamp(one(stamps))
+
+
+def installation_sha256(apk_sha256, user, host_uid, uid, path, stamp):
+    """Bind the two verified package reads without persisting the raw path or time."""
+    check(isinstance(apk_sha256, str) and re.fullmatch('[0-9a-f]{64}', apk_sha256)
+          and isinstance(user, str) and re.fullmatch(_NUMBER, user)
+          and all(type(n) is int and n > 0 and str(n // 100000) == user for n in (host_uid, uid))
+          and host_uid != uid and isinstance(path, str) and re.fullmatch(_BASE_APK, path)
+          and type(stamp) is datetime and stamp.tzinfo is None and not stamp.microsecond,
+          '夹具安装身份不完整')
+    fields = dict(package=PROBE, apk_sha256=apk_sha256, user=user, host_uid=host_uid,
+                  uid=uid, path=path, firstInstallTime=stamp.isoformat(sep=' '))
+    return sha256(canonical(fields)).hexdigest()
+
+
+def matches_installation(receipt, apk_sha256, user, host_uid, uid, path, stamp):
+    """Compare evidence only. A receipt cannot establish ownership or allow removal."""
+    try:
+        digest = installation_sha256(apk_sha256, user, host_uid, uid, path, stamp)
+    except Blocked:
+        return False
+    return (isinstance(receipt, dict) and receipt.get('sha256') == apk_sha256
+            and receipt.get('absent_before') is True and receipt.get('installed') is True
+            and receipt.get('uid_verified') is True
+            and type(receipt.get('host_uid')) is int and receipt['host_uid'] == host_uid
+            and type(receipt.get('uid')) is int and receipt['uid'] == uid
+            and receipt.get('installation_sha256') == digest)
 
 
 class Fixture:
@@ -147,8 +177,7 @@ class Fixture:
         location = self._shell('pm', 'path', '--user', self._user, PROBE)
         check(location.startswith('package:'), '夹具位置回执无效')
         path = location[len('package:'):]
-        check(re.fullmatch(r'/data/app/(?:~~[A-Za-z0-9_=-]+/)?' + re.escape(PROBE)
-                           + r'-[A-Za-z0-9_=-]+/base\.apk', path), '夹具安装位置未确认')
+        check(re.fullmatch(_BASE_APK, path), '夹具安装位置未确认')
         check(self._shell('sha256sum', path) == self._digest + '  ' + path,
               '已安装夹具与构建摘要不符')
         component = self._shell('cmd', 'package', 'resolve-activity', '--brief', '--user',
@@ -175,16 +204,19 @@ class Fixture:
         check(self._shell('pm', 'install', '-R', '--user', self._user, '-S', str(len(apk)),
                           data=apk) == 'Success', '夹具安装未确认')
         end = self._clock()
-        self._identity = self._installed()
-        check(start <= self._identity[2] <= end and self._installed() == self._identity, '安装复核不一致')
-        self.receipt.update(uid=self._identity[0], uid_verified=True, installed=True)
+        identity = self._installed()
+        check(start <= identity[2] <= end and self._installed() == identity, '安装复核不一致')
+        digest = installation_sha256(self._digest, self._user, self._host, *identity)
+        self._identity = identity
+        self.receipt.update(uid=identity[0], uid_verified=True, installed=True, installation_sha256=digest)
         self.owned = True
         self.uncertain = False
 
     def check(self):
         check(self.owned and not self.uncertain, '未确认本轮夹具归属')
         self.uncertain = True
-        check(self._installed() == self._identity, '本轮夹具身份已变化')
+        check(self._installed() == self._identity and matches_installation(
+            self.receipt, self._digest, self._user, self._host, *self._identity), '本轮夹具身份已变化')
         self.uncertain = False
 
     def remove(self):

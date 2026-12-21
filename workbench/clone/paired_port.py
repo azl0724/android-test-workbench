@@ -1,20 +1,171 @@
 """Single-use paired Clone App 4.1.0 adapter. No standalone device entry point."""
 from hashlib import sha256
+import os
 import re
 from unicodedata import normalize
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
-from ..blind.device import W3C, xpath_value
-from ..blind.screen import AUTH
+from ..blind.device import RemoteError, W3C, xpath_value
+from ..blind.screen import AUTH, interpret
 from . import controls, picker_scan
 from .lifecycle import Blocked, OPS
-from .port import (ADD, HOST, LABEL, NAME, PROBE, Port, _fixture_identity, by_id, check, one,
+from .port import (ADD, HAZARD, HOST, LABEL, NAME, PROBE, Port, _fixture_identity, by_id, check, one,
                    picker, probe)
 
 H = HOST + ':id/'
 P = PROBE + ':id/'
 DEFAULTS = (LABEL, LABEL + '(1)')
+
+
+def _foreground_timeout(error, serial):
+    # Match only the complete diagnostic from the bound driver. rpc() retains
+    # 420 message characters. A diagnostic at that boundary may be truncated.
+    if not isinstance(error, RemoteError) or not error.complete_unknown_error:
+        return False
+    adb = os.environ.get('AT01_ADB', '')
+    if (not os.path.isabs(adb) or os.path.basename(adb) != 'adb'
+            or not isinstance(serial, str) or not re.fullmatch(r'[a-zA-Z0-9._-]+(?::[0-9]+)?', serial)):
+        return False
+    # The driver formats its command from the SDK, while the host binding
+    # uses AT01_ADB. Build the expected string from our own inputs only.
+    sdk = os.environ.get('ANDROID_HOME', '')
+    if (sdk != os.environ.get('ANDROID_SDK_ROOT', '')
+            or (sdk and (not os.path.isabs(sdk) or os.path.normpath(sdk) != sdk))):
+        return False
+    # mac_start verifies both executables separately. They need not be the
+    # same inode, and their paths are not interchangeable in diagnostics.
+    executable = os.path.join(sdk, 'platform-tools', 'adb') if sdk else adb
+    selector = serial.replace(':', r'\:')
+    message = ("Could not retrieve the currently focused package and activity. "
+               "Original error: Error executing adbExec. Original error: "
+               f"'Command '{executable} -P 5037 -s {selector} shell dumpsys window displays' "
+               "timed out after 20000ms'. Try to increase the 20000ms adb execution "
+               "timeout represented by 'adbExecTimeout' capability")
+    return len(message) < 420 and str(error) == '500 unknown error: ' + message
+
+
+def _picker_reference(entry, scanned, inventory):
+    # Only a separately attested, stable first-round viewport can authorize a read.
+    if (isinstance(inventory, picker_scan._HeadedList)
+            and picker_scan._shape(ET.fromstring(entry), set()) ==
+            picker_scan._shape(ET.fromstring(scanned), set())):
+        return scanned
+
+
+def _check_window(raw):
+    tree = ET.fromstring(raw)
+    check(tree.tag == 'hierarchy' and all(
+        n.get('package') in (None, '', HOST, PROBE) and n.get('password') != 'true'
+        for n in tree.iter() if n.get('displayed') != 'false'), '外部窗口或密码提示')
+
+
+def _window(tree):
+    ids = {n.get('window-id') for n in tree.iter() if n is not tree}
+    check(len(ids) == 1 and next(iter(ids)) and tree.tag == 'hierarchy'
+          and tree.get('displayed') != 'false' and tree.get('package') in (None, '', HOST)
+          and all(n.get('package') == HOST and n.get('displayed') == 'true'
+                  for n in tree.iter() if n is not tree), '选择页窗口归属或可见性不明')
+    return ids.pop()
+
+
+# This phrase describes a read of installed apps, never an install action.
+# Only the isolated, non-interactive status below the toolbar can use it.
+_READING_INSTALLED = re.compile(
+    r'(?:正在)?(?:加载|读取|扫描|查找|查询|检索|列出|初始化)(?:本机|手机上|设备上)?'
+    r'已安装的?(?:应用程序|应用|软件)(?:列表)?(?:中)?(?:[, ]*请稍[候等])?[.。…]{0,6}')
+
+
+def _picker_title(ns, prior):
+    # The loading layout can size the title differently. Only its right edge
+    # can move. Both variants must fit beside the same back icon in the bar.
+    left, top, right, bottom = picker_scan._bounds(ns[7])
+    bx, by, br, bb = picker_scan._bounds(ns[8])
+    x, y, r, b = picker_scan._bounds(ns[9])
+    x0, y0, r0, b0 = picker_scan._bounds(prior[9])
+    check((x, y, b) == (x0, y0, b0) and left <= bx and br <= x
+          and max(r, r0) <= right and top <= min(by, y) and max(bb, b) <= bottom,
+          '选择页标题未在同一顶栏内或与返回图标重叠')
+
+
+def _loading_picker(raw, reference):
+    """Recognize only the non-interactive placeholder under the same picker toolbar."""
+    view = interpret(raw, HOST, HOST)
+    check(reference and not view.barrier and not view.notice, '缺少首轮选择页对照或存在风险')
+    root, full = ET.fromstring(raw), ET.fromstring(reference)
+    window = _window(root)
+    _window(full)
+    ns, prior = list(root.iter()), list(full.iter())
+
+    def structure(tree):
+        items = list(tree.iter())
+        parent = {child: i for i, node in enumerate(items) for child in node}
+        return [(parent[n], n.get('class')) for n in items[1:]]
+
+    shape = [(i, 'android.widget.' + c) for i, c in (
+        (0, 'FrameLayout'), (1, 'LinearLayout'), (2, 'FrameLayout'),
+        (3, 'LinearLayout'), (4, 'FrameLayout'), (5, 'LinearLayout'),
+        (6, 'LinearLayout'), (7, 'ImageView'), (7, 'TextView'),
+        (6, 'LinearLayout'), (10, 'ImageView'), (10, 'TextView'))]
+    check(structure(root) == shape and structure(full)[:9] == shape[:9]
+          and all(a.tag == b.tag and all(a.get(k) == b.get(k) for k in
+                  (*controls.FIELDS, 'enabled', 'clickable'))
+                  for a, b in zip(ns[:10], prior[:10]))
+          and all(a.get('bounds') == b.get('bounds') for a, b in zip(ns[:9], prior[:9])),
+          '选择页标题栏或占位层级不符')
+    back, title, label = ns[8], ns[9], ns[12]
+    status = normalize('NFKC', label.get('text', ''))
+    reading = (_READING_INSTALLED.fullmatch(status) is not None
+               and (status.startswith('正在') or status.rstrip('.。').endswith(('中', '请稍等', '请稍候'))
+                    or status.endswith(('..', '。。'))))
+    if reading:
+        _picker_title(ns, prior)
+    else:
+        check(title.get('bounds') == prior[9].get('bounds'), '缺少可核实的加载状态或标题范围不同')
+    check(title.get('text') == '选择应用程序'
+          and [n for n in ns if n.get('text')] == [title, label]
+          and [n for n in ns if n.get('content-desc')] == [back]
+          and [n for n in ns if n.get('clickable') == 'true'] == [back]
+          and re.search(r'返回|向上导航|\b(?:back|navigate up)\b', controls._words(back), re.I)
+          and label.get('text').strip() and label.get('text').isprintable(),
+          '选择页标题、返回或占位标签不符')
+    for i, n in enumerate(ns[1:], 1):
+        words = normalize('NFKC', controls._words(n))
+        if i > 9:
+            identifier = normalize('NFKC', n.get('resource-id', '').rsplit('/', 1)[-1]).casefold()
+            check(all(n.get(k, 'false') == 'false' for k in ('focusable', 'accessibility-focused'))
+                  and not re.search(r'access|request|install|download|permission|grant|allow|accept|'
+                                    r'click|button|confirm|retry|continue|dialog|popup|支付|下载|请求|许可',
+                                    identifier), '加载提示可能需要交互')
+        denied = controls.DENY.findall(words)
+        check(n.tag in ('node', n.get('class')) and n.get('enabled') == 'true'
+              and n.get('clickable') in ('true', 'false')
+              and all(n.get(k, 'false') == 'false' for k in (
+                  'password', 'long-clickable', 'scrollable', 'checkable', 'checked', 'editable',
+                  'context-clickable', 'dismissable', 'text-entry-key', 'showing-hint',
+                  'focused', 'selected', 'content-invalid', 'can-open-popup'))
+              and not any(n.get(k) for k in ('hint', 'tooltip-text', 'state-description', 'error'))
+              and n.get('resource-id') not in (ADD, NAME, H+'indexableLayout', H+'ll_his_list')
+              and not any(rule.search(words) for rule in (AUTH, HAZARD, controls.DESTRUCTIVE))
+              and (not denied or (n is label and reading and denied == ['安装']))
+              and (i <= 9 or not re.search(r'点击|重试|返回|失败|错误|异常|打开|设置|没有可选|'
+                                            r'\b(?:btn|button|retry|atw|error|continue|proceed)\b', words, re.I))
+              and not re.search(r'确定|确认|取消|拒绝|警告|弹窗|对话框|隐私|协议|开启|继续|广告|'
+                                r'\b(?:dialog|popup|overlay|alert|cancel|confirm|permission|ok|accept)\b',
+                                words, re.I), '占位页存在其他提示或操作')
+    return window
+
+
+def _confirm_picker(raw, reference, window):
+    tree = ET.fromstring(raw)
+    check(_window(tree) == window and picker_scan._shape(tree, {'window-id'}) ==
+          picker_scan._shape(ET.fromstring(reference), {'window-id'}), '复查选择页窗口或完整列表变化')
+
+
+def _no_nested_retry():
+    # Phone.observe calls retry_guard inside its transport exception handler.
+    # Propagate the original error instead of starting another observation.
+    raise
 
 
 def _key(value):
@@ -210,6 +361,7 @@ class PairedPort(Port):
     def __init__(self, phone, capture, fixture):
         super().__init__(phone, capture)
         self.fixture = fixture
+        self.note_install = None
         self.witnesses = {}
         self.picker_proofs = []
         self.inventory = self.original = self.clone_name = None
@@ -219,26 +371,55 @@ class PairedPort(Port):
         self._empty_at_launch = False
         self._processes = set()
         self._reopened = None
+        self._picker_confirmation = None
 
     def _mark(self, key):
         self.witnesses[key] = self.proof.copy()
 
     def _sample(self, package=HOST):
         ns = super()._sample(package)
-        tree = ET.fromstring(self.view.xml)
-        check(tree.tag == 'hierarchy' and all(
-            n.get('package') in (None, '', HOST, PROBE) and n.get('password') != 'true'
-            for n in tree.iter() if n.get('displayed') != 'false'), '外部窗口或密码提示')
+        _check_window(self.view.xml)
         if package == PROBE:
             check(all(n.get('package') == PROBE for n in ns), '原应用窗口不独立')
         elif not any(n.get('resource-id', '').startswith(P) for n in ns):
             check(not self.view.barrier and all(n.get('package') == HOST for n in ns),
                   '页面存在风险或其他窗口')
+        if self._picker_confirmation:
+            _confirm_picker(self.view.xml, *self._picker_confirmation)
         return ns
 
-    def _fresh(self):
-        check(self.view.front == self.phone.front() and self.phone.source() == self.view.xml
-              and self.phone.front() == self.view.front, '动作前页面变化')
+    def _fresh(self, *, front=None):
+        front = front or self.phone.front
+        check(self.view.front == front() and self.phone.source() == self.view.xml
+              and front() == self.view.front, '动作前页面变化')
+
+    def _before_saved_return(self):
+        """Retry only a completed foreground timeout before L08 is dispatched."""
+        class ForegroundTimeout(Exception):
+            pass
+
+        def foreground():
+            try:
+                return self.phone.front()
+            except RemoteError as exc:
+                # A connection failure or unknown session isn't a completed
+                # server-side timeout. No raw diagnostic is added to evidence.
+                if _foreground_timeout(exc, self.phone.serial):
+                    raise ForegroundTimeout from None
+                raise
+
+        try:
+            self._fresh(front=foreground)
+        except ForegroundTimeout:
+            self._mark('return_recheck')
+            self.phone.guard()
+            # A reading made before the timeout cannot authorize Back.
+            # Re-establish ownership and repeat both checks around a new XML.
+            self.fixture.check()
+            try:
+                self._fresh(front=foreground)
+            except ForegroundTimeout:
+                raise Blocked('返回前两次前台查询超时，未发送返回动作') from None
 
     def _activate(self, package):
         self._fresh()
@@ -246,7 +427,10 @@ class PairedPort(Port):
 
     def _return(self):
         check(self.view.front == HOST, '返回前台错误')
-        self._fresh()
+        if getattr(self, 'op', None) == 'back' and self._owned and self._saved:
+            self._before_saved_return()
+        else:
+            self._fresh()
         self.phone.action('back', '/back', {})
         self._sample()
 
@@ -297,6 +481,21 @@ class PairedPort(Port):
     def _add(self):
         check(home(self.ns) == self.inventory, '首页清单变化')
         self._act(by_id(self.ns, ADD))
+        if (self.op == 'home' and self.required_baseline is not None
+                and not any(n.get('class', '').endswith(('RecyclerView', 'EditText')) for n in self.ns)):
+            check(self.required_baseline[0] == self.inventory
+                  and self.required_baseline[2] == self.initial_tasks
+                  and 'baseline_loading' not in self.witnesses, '复测基线变化或已复查')
+            reference = getattr(self.capture, 'first_picker', None)
+            window = _loading_picker(self.view.xml, reference)
+            self._mark('baseline_loading')
+            self._picker_confirmation = reference, window
+            guard = self.phone.retry_guard
+            try:
+                self.phone.retry_guard = _no_nested_retry
+                self._sample()
+            finally:
+                self.phone.retry_guard = guard
         picker(self.ns)
 
     def _baseline(self):
@@ -307,14 +506,24 @@ class PairedPort(Port):
         self._mark('initial_tasks')
         check(set(self.initial_tasks) <= set(self.inventory), '存在来源不明的既有任务')
         check(self._leave_tasks() == self.inventory, '任务检查后首页变化')
-        self._add()
-        self.before_install = picker_scan.scan(self)
+        self._mark('baseline_add')
+        try:
+            self._add()
+            self._mark('baseline_picker')
+            entry = getattr(self.view, 'xml', None)
+            self.before_install = picker_scan.scan(self)
+        finally:
+            self._picker_confirmation = None
+        if self.required_baseline is None and self.capture is not None:
+            self.capture.first_picker = _picker_reference(entry, self.view.xml, self.before_install)
         check(not any(_key(name).startswith(_key(LABEL)) for name in self.before_install),
               '安装前存在同名候选')
         picker(self.ns)
         self._return()
         check(home(self.ns) == self.inventory, '安装前首页变化')
         self.fixture.install()
+        if self.note_install is not None:
+            self.note_install()
         self.original, marker = self._read_original('original')
         check(marker == 'EMPTY', '原应用非空')
         check(home(self._activate(HOST)) == self.inventory, '安装后首页变化')
@@ -457,8 +666,11 @@ class PairedPort(Port):
 
     def restore_before_create(self):
         """Recover only from recognized views with no attempted create or user input."""
+        # A failed installation checkpoint or unconfirmed first activation
+        # cannot be repaired by launching the probe in the recovery path.
         check(not self.dirty and not self.input_dirty and not self._owned
-              and self.inventory is not None and not self.fixture.uncertain, '无法确认创建前状态')
+              and self.inventory is not None and not self.fixture.uncertain
+              and (not self.fixture.owned or self.original is not None), '无法确认创建前状态')
         self._sample()
         if not any(n.get('resource-id') == ADD for n in self.ns):
             if '克隆' in _texts(self.ns):

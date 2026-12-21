@@ -55,12 +55,45 @@ def signature(data):
 
 @dataclass
 class View:
+    # Leave the dataclass fields, vars(), equality and representation unchanged.
+    # Only live navigation observations have the extra slot.
+    __slots__ = ('__dict__', '__weakref__', '_drift_parts')
+
     page: str
     state: str
     title: str
     choices: list
     barrier: str = ''
     notice: str = ''
+
+    def __getstate__(self):
+        return vars(self).copy()
+
+
+DRIFT_CATEGORIES = ('shape', 'heading', 'control', 'text', 'description', 'policy', 'unknown')
+
+
+def drift_categories(before, after):
+    """Compare ordered state components, never return labels or identifiers.
+
+    A changed component is not necessarily the cause of a transition. Adding
+    a node, for example, also changes the lengths of the per-node vectors.
+    Archived, blocked and non-navigation views lack the full comparison data.
+    """
+    if before.state == after.state:
+        return ()
+    left = getattr(before, '_drift_parts', None)
+    right = getattr(after, '_drift_parts', None)
+    categories = DRIFT_CATEGORIES[:-1]
+    for view, parts in ((before, left), (after, right)):
+        if not (type(parts) is tuple and len(parts) == 2 + len(categories)
+                and all(type(part) is str for part in parts) and parts[0] == view.state):
+            return ('unknown',)
+    # The ordered parent vector also encodes the number of nodes. When
+    # positions no longer line up, do not attribute shifts to per-node fields.
+    aligned = left[1] == right[1]
+    return tuple(label for label, a, b in zip(categories, left[2:], right[2:])
+                 if a != b and (aligned or label in ('shape', 'heading', 'policy'))) or ('unknown',)
 
 
 def label_of(node):
@@ -145,12 +178,17 @@ def navigation_view(xml, package, front):
 
 
 def interpret(xml, package, front, *, navigation=False):
+    return _interpret(xml, package, front, navigation=navigation)
+
+
+def _interpret(xml, package, front, *, navigation, root=None, taps=None):
     base = _screen(xml, package)
     reason = base.barrier or ('前台已离开目标应用' if front != package else '')
     if reason:
         why = ' '.join(x for x in (reason, base.fault, base.attribution) if x)
         return View('', '', base.title, [], why)
-    root = ET.fromstring(xml)
+    if root is None:
+        root = ET.fromstring(xml)
     visible, parents = [], {}
 
     def visit(n):
@@ -188,7 +226,8 @@ def interpret(xml, package, front, *, navigation=False):
         flags = [(*f, n.get('checkable'), n.get('long-clickable')) for n, f in zip(identity, flags)]
         names = [tuple(normalize(n.get(k, '').strip()) for k in ('text', 'content-desc'))
                  if n.get('password') != 'true' else () for n in identity]
-    page = signature([shape, [normalize(h) for h in headings[:1]]])
+    heading = [normalize(h) for h in headings[:1]]
+    page = signature([shape, heading])
     state = signature([page, flags, names])
     combined = ' '.join(labels)
     notice = next((s[:90] for s in labels if NOTICE.search(s)), '')
@@ -260,6 +299,10 @@ def interpret(xml, package, front, *, navigation=False):
                 if not safe or not (attrs or selector.get('child')):
                     reason = '用途不明，未证实为只读导航'
             items.append(dict(kind='back' if is_back else 'tap', label=label, selector=selector, reason=reason))
+            if taps is not None:
+                # Keep the node binding before deduplication. Later reason
+                # updates (including ambiguous locators) affect this same item.
+                taps[n] = items[-1]
         if scroll:
             reason = '不可安全滚动' if n.get('enabled') != 'true' or MUTABLE.search(n.get('class','')) else ''
             if unsafe_parent or n in restricted:
@@ -293,4 +336,104 @@ def interpret(xml, package, front, *, navigation=False):
             policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')),
                            item.get('container'), item['reason']))
         state = signature([state, policy])
-    return View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)
+    view = View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)
+    if navigation:
+        # Split the normalized label pairs without dropping node positions.
+        # Keep no extra raw UI content, even for controls omitted by deduplication.
+        view._drift_parts = (state, signature([row[-1] for row in shape]),
+                             signature(shape), signature(heading), signature(flags),
+                             signature([pair[0] for pair in names]),
+                             signature([pair[1] for pair in names]), signature(policy))
+    return view
+
+
+def _probe_locations(root, taps):
+    """Index actual selector matches, including broader and overlapping locators."""
+    parents, index = {}, {}
+    for node in root.iter():
+        for position, child in enumerate(node):
+            parents[child] = (node, position)
+        if node.get('clickable') != 'true' or node.get('displayed') == 'false':
+            continue
+        # A disabled duplicate also vetoes an identity claim. A disabled
+        # control may itself repeat, but its original policy excludes navigation.
+        for key in ('resource-id', 'class', 'text', 'content-desc'):
+            if node.get(key):
+                index.setdefault((key, node.get(key)), set()).add(node)
+        for child in node.iter():
+            if child is not node:
+                for key in ('text', 'content-desc'):
+                    if child.get(key):
+                        index.setdefault(('child', child.get(key)), set()).add(node)
+
+    locations, regions = {}, {}
+    counts = Counter(item['key'] for item in taps.values())
+    for node, item in taps.items():
+        if item['kind'] != 'tap' or counts[item['key']] != 1:
+            continue
+        selector = item['selector']
+        terms = list(selector['attrs'].items())
+        if 'child' in selector:
+            terms.append(('child', selector['child']))
+        matches = sorted((index.get(term, set()) for term in terms), key=len)
+        if not matches or set.intersection(*matches) != {node}:
+            continue
+        # Bind each physical position to its ancestors and full local tree.
+        # Any enclosing clickable region can affect the child action's safety.
+        cursor = region = node
+        path, ancestors = [], []
+        while cursor in parents:
+            cursor, position = parents[cursor]
+            path.append(position)
+            ancestors.append((cursor.tag, cursor.attrib))
+            if cursor.get('clickable') == 'true':
+                region = cursor
+        # Many clickable children can share a large clickable parent. Keep
+        # one tree per region, even when every child has a distinct locator.
+        if region not in regions:
+            regions[region] = [(n.tag, n.attrib, len(n)) for n in region.iter()]
+        locations[tuple(path)] = (item, ancestors, regions[region])
+    return locations
+
+
+def probe_inventory(sources, package):
+    """Return only counts from independent, in-memory launch probes.
+
+    The caller excludes both sides of every screenshot pair. These readings
+    never supply a frame, a locator, an action precondition or replay evidence.
+    """
+    if (type(sources) not in (list, tuple) or not 2 <= len(sources) <= 5
+            or type(package) is not str or not package.strip()):
+        return None
+    first = None
+    try:
+        for xml in sources:
+            if type(xml) not in (str, bytes):
+                return None
+            root = ET.fromstring(xml)
+            if (root.tag != 'hierarchy' or not len(root)
+                    or root.get('package', package) != package
+                    or any((n is not root and n.get('package') != package)
+                           or (n.text or '').strip() or (n.tail or '').strip() for n in root.iter())):
+                return None
+            taps = {}
+            view = _interpret(xml, package, package, navigation=True, root=root, taps=taps)
+            if view.barrier or not view.page or not view.state:
+                return None
+            count = sum(item['kind'] == 'tap' for item in taps.values())
+            if count > 10_000:
+                return None
+            if first is None:
+                first, controls = view, count
+                repeated = _probe_locations(root, taps)
+            else:
+                if (first.page != view.page or
+                        set(drift_categories(first, view)) - {'text', 'description', 'policy'}):
+                    return None
+                current = _probe_locations(root, taps)
+                repeated = {p: row for p, row in repeated.items() if current.get(p) == row}
+        return dict(reads=len(sources), controls=controls, repeated=len(repeated),
+                    navigable=sum(not item['reason'] for item, _, _ in repeated.values()))
+    except Exception:
+        # Diagnostics must never propagate UI content or replace the failure.
+        return None

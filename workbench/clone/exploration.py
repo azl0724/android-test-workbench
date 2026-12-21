@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from ..blind.common import canonical, manifest, put, read, require, sha
-from ..blind.device import identify, now
+from ..blind.device import CAPTURE_REASONS, identify, now
 from ..blind.engine import blank
 from ..blind.report import report, stats
 from ..blind.verify import verify
@@ -113,7 +113,9 @@ def _result(folder, task, run):
     if (folder/'stop').exists():
         return 'stopped', 2, STOP
     if task['worker_exit'] or run.get('error'):
-        if run.get('error') == '未确认目标前台、界面归属或状态稳定，已停止采集':
+        code = run.get('capture_code')
+        if (task['worker_exit'] == 2 and isinstance(code, str) and code in CAPTURE_REASONS
+                and run.get('error') == run.get('end') == CAPTURE_REASONS[code]):
             return 'blocked', 2, run['error']
         return 'blocked', 2, '探索进程中断，请核对设备和本机自动化服务'
     if (task['cleanup'] != 'confirmed' or not run['sessions'] or not run['frames']

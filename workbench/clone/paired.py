@@ -144,7 +144,22 @@ def _round(folder, task, capture, sessions, progress, baseline):
         ui_clean = False
         phone.action('activate', '/execute/sync',
                      {'script':'mobile: activateApp', 'args':[{'appId': HOST}]})
+
+        def note_install():
+            # Retain both copies before the first fixture activation. This
+            # identifies an installation, never grants ownership on restart.
+            fingerprint = fixture.receipt.get('installation_sha256')
+            require(isinstance(fingerprint, str) and re.fullmatch('[0-9a-f]{64}', fingerprint)
+                    and fixture.owned and not fixture.uncertain
+                    and fixture.receipt.get('installed') is True
+                    and fixture.receipt.get('uid_verified') is True, '未确认本轮安装身份')
+            put(phase/'fixture.json', fixture.receipt)
+            put(folder/'sessions.json', sessions)
+            require(all(s is record or s['fixture']['installation_sha256'] != fingerprint
+                        for s in sessions), '两轮安装身份重复')
+
         port = PairedPort(phone, capture, fixture)
+        port.note_install = note_install
         port.required_baseline = baseline
         rows = lifecycle.run(port, record['token'], progress=update)
         completed = bool(rows[-1]['first'] and rows[-1]['first']['passed'])
