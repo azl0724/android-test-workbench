@@ -98,6 +98,7 @@ class AndroidDevice:
         self._dirty = True
 
     def __enter__(self):
+        self._admit_lifecycle()
         if self._path is not None:
             raise RuntimeError("This device already has an active session")
         serial = pick_device(adb("devices", "-l"), self._serial or os.environ.get("ANDROID_SERIAL"))
@@ -132,6 +133,12 @@ class AndroidDevice:
         self._path = "/session/" + quote(session["sessionId"], safe="")
         self._dirty = True
         return self
+
+    def _admit_lifecycle(self):
+        # No real driver lifecycle has been approved for dfs-v1. A task JSON or
+        # capability flag is not proof about initialization/cleanup side effects.
+        # Protocol unit tests mock this boundary alongside ADB/HTTP, not on devices.
+        raise RuntimeError("driver_lifecycle_unverified: no session created")
 
     def __exit__(self, exc_type, exc, traceback):
         try:
