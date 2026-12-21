@@ -1,0 +1,47 @@
+name: Isolated Android capture build
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: appium/appium-android
+          ref: 31de0505539af35602cbe62519d95702702b8195
+          path: upstream
+          persist-credentials: false
+      - name: Validate the fixed session and source gates
+        run: |
+          d=experiments/paired_capture
+          classes=$(mktemp -d)
+          javac -encoding UTF-8 --release 8 -Xlint:all,-options -Werror -d "$classes" "$d/PairedCapture.java" "$d/integration/AtwBarrier.java" "$d/integration/test/AtwBarrierTest.java"
+          java -cp "$classes" dev.workbench.capture.AtwBarrierTest
+          python3 -B "$d/prepare_server.py" upstream
+      - name: Compile the two coexisting test packages without deploying them
+        working-directory: upstream/packages/uiautomator2-server
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/build-tools/34.0.0:$PATH"
+          # Use the local toolchain and never provision a global JDK.
+          env -u CI bash gradlew --no-daemon --max-workers=2 :vendor-xpath2:jar :app:assembleServerDebug :app:assembleServerDebugAndroidTest
+          for kind in server androidTest/server; do
+            files=(app/build/outputs/apk/"$kind"/debug/*.apk)
+            test "${#files[@]}" -eq 1
+            apk="${files[0]}"
+            apksigner verify "$apk"
+            aapt2 dump badging "$apk" > "$RUNNER_TEMP/atw-info"
+            expected=dev.workbench.uiautomator2.server
+            if [ "$kind" = androidTest/server ]; then expected="$expected.test"; fi
+            grep -F "package: name='$expected'" "$RUNNER_TEMP/atw-info"
+          done
