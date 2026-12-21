@@ -461,7 +461,7 @@ class PairedTests(unittest.TestCase):
             return reply
 
         prefix = '500 unknown error: '
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix='synthetic') as tmp:
             base = Path(tmp).resolve()
             adb = base/'host'/'adb'
             sdk = base/'sdk'
@@ -470,11 +470,13 @@ class PairedTests(unittest.TestCase):
             sdk_adb.parent.mkdir(parents=True)
             adb.write_bytes(b'fake')
             sdk_adb.write_bytes(b'separate fixture')
-            detail = TIMEOUT[len(prefix):].replace('/test/adb', str(sdk_adb)).replace(
-                'synthetic', r'demo\:1234')
+            # Insert the literal path last. A temporary parent may itself
+            # contain the synthetic serial placeholder.
+            detail = TIMEOUT[len(prefix):].replace('synthetic', r'demo\:1234').replace(
+                '/test/adb', str(sdk_adb))
             for status, kind, text, accept in (
                     (500, 'unknown error', detail, True),
-                    (500, 'unknown error', detail.replace('1234', '1235'), False),
+                    (500, 'unknown error', detail.replace(r'-s demo\:1234 ', r'-s demo\:1235 '), False),
                     (500, 'unknown error', detail.replace(r'\:', r'\\:'), False),
                     (500, 'unknown error', detail + ' ', False),
                     (500, 'invalid session id', detail, False),

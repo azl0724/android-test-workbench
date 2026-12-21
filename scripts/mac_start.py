@@ -15,7 +15,7 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.15'
+EXPLORER_VERSION = '0.3.0-preview.16'
 PRIOR_EXPLORER = '0.3.0-preview.1'
 IDLE_EVIDENCE_SHA256 = '179a92e80356dd9b42fad34e3e496221e929ba97481e431fc1f9734be4daa589'
 OLD = 'b125fa402e61cf961db21a59a2d1f539195196d2'
@@ -365,8 +365,16 @@ def get(port, path='/api/tasks'):
         conn.close()
 
 
-def drained(data, root=None):
-    check(data['active'] is None and data['deepseek'] is True, '控制台忙')
+def exploration_only(state):
+    flag = state.get('explore_only', False)
+    check(type(flag) is bool, '交接模式不明')
+    return flag
+
+
+def drained(data, root=None, *, explore_only=False):
+    check(data['active'] is None, '控制台忙')
+    check(data.get('explore_only', False) is explore_only
+          and data['deepseek'] is (not explore_only), '控制台模式与交接记录不一致')
     for task in data['tasks']:
         if task.get('profile') == 'explore':
             check(task.get('active') is False, '通用探索活动状态未知')
@@ -431,7 +439,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -505,7 +513,8 @@ class Mac:
         if role == 'driver':
             return [str(p['node']), './'+p['appium'].name, '--address', '127.0.0.1', '--port',
                     str(PORT[role]), '--use-drivers', 'uiautomator2', '--log-no-colors'], p['appium'].parent
-        return [str(p['python']), '-B', '-m', 'workbench', 'console', '--deepseek',
+        mode = ['--no-deepseek', '--explore-only'] if exploration_only(state) else ['--deepseek']
+        return [str(p['python']), '-B', '-m', 'workbench', 'console', *mode,
                 '--root', str(p['root']), '--port', str(PORT[role]), '--no-open'], p['bundle']
 
     def ticket(self, role, state, pid):
@@ -620,7 +629,7 @@ class Mac:
         check(not listener(8711), '原服务意外重开')
         if role == 'console':
             check(listener(PORT[role]) == state[role][0], '控制台已变更')
-            drained(get(PORT[role]), self.p['root'])
+            drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state))
             quiet(state[role][0], PORT[role])
         else:
             check(not listener(PORT['console']), '控制台未退出')
@@ -631,7 +640,7 @@ class Mac:
             self.guard(role, state)
             pid = state[role][0]
             if role == 'console':
-                drained(get(PORT[role]), self.p['root'])
+                drained(get(PORT[role]), self.p['root'], explore_only=exploration_only(state))
                 self.lock_owner(state)
             elif role == 'old':
                 check(get(8711)['active'] is None, '旧队列重新活动')
@@ -830,7 +839,8 @@ class Handoff:
             check(not os.path.lexists(self.path), '已有交接记录')
         return current
 
-    def start(self, interact):
+    def start(self, interact, *, explore_only=False):
+        check(type(explore_only) is bool, '交接模式不明')
         current = self.preflight()
         if self.s['phase'] == 'restored':
             previous = self.path.read_bytes()
@@ -841,6 +851,8 @@ class Handoff:
             else:
                 atomic(backup, previous)
         self.s = current
+        if explore_only:
+            self.s['explore_only'] = True
         self.s.update(previous=self.s['old'][0], log=os.urandom(16).hex()+'.log')
         self.stop('old')
         try:
@@ -851,16 +863,20 @@ class Handoff:
             self.recover()
 
 
-def interact():
-    print('通用探索填好包名后点「开始探索」，配对测试直接点「开始配对测试」。等任务及复核完成后关闭网页。')
-    subprocess.run(['/usr/bin/open', f'http://127.0.0.1:{PORT["console"]}/'], check=True)
+def interact(explore_only=False):
+    if explore_only:
+        print('本轮仅通用探索。填好包名后点「开始探索」，任务结束后关闭网页。')
+    else:
+        print('通用探索填好包名后点「开始探索」，配对测试直接点「开始配对测试」。等任务及复核完成后关闭网页。')
+    url = f'http://127.0.0.1:{PORT["console"]}/' + ('#explore' if explore_only else '')
+    subprocess.run(['/usr/bin/open', url], check=True)
     input('确认没有其他使用者、网页已关闭后按回车归还服务：')
 
 
 def main():
     os.umask(0o077)
-    choice = input('1 仅看本地报告  2 准备测试（临停旧服务）  3 核对并恢复  4 仅预检  其他退出：')
-    if choice not in ('1', '2', '3', '4'):
+    choice = input('1 仅看本地报告  2 全部模式  3 核对并恢复  4 仅预检  5 仅通用探索（2 和 5 临停旧服务）  其他退出：')
+    if choice not in ('1', '2', '3', '4', '5'):
         return
     s = STORE.lstat()
     check(STORE.resolve() == STORE and stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid()
@@ -879,9 +895,13 @@ def main():
             flow.preflight()
             print('发行物、原服务、队列与锁已核实。未启动测试或切换服务。')
             return
-        if choice == '2':
+        if choice in ('2', '5'):
+            only = choice == '5'
+            if only:
+                contract = read(flow.host.p['bundle']/'workbench/clone/contract.json')
+                check(contract['operator']['version'] == EXPLORER_VERSION, '请先核对支持仅探索模式的发行版本')
             check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
-            flow.start(interact)
+            flow.start(lambda: interact(only), explore_only=only)
         else:
             flow.recover()
         print('已核对原服务、进程、版本和锁。')

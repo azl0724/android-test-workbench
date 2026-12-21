@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-explore-only="__EXPLORE_ONLY__">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="token" content="__TOKEN__">
@@ -71,23 +71,24 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 @media(max-width:980px){#stats{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){#queueStatus{width:100%;margin:6px 0 0 3px}header div{gap:6px}header b{font-size:15px}#frames a{margin-left:9px}}
 </style>
-<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.15　研发候选</small><span id="live">正在连接</span></div></header>
+<header><div><i class="logo"></i><b>Android 测试工作台</b><small>0.3.0-preview.16　研发候选</small><span id="live">正在连接</span></div></header>
 <nav aria-label="测试模式">
-<button id="pairedMode" aria-pressed="true">Clone App 双轮</button>
-<button id="exploreMode" aria-pressed="false">通用探索</button>
+<button id="pairedMode" aria-pressed="__PAIRED__">__PAIR_LABEL__</button>
+<button id="exploreMode" aria-pressed="__EXPLORE_ONLY__">通用探索</button>
 <span id="queueStatus" role="status"></span>
 </nav>
 <main>
 <aside>
 <section>
-<div id="pairedForm">
+<p id="pairedReadOnly" hidden>这里只能查看配对记录。请切回「通用探索」提交探索任务。</p>
+<div__HIDE_PAIR__ id="pairedForm">
 <span class="tag">配对测试 · 本机设备</span>
 <h2 style="margin-top:10px">Clone App 4.1.0</h2>
 <p id="pairScope">在已授权的绑定设备上执行首轮和独立复测。每轮临时安装测试应用，创建分身并读写随机标记。结束后仅清理本轮分身和测试应用。</p>
 <p id="pairCapture">截图和界面 XML 仅保存在本机，可能含隐私信息。测试期间请勿操作设备，清理未确认时请人工核查。</p>
 <button id="start" aria-describedby="pairScope pairCapture" disabled>开始配对测试</button>
 </div>
-<div id="exploreForm" hidden>
+<div__HIDE_EXPLORE__ id="exploreForm">
 <span class="tag">只读导航 · 本机设备</span>
 <h2 style="margin-top:10px">探索已安装的应用</h2>
 <p id="exploreScope">在绑定设备上只读探索并独立复测。跳过登录、授权、支付、发送和数据修改。</p>
@@ -106,11 +107,11 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 </aside>
 <div id="detail">
 <section>
-<div class="row"><h1 id="heading">链路进度</h1><span id="state" role="status"></span></div>
+<div class="row"><h1 id="heading">__HEADING__</h1><span id="state" role="status"></span></div>
 <h2 id="target" hidden></h2>
 <div id="summary"></div>
 <div id="issue" role="status"></div>
-<div id="exploreProgress" hidden>
+<div__HIDE_EXPLORE__ id="exploreProgress">
 <button id="stop" hidden disabled>停止本次探索</button>
 <div id="stats"></div>
 <p id="end"></p>
@@ -118,7 +119,7 @@ summary{cursor:pointer}details{margin-top:15px;overflow-wrap:anywhere}
 <p>探索最多深入 4 层，达到 100 次动作或 20 分钟即收尾。入口按来源状态、控件和动作去重，滚动和返回不计入入口。</p>
 <p>至少两个不同入口到达不同目标，且有一条路径深入两层，独立复测一致并确认清理后才算导航达标。<b>业务正确性仍未验证。</b></p>
 </div>
-<div id="pairedProgress">
+<div__HIDE_PAIR__ id="pairedProgress">
 <div class="meters">
 <div>首轮 <b id="firstCount"></b><progress id="first" max="11" value="0"></progress></div>
 <div>独立复测 <b id="replayCount"></b><progress id="replay" max="11" value="0"></progress></div>
@@ -158,8 +159,10 @@ const node=(tag,value)=>{const el=document.createElement(tag);el.textContent=val
 let deepseek=false,tasks=[],selected='',active='',posting=false,online=false,epoch=0,last='',stopping=''
 let blocker=null,saving=false
 const exportMessages=new Map()
-let exploring=location.hash==='#explore'
+const exploreOnly=document.documentElement.dataset.exploreOnly==='true'
+let exploring=exploreOnly||location.hash==='#explore'
 const visible=()=>tasks.filter(t=>(t.profile==='explore')===exploring)
+const pendingRetry=()=>exploreOnly&&tasks.find(t=>t.retryable)
 const packageName=()=>$('package').value.trim()
 const validPackage=()=>/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(packageName())
 function switchMode(next){
@@ -171,7 +174,7 @@ function switchMode(next){
  render()
 }
 function blockingTask(){
- return tasks.find(t=>t.key===(active||blocker?.key)&&(active||t.profile===blocker?.profile))
+ return tasks.find(t=>t.key===(active||blocker?.key)&&(active||t.profile===blocker?.profile))||pendingRetry()
 }
 $('showBlocker').onclick=()=>{
  const t=blockingTask()
@@ -189,30 +192,32 @@ function controls(){
  const busy=!!active||!!blocker||posting||!online
  const profile=current?.profile||blocker?.profile
  const kind=profile==='explore'?'通用探索':profile==='paired'?'Clone App 双轮':'历史任务'
- const reasons={running:'任务尚未结束，请核对执行状态。',cleanup:'会话清理未确认，请人工核查。',restore:'设备还原未确认，请人工核查。',unknown:'无法确认队列状态，请检查本机任务记录。'}
- $('blocker').hidden=!online||(!blocker&&!active)
+ const reasons={running:'任务尚未结束，请核对执行状态。',cleanup:'会话清理未确认，请人工核查。',restore:'设备还原未确认，请人工核查。',unknown:'无法确认队列状态，请检查本机任务记录。',queued:'前序任务尚在排队。仅探索模式无法执行该任务，也不能跳过它。'}
+ const pending=pendingRetry()
+ $('blocker').hidden=!online||(!blocker&&!active&&(!pending||pending===t))
  $('showBlocker').hidden=!current
  $('showBlocker').disabled=posting||!online
- $('showBlocker').textContent=active?'查看当前任务':'查看阻塞任务'
+ $('showBlocker').textContent=active?'查看当前任务':pending?'查看排队任务':'查看阻塞任务'
  $('blockReason').textContent=active?'请等待当前任务结束。':blocker?
-   [kind,blocker.key,reasons[blocker.reason]].filter(Boolean).join(' · '):''
+   [kind,blocker.key,reasons[blocker.reason]].filter(Boolean).join(' · '):pending?'请先核对排在最前的探索任务。':''
  $('pairedMode').disabled=$('exploreMode').disabled=posting
  $('package').disabled=posting
  const queued=tasks.filter(item=>item.status==='queued').length
  $('queueStatus').textContent=!online?'等待本机连接':active?
    '队列运行中 · '+kind+' · '+active:
    blocker?'队列受阻 · '+kind:
+   pending?'探索任务等待手动重试 · '+pending.key:
    queued?queued+' 项等待手动重试':'本机队列空闲'
- $('retry').hidden=!t?.retryable
+ $('retry').hidden=!t?.retryable||(exploreOnly&&!exploring)
  $('retry').textContent=exploring?'重试选中的探索任务':'重试选中的配对任务'
- $('start').disabled=exploring||busy
+ $('start').disabled=exploreOnly||exploring||busy
  $('start').textContent=posting?'正在提交…':!online?'等待本机连接':active?
    (current?.profile==='explore'?'通用探索进行中':'配对任务进行中'):'开始配对测试'
  $('exploreStart').disabled=!exploring||busy||!validPackage()
  $('exploreStart').textContent=posting?'正在提交…':!online?'等待本机连接':active?
    (current?.profile==='explore'?'探索进行中':'配对任务进行中'):'开始探索'
- $('retry').disabled=!t?.retryable||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
- if(t?.retryable&&exploring)$('exploreStart').disabled=true
+ $('retry').disabled=$('retry').hidden||(exploring?$('exploreStart').disabled||packageName()!==t.package:$('start').disabled)
+ if(pending||(t?.retryable&&exploring))$('exploreStart').disabled=true
  $('stop').hidden=!(exploring&&t&&active===t.key&&t.status==='running'&&!t.checking)
  $('stop').disabled=$('stop').hidden||posting||!online||stopping===selected
  $('stop').textContent=stopping===selected?'已请求停止，等待清理':'停止本次探索'
@@ -253,7 +258,9 @@ function render(){
  const t=rows.find(t=>t.key===selected)||{}
  $('pairedMode').setAttribute('aria-pressed',!exploring)
  $('exploreMode').setAttribute('aria-pressed',exploring)
- $('pairedForm').hidden=$('pairedProgress').hidden=exploring
+ $('pairedForm').hidden=exploreOnly||exploring
+ $('pairedReadOnly').hidden=!exploreOnly||exploring
+ $('pairedProgress').hidden=exploring
  $('review').hidden=exploring||!t.key
  $('exploreForm').hidden=$('exploreProgress').hidden=!exploring
  $('heading').textContent=exploring?'探索进度':'链路进度'
@@ -277,7 +284,7 @@ function render(){
    exploring?'':t.reconciled?'事后还原已核验':'还原 '+(t.status==='running'?'核对中':t.restored===true?'是':t.activation_only?'未建立基线':t.restored===false?'否':'待确认'),
    t.reconciled?'原会话清理未确认':t.cleanup==='not_created'?'未创建会话':'清理 '+label(t.cleanup),
    '退出码 '+(['queued','running'].includes(t.status)?'—':t.exit_code??'—')].filter(Boolean).join('  ·  '):
-   blocker||active?'请先核对前序任务。':exploring?'填写已安装应用的包名，点击「开始探索」。':'点击「开始配对测试」即可开始。'
+   blocker||active?'请先核对前序任务。':exploring?'填写已安装应用的包名，点击「开始探索」。':exploreOnly?'暂无配对记录。':'点击「开始配对测试」即可开始。'
  const retryTip=exploring?'核对前序任务已结束，输入与选中任务相同的包名后重试。':'请先确认前序任务已完成，再手动重试。'
  $('issue').textContent=[t.message,t.error,t.retryable?retryTip:'',
    t.status==='insufficient'?'尚未达到导航复测门槛，请查看报告中的未覆盖原因。':'',
@@ -362,6 +369,7 @@ async function refresh(){
    if(!response.ok)throw Error()
    const data=await response.json()
    if(request!==epoch)return
+   if(!!data.explore_only!==exploreOnly){location.reload();return}
    deepseek=!!data.deepseek;tasks=data.tasks;active=data.active;blocker=data.blocker||null;online=true
    if(stopping!==active)stopping=''
    render()
@@ -420,7 +428,7 @@ $('exploreMode').onclick=()=>switchMode(true)
 $('package').oninput=controls
 $('exploreStart').onclick=e=>{if(!$('exploreStart').disabled&&!(e?.detail>1))submit('/api/explore')}
 $('stop').onclick=()=>submit('/api/stop/'+selected)
-$('start').onclick=e=>{if(!$('start').disabled&&!(e?.detail>1))submit('/api/start')}
+if(!exploreOnly)$('start').onclick=e=>{if(!$('start').disabled&&!(e?.detail>1))submit('/api/start')}
 $('retry').onclick=e=>{if(!$('retry').disabled&&!(e?.detail>1))submit('/api/retry/'+selected)}
 render()
 async function poll(){if(!posting)await refresh();setTimeout(poll,1500)}

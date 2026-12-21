@@ -186,6 +186,41 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(cwd, host.p['bundle'])
         self.assertIn('--no-open', argv)
 
+    def test_exploration_console_uses_durable_mode(self):
+        host = m.Mac.__new__(m.Mac)
+        host.p = {key: self.root/key for key in m.PATHS}
+        def check_running():
+            state = self.reopen().s
+            self.assertTrue(m.exploration_only(state))
+            argv, _ = host.command('console', state)
+            self.assertIn('--no-deepseek', argv)
+            self.assertIn('--explore-only', argv)
+            self.assertNotIn('--deepseek', argv)
+            self.assertIn('--no-open', argv)
+            self.host.busy = True
+        with self.assertRaises(m.Hold):
+            self.flow.start(check_running, explore_only=True)
+        self.host.busy = False
+        self.reopen().recover()
+        self.assertEqual(set(self.host.live), {'old'})
+        self.assertTrue(self.reopen().s['explore_only'])
+        self.reopen().start(lambda: self.assertFalse(m.exploration_only(self.reopen().s)))
+        with self.assertRaises(m.Hold):
+            host.command('console', {'explore_only': 1})
+
+    def test_exploration_must_match_service_mode_and_prior_cleanup(self):
+        data = dict(active=None, tasks=[], deepseek=False, explore_only=True)
+        m.drained(data, explore_only=True)
+        with self.assertRaises(m.Hold):
+            m.drained(data)
+        for changes in (dict(explore_only=1), dict(deepseek=True), dict(active='ui-busy'),
+                        dict(tasks=[dict(status='running', active=True)])):
+            with self.assertRaises(m.Hold):
+                m.drained(dict(data, **changes), explore_only=True)
+        with patch.object(m.subprocess, 'run') as call, patch('builtins.input'), patch('builtins.print'):
+            m.interact(True)
+            call.assert_called_once_with(['/usr/bin/open', f'http://127.0.0.1:{m.PORT["console"]}/#explore'], check=True)
+
     def test_dead_console_resume_without_resignal(self):
         with self.assertRaises(m.Hold):
             self.flow.start(lambda: setattr(self.host, 'busy', True))
@@ -268,6 +303,25 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(self.host.history, [])
         self.assertFalse((self.root/'handoff.json').exists())
 
+    def test_exploration_menu_checks_bundle_before_handoff(self):
+        m.atomic(self.root/'paths.json', b'{}')
+        self.host.p = {'bundle': self.root/'bundle'}
+        contract = self.host.p['bundle']/'workbench/clone/contract.json'
+        contract.parent.mkdir(parents=True)
+        def run_menu(version):
+            m.atomic(contract, m.canonical({'operator': {'version': version}}))
+            with patch.object(m, 'STORE', self.root), patch('builtins.input', side_effect=['5','TEST']), \
+                    patch.object(m, 'Mac', return_value=self.host), patch.object(m.os, 'umask'), \
+                    patch.object(m, 'interact') as opened:
+                m.main()
+                opened.assert_called_once_with(True)
+        with self.assertRaises(m.Hold):
+            run_menu('0.3.0-preview.15')
+        self.assertFalse(self.host.history)
+        run_menu(m.EXPLORER_VERSION)
+        self.assertEqual(set(self.host.live), {'old'})
+        self.assertTrue(m.read(self.root/'handoff.json')['explore_only'])
+
     def test_old_and_new_distribution_require_exact_approved_bytes(self):
         paths = {name: self.root/name for name in m.PATHS}
         for name in ('python', 'node', 'appium', 'adb'):
@@ -285,6 +339,8 @@ class TestHandoff(unittest.TestCase):
         source.write_text('a'*40+'\n')
         contract = paths['bundle']/'workbench/clone/contract.json'
         contract.parent.mkdir(parents=True)
+        contract.write_bytes(m.canonical(dict(operator=dict(version='0.3.0-preview.15'))))
+        m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
         contract.write_bytes(m.canonical(dict(operator=dict(version=m.EXPLORER_VERSION))))
         digests = m.approved_bytes(paths)
         approved = dict(digests, source_commit='a'*40)

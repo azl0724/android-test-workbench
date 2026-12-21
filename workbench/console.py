@@ -382,8 +382,10 @@ def publish_bundle(destination, data):
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, root, port=0, *, deepseek=True):
-        self.deepseek = deepseek
+    def __init__(self, root, port=0, *, deepseek=True, explore_only=False):
+        self.explore_only = explore_only
+        self._queue_options = dict(explore_only=True) if explore_only else {}
+        self.deepseek = deepseek and not explore_only
         self.root = Path(root).resolve(strict=True)
         lock = self.root / 'device.lock'
         self.folder = self.root / 'clone-v1'
@@ -398,13 +400,28 @@ class Console(ThreadingHTTPServer):
         super().__init__(('127.0.0.1', port), Handler)
         self.host = '127.0.0.1:%d' % self.server_port
 
-    def blocker(self):
+    def queue_state(self):
+        """Return a blocker and, in exploration-only mode, the eligible FIFO retry."""
         # queue.work repeats this check under both leases. This read-only
         # preflight prevents a known blocker from creating another task.
         try:
-            folder = queue.unresolved(self.root)
+            if self.explore_only:
+                folder, pending = queue._scan(self.root)
+                if folder is None and pending:
+                    # Only the head can run. Never append behind a queued pair,
+                    # overtake it or use an exploration retry to start it.
+                    _, path, task = min(pending)
+                    key = path.parent.name
+                    if task.get('key') != key or not re.fullmatch(KEY, key):
+                        raise ValueError
+                    if task.get('profile') == 'explore' and exploration_snapshot(path.parent, task):
+                        return None, key
+                    profile = 'paired' if task.get('profile') == 'paired' else 'legacy'
+                    return dict(reason='queued', profile=profile, key=key if profile == 'paired' else None), None
+            else:
+                folder = queue.unresolved(self.root)
             if folder is None:
-                return None
+                return None, None
             task = record(folder, 'task.json')
             if task.get('status') in ('running', 'starting', 'stopping') or task.get('checking'):
                 reason = 'running'
@@ -422,15 +439,18 @@ class Console(ThreadingHTTPServer):
             profile = task.get('profile')
             if folder.parent != self.folder or profile not in ('paired', 'explore'):
                 profile, key = 'legacy', None
-            return dict(reason=reason, profile=profile, key=key)
+            return dict(reason=reason, profile=profile, key=key), None
         except Exception:
-            return dict(reason='unknown', profile='legacy', key=None)
+            return dict(reason='unknown', profile='legacy', key=None), None
+
+    def blocker(self):
+        return self.queue_state()[0]
 
     def tasks(self):
         with self.guard:
             active = self.active
             messages = dict(self.messages)
-            blocker = None if active else self.blocker()
+            blocker, head = (None, None) if active else self.queue_state()
         rows = []
         if self.folder.is_dir() and not self.folder.is_symlink():
             for folder in self.folder.iterdir():
@@ -441,10 +461,14 @@ class Console(ThreadingHTTPServer):
                     key = row['key']
                     row.update(active=key == active, message=messages.get(key, ''),
                                retryable=not active and not blocker and row['status'] == 'queued'
-                               and bool(re.fullmatch(OWN, key)))
+                               and bool(re.fullmatch(OWN, key))
+                               and (not self.explore_only or (key == head and row['profile'] == 'explore')))
                     rows.append(row)
         rows.sort(key=lambda t: t['queued'] or 0, reverse=True)
-        return dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
+        data = dict(tasks=rows, active=active, blocker=blocker, deepseek=self.deepseek)
+        if self.explore_only:
+            data['explore_only'] = True
+        return data
 
     def save_bundle(self, key):
         if not re.fullmatch(EXPLORE, key):
@@ -483,14 +507,26 @@ class Console(ThreadingHTTPServer):
                 pass
             return True
 
+    def allows_submission(self, retry, package):
+        if not self.explore_only:
+            return True
+        if retry:
+            return package is None and re.fullmatch(EXPLORE, retry) is not None
+        return package is not None
+
     def submit(self, retry, consent=None, *, package=None):
+        if not self.allows_submission(retry, package):
+            return None
         # An omitted preference uses the server default on new paired tasks only.
         if consent is not None and (type(consent) is not bool or retry or package is not None):
             return None
         if consent and not self.deepseek:
             return None
         with self.guard:
-            if self.active or self.folder.is_symlink() or self.blocker():
+            if self.active or self.folder.is_symlink():
+                return None
+            blocker, head = self.queue_state()
+            if blocker or (self.explore_only and retry != head):
                 return None
             if retry:
                 if not re.fullmatch(OWN, retry):
@@ -505,7 +541,7 @@ class Console(ThreadingHTTPServer):
                 if consent or (self.folder / key).exists():
                     return None
                 if queue.enqueue(self.root, key, profile='explore', origin='console',
-                                 package=package, require_idle=True) is None:
+                                 package=package, require_idle=True, **self._queue_options) is None:
                     return None
             else:
                 key = 'ui-' + secrets.token_hex(8)
@@ -526,7 +562,7 @@ class Console(ThreadingHTTPServer):
     def run_task(self, key):
         message = ''
         try:
-            task = queue.work(self.root, only=key)
+            task = queue.work(self.root, only=key, **self._queue_options)
         except BlockingIOError:
             message = '工作台锁被占用。确认设备空闲后手动重试。'
         except Exception:
@@ -643,6 +679,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
         except (ValueError, TypeError, RecursionError):
             return self.reply(400, dict(error='请核对包名和请求格式。' if explore else '请核对本次操作选项。'))
+        retry_key = retry.group(1) if retry else None
+        if not stop and not self.server.allows_submission(retry_key, package):
+            return self.reply(403, dict(error='此工作台仅允许通用探索，配对任务只供查看。'))
         if consent and not self.server.deepseek:
             return self.reply(403, dict(error='复核服务未启用。'))
         try:
@@ -650,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.stop_exploration(stop.group(1)):
                     return self.reply(202, dict(key=stop.group(1), status='stopping'))
                 return self.reply(409, dict(error='探索已结束或尚未启动。'))
-            key = self.server.submit(retry.group(1) if retry else None, consent, package=package)
+            key = self.server.submit(retry_key, consent, package=package)
         except Exception:
             return self.reply(409, dict(error='无法提交，请检查队列锁、工作台目录与测试包。'))
         if not key:
@@ -661,9 +700,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized():
             return self.reply(403, {})
         if self.path == '/':
-            page = Path(__file__).with_suffix('.html').read_bytes()
-            return self.reply(200, page.replace(b'__TOKEN__', self.server.token.encode()),
-                              'text/html; charset=utf-8', page=True)
+            # Render the initial mode before the first paint or API response.
+            only = self.server.explore_only
+            fields = dict(TOKEN=self.server.token, EXPLORE_ONLY=str(only).lower(),
+                          PAIRED=str(not only).lower(), HIDE_PAIR=' hidden' if only else '',
+                          HIDE_EXPLORE='' if only else ' hidden',
+                          PAIR_LABEL='配对记录（只读）' if only else 'Clone App 双轮',
+                          HEADING='探索进度' if only else '链路进度')
+            template = Path(__file__).with_suffix('.html').read_text(encoding='utf-8')
+            page = re.sub(r'__([A-Z_]+)__', lambda m: fields[m[1]], template)
+            return self.reply(200, page.encode(), 'text/html; charset=utf-8', page=True)
         if self.path == '/api/tasks':
             return self.reply(200, self.server.tasks())
         match = re.fullmatch(r'/(files|download)/(' + KEY + r')/([a-z0-9.-]+)', self.path)
@@ -713,13 +759,15 @@ def main(argv=None):
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--port', type=int, default=0)
     parser.add_argument('--no-open', action='store_true')
+    parser.add_argument('--explore-only', action='store_true',
+                        help='仅允许通用探索，配对记录只读，禁用模型复核')
     parser.add_argument('--deepseek', action=argparse.BooleanOptionalAction,
                         default=os.getenv('ATW_DEEPSEEK', '1') == '1',
                         help='新配对任务默认自动复核一次，可能产生费用。可用 --no-deepseek 关闭')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        server = Console(args.root, args.port, deepseek=args.deepseek)
+        server = Console(args.root, args.port, deepseek=args.deepseek, explore_only=args.explore_only)
     except (OSError, ValueError, OverflowError):
         parser.error('请检查原工作台目录、device.lock 与端口')
     with server:
