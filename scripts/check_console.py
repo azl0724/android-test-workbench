@@ -104,10 +104,13 @@ def click_through(tmp, root, only):
 
         def observe_posts():
             test("""(() => {
-                const send = window.fetch
+                // A later observer on the same page must not count each POST twice.
+                const send = window.originalFetch ??= window.fetch.bind(window)
                 window.posts = []
+                window.exploreParents = []
                 window.fetch = (path, options) => {
                     if (options?.method === 'POST') window.posts.push([path, options.body ?? null])
+                    if (path === '/api/explore') window.exploreParents.push(options.headers['X-Explore-Previous'] ?? null)
                     return send(path, options)
                 }
             })()""")
@@ -191,9 +194,20 @@ def click_through(tmp, root, only):
             assert package not in data and json.loads(data)['任务']['模式'] == '通用探索'
             click('#runSummary summary')
             wait(lambda: test('!document.querySelector("#exploreStart").disabled'))
+            assert test('document.querySelector("#exploreStart").textContent === "查看已提交的探索"')
             test('document.querySelector("#exploreStart").dispatchEvent(new MouseEvent("click",{detail:2}))')
+            # A separate click after the worker exited is still the same input.
+            click('#exploreStart')
             (path, body), = test('window.posts')
             assert path == '/api/explore' and json.loads(body) == {'package': package}
+            assert test('window.exploreParents') == [None]
+            call(element('#package')+'/clear', {})
+            call(element('#package')+'/value', {'text':'org'})
+            call(element('#package')+'/value', {'text':'.example.offline'})
+            assert test('document.querySelector("#exploreStart").textContent === "查看已提交的探索"')
+            assert test('!document.querySelector("#exploreAgain").disabled')
+            assert test('!document.querySelector("#exploreStart").disabled')
+            assert len(test('window.posts')) == 1
             assert test('document.querySelector("#stop").hidden')
             assert test('document.querySelectorAll("#history button").length === 1')
             assert test('document.querySelectorAll("#stats b").length === 8')
@@ -302,11 +316,21 @@ def click_through(tmp, root, only):
             wait(lambda: test('!document.querySelector("#start").disabled'))
             click('#exploreMode')
             assert test('!document.querySelector("#exploreStart").disabled')
+            assert test('document.querySelector("#exploreStart").textContent === "查看已提交的探索"')
             assert test('window.posts') == []
             assert len(list((root/'clone-v1').glob('*/task.json'))) == 3
             assert not (prior/'deputy.json').exists() and receipt.stat().st_mtime_ns == modified
             print("Chrome blocked both modes for unknown cleanup or unrestored state, "
                   "located the previous task and resumed without submission.")
+            click('#exploreStart')
+            assert test('window.posts') == []
+            click('#exploreAgain')
+            wait(lambda: test('document.querySelectorAll("#history button").length === 2 && '
+                              'document.querySelector("#state").dataset.s === "blocked" && '
+                              '!document.querySelector("#exploreAgain").disabled'))
+            assert test('window.exploreParents') == [key]
+            assert len(test('window.posts')) == 1
+            assert len(list((root/'clone-v1').glob('ex-*/task.json'))) == 2
             # Separate temporary queue, same extracted code. Opening the root
             # must also respect the restriction, independent of the URL hash.
             for fragment in ('', '#explore'):
@@ -328,10 +352,22 @@ def click_through(tmp, root, only):
             call(element('#package')+'/value', {'text':package})
             click('#exploreStart')
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            wait(lambda: test('document.querySelector("#exploreStart").textContent === "本次已提交"'))
+            assert test('document.querySelector("#exploreStart").disabled')
+            assert test('document.querySelector("#exploreAgain").hidden')
+            test('document.querySelector("#exploreStart").dispatchEvent(new MouseEvent("click",{detail:1}))')
             (endpoint, body), = test('window.posts')
             assert endpoint == '/api/explore' and json.loads(body) == {'package':package}
             call(base+'/refresh', {})
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
+            observe_posts()
+            call(element('#package')+'/clear', {})
+            call(element('#package')+'/value', {'text':package})
+            assert test('document.querySelector("#exploreStart").textContent === "本次已提交"')
+            assert test('document.querySelector("#exploreStart").disabled')
+            test('document.querySelector("#exploreStart").dispatchEvent(new MouseEvent("click",{detail:1}))')
+            assert test('window.posts') == []
+            assert test('document.querySelectorAll("#history button").length === 1')
             saved, = (only/'clone-v1').glob('*/task.json')
             assert json.loads(saved.read_bytes())['profile'] == 'explore'
             assert not list(saved.parent.glob('deputy*.json'))

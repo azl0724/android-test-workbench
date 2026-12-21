@@ -113,6 +113,10 @@ class Engine:
                         full = dict(data, inventory=inventory)
                         event['launch_diagnostic'] = full if valid_diagnostic(full, event['drift_checks']) else data
             raise
+        finally:
+            rolls = getattr(self.phone, 'rolling_pairs', None)
+            if rolls:
+                event['rolling_pairs'] = rolls
 
     def capture(self, launching=False):
         name = 'frame-%04d' % (len(self.run['frames'])+1)

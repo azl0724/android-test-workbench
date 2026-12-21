@@ -1,4 +1,5 @@
 """T027. Exercise the actual loopback server, FIFO and locks with no enrollment."""
+from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from http.client import HTTPConnection
 import json
@@ -35,18 +36,23 @@ class ExploreOnlyTests(unittest.TestCase):
         for target in ('deputy.dispatch', 'deepseek.call', 'paired.execute_pair', 'exploration.identify'):
             mock = self.enterContext(patch('workbench.clone.' + target))
             self.addCleanup(mock.assert_not_called)
-        self.server = self.enterContext(console.Console(self.root, explore_only=True, deepseek=True))
+        self.start_server(only=True)
+
+    def start_server(self, *, only):
+        self.server = self.enterContext(console.Console(self.root, explore_only=only, deepseek=True))
         thread = threading.Thread(target=self.server.serve_forever, args=(0.01,))
         thread.start()
         self.addCleanup(thread.join, 3)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, path, expected=200, *, body=None, authorized=True):
+    def request(self, path, expected=200, *, body=None, authorized=True, previous=None):
         client = HTTPConnection(self.server.host, timeout=3)
         method = 'GET' if path in ('/', '/api/tasks') or path.startswith('/files/') else 'POST'
         headers = {}
         if method == 'POST' and authorized:
             headers.update({'Origin': 'http://' + self.server.host, 'X-Console-Token': self.server.token})
+        if previous is not None:
+            headers['X-Explore-Previous'] = previous
         if body is not None:
             headers['Content-Type'] = 'application/json'
             body = json.dumps(body)
@@ -54,7 +60,7 @@ class ExploreOnlyTests(unittest.TestCase):
             client.request(method, path, body=body, headers=headers)
             response = client.getresponse()
             raw = response.read()
-            self.assertEqual(response.status, expected, (path, raw))
+            self.assertIn(response.status, expected if isinstance(expected, tuple) else (expected,), (path, raw))
             return json.loads(raw) if path.startswith('/api/') else raw
         finally:
             client.close()
@@ -208,6 +214,134 @@ class ExploreOnlyTests(unittest.TestCase):
         self.assertEqual(data['tasks'][1]['status'], 'blocked')  # No device enrollment.
         self.assertEqual((folder / 'task.json').read_bytes(), saved)
         self.assertFalse((self.server.folder / key / console.CONSENT).exists())
+
+    def test_six_concurrent_posts_and_late_replays_have_one_receipt(self):
+        barrier = threading.Barrier(6)
+
+        def post(_):
+            barrier.wait(3)
+            return self.request('/api/explore', (202, 409), body=dict(package=PACKAGE))
+
+        with patch.object(queue, 'work', wraps=queue.work) as work, \
+                patch.object(queue, 'enqueue', wraps=queue.enqueue) as enqueue:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                replies = list(pool.map(post, range(6)))
+            self.wait()
+            key, = {r['key'] for r in replies}
+            self.assertEqual(sum('error' not in r for r in replies), 1)
+            before = self.files()
+            for _ in range(5):
+                self.request('/')
+                data = self.request('/api/tasks')
+                row, = data['tasks']
+                self.assertEqual((row['key'], row['status'], row['this_handoff']), (key, 'blocked', True))
+                self.assertIsNone(data['active'])
+                self.assertIsNone(data['blocker'])
+                self.assertEqual(self.request('/api/explore', 409, body=dict(package=PACKAGE))['key'], key)
+            self.request('/api/explore', 409, body=dict(package=PACKAGE, consent=True))
+            self.assertEqual(self.request('/api/explore', 409, body=dict(package=PACKAGE), previous=key)['key'], key)
+            self.request('/api/retry/' + key, 409)
+            self.assertIsNone(self.server.submit(None, package=PACKAGE))
+            self.assertEqual(self.files(), before)
+            enqueue.assert_called_once()
+            work.assert_called_once_with(self.root, only=key, explore_only=True)
+            saved = self.request('/api/export/' + key)
+            self.assertTrue((self.root / saved['path']).is_file())
+            self.assertEqual(self.request('/api/export/' + key), saved)
+            self.assertEqual(len(self.request('/api/tasks')['tasks']), 1)
+
+    def test_scope_is_per_package_and_per_handoff_not_permanent_history(self):
+        first = self.request('/api/explore', 202, body=dict(package=PACKAGE))['key']
+        self.wait()
+        self.request('/api/explore', 202, body=dict(package='org.example.other'))
+        self.wait()
+        self.request('/api/explore', 409, body=dict(package=PACKAGE))
+        for only in (True, False):
+            with console.Console(self.root, explore_only=only, deepseek=False) as fresh:
+                self.assertFalse(any(row.get('this_handoff') for row in fresh.tasks()['tasks']))
+                key = fresh.submit(None, package=PACKAGE)
+                self.assertIsNotNone(key)
+                self.assertNotEqual(first, key)
+                fresh.worker.join(3)
+                self.assertFalse(fresh.worker.is_alive())
+                self.assertIsNone(fresh.submit(None, package=PACKAGE))
+
+    def test_normal_console_only_advances_once_per_explicit_terminal_key(self):
+        self.start_server(only=False)
+        body = dict(package=PACKAGE)
+        self.request('/api/explore', 400, body=body, previous=PAIR)
+        self.request('/api/explore', 409, body=body, previous=EXPLORE)
+        first = self.request('/api/explore', 202, body=body)['key']
+        self.wait()
+        before = self.files()
+        for _ in range(5):
+            self.request('/')
+            self.assertEqual(self.request('/api/explore', 409, body=body)['key'], first)
+        self.request('/api/explore', 409, body=dict(package='org.example.other'), previous=first)
+        self.assertEqual(self.files(), before)
+        barrier = threading.Barrier(6)
+
+        def advance(_):
+            barrier.wait(3)
+            return self.request('/api/explore', (202, 409), body=body, previous=first)
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            replies = list(pool.map(advance, range(6)))
+        self.wait()
+        second, = {r['key'] for r in replies}
+        self.assertNotEqual(first, second)
+        self.assertEqual(sum('error' not in r for r in replies), 1)
+        for prior in (None, first, EXPLORE):
+            self.assertEqual(self.request('/api/explore', 409, body=body, previous=prior)['key'], second)
+        latest, original = self.request('/api/tasks')['tasks']
+        self.assertTrue(latest['this_handoff'])
+        self.assertNotIn('this_handoff', original)
+        self.assertEqual((latest['key'], original['key']), (second, first))
+        third = self.request('/api/explore', 202, body=body, previous=second)['key']
+        self.wait()
+        for prior in (None, first, second):
+            self.assertEqual(self.request('/api/explore', 409, body=body, previous=prior)['key'], third)
+        self.assertEqual(len(self.request('/api/tasks')['tasks']), 3)
+
+    def test_normal_console_no_new_round_while_original_is_queued(self):
+        self.start_server(only=False)
+        body = dict(package=PACKAGE)
+        with queue.exclusive(self.root / 'device.lock'):
+            key = self.request('/api/explore', 202, body=body)['key']
+            self.wait()
+        self.assertEqual(self.request('/api/explore', 409, body=body, previous=key)['key'], key)
+        self.assertEqual(self.request('/api/retry/' + key, 202)['key'], key)
+        self.wait()
+        self.assertEqual(len(self.request('/api/tasks')['tasks']), 1)
+
+    def test_lost_receipt_after_write_only_allows_original_queued_retry(self):
+        enqueue = queue.enqueue
+
+        def write_then_fail(*args, **options):
+            enqueue(*args, **options)
+            raise OSError
+
+        with patch.object(queue, 'enqueue', side_effect=write_then_fail):
+            self.request('/api/explore', 409, body=dict(package=PACKAGE))
+        row, = self.request('/api/tasks')['tasks']
+        self.assertTrue(row['this_handoff'] and row['retryable'])
+        key = row['key']
+        self.request('/api/explore', 409, body=dict(package=PACKAGE))
+        self.request('/api/retry/' + key, 202)
+        self.wait()
+        self.assertEqual(self.request('/api/explore', 409, body=dict(package=PACKAGE))['key'], key)
+        self.assertEqual(len(self.request('/api/tasks')['tasks']), 1)
+
+    def test_existing_queued_retry_uses_handoff_and_cannot_run_second_key(self):
+        for key in (EXPLORE, 'ex-' + '3' * 16):
+            queue.enqueue(self.root, key, 'explore', origin='console', package=PACKAGE)
+        self.request('/api/retry/' + EXPLORE, 202)
+        self.wait()
+        later, old = self.request('/api/tasks')['tasks']
+        self.assertTrue(old['this_handoff'])
+        self.assertFalse(later['retryable'])
+        self.request('/api/retry/' + later['key'], 409)
+        self.assertEqual(self.request('/api/explore', 409, body=dict(package=PACKAGE))['key'], EXPLORE)
 
     def test_history_readable_cleanup_still_blocks_and_legacy_explore_still_works(self):
         folder = self.pair(status='blocked', restored=True, cleanup='unknown')

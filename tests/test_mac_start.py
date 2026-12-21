@@ -315,8 +315,9 @@ class TestHandoff(unittest.TestCase):
                     patch.object(m, 'interact') as opened:
                 m.main()
                 opened.assert_called_once_with(True)
-        with self.assertRaises(m.Hold):
-            run_menu('0.3.0-preview.15')
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16'):
+            with self.subTest(version=version), self.assertRaises(m.Hold):
+                run_menu(version)
         self.assertFalse(self.host.history)
         run_menu(m.EXPLORER_VERSION)
         self.assertEqual(set(self.host.live), {'old'})
@@ -339,8 +340,10 @@ class TestHandoff(unittest.TestCase):
         source.write_text('a'*40+'\n')
         contract = paths['bundle']/'workbench/clone/contract.json'
         contract.parent.mkdir(parents=True)
-        contract.write_bytes(m.canonical(dict(operator=dict(version='0.3.0-preview.15'))))
-        m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16'):
+            with self.subTest(version=version):
+                contract.write_bytes(m.canonical(dict(operator=dict(version=version))))
+                m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
         contract.write_bytes(m.canonical(dict(operator=dict(version=m.EXPLORER_VERSION))))
         digests = m.approved_bytes(paths)
         approved = dict(digests, source_commit='a'*40)

@@ -25,8 +25,11 @@ def _drift_summary(event):
     rows = event.get('drift_checks')
     if not isinstance(rows, list):
         return ''
+    from .device import valid_rolls
+    if valid_rolls(event.get('rolling_pairs')):
+        rows = rows[:1] + [r['changes'] for r in event['rolling_pairs']] + rows[1:2]
     names = ['、'.join(label for key, label in DRIFT_LABEL.items() if key in row)
-             for row in rows[:2] if isinstance(row, list)]
+             for row in rows[:5] if isinstance(row, list)]
     return (' · 截图前后有差异的项目　' + ' / '.join(names) + '（按位置比较，顺序变化可能影响多项）') if names else ''
 
 
@@ -44,6 +47,14 @@ def launch_metrics(run):
         return {}
     first, second = data['windows_ms']
     fields = {'首采间隔（毫秒）': first, '补采间隔（毫秒）': second}
+    if 'rolling_pairs' in event:
+        from .device import valid_rolls
+        if not valid_rolls(event['rolling_pairs']):
+            return {}
+        fields = {'首采间隔（毫秒）': first}
+        for i, row in enumerate(event['rolling_pairs'], 1):
+            fields[f'补采窗口 {i}（毫秒）'] = row['ms']
+        fields['补采末次间隔（毫秒）'] = second
     if 'inventory' in data:
         counts = data['inventory']
         fields.update({'独立预读次数': counts['reads'], '首次可点控件': counts['controls'],
@@ -226,6 +237,10 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
         detail = ''
         if explore and e.get('resampled') is True:
             detail = ' · 首次截图前后状态不同，丢弃该帧并追加一次只读采样'
+            if 'rolling_pairs' in e:
+                from .device import valid_rolls
+                if valid_rolls(e['rolling_pairs']):
+                    detail += f"（补采内另丢弃 {len(e['rolling_pairs'])} 个不一致窗口，未重复启动）"
         elif explore and e['kind'] == 'scroll':
             detail = ' · 继续滚动' if e.get('continuation') else ''
             detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
