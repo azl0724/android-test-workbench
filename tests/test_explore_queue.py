@@ -51,6 +51,72 @@ class ExploreQueueTests(unittest.TestCase):
     def work(self):
         return queue.work(self.root, only=KEY)
 
+    def test_failed_creation_proof_is_local_read_only_and_non_retryable(self):
+        from workbench import clone, console
+        self.folder.mkdir(parents=True)
+        task = dict(id=KEY, key=KEY, status='blocked', profile='explore', origin='console',
+                    package=PKG, capture_mode='paired-v1', cleanup='unknown', exit_code=2,
+                    restored=True, phase='受阻', artifacts={})
+        path = self.folder/'task.json'
+        marker = self.folder/'session.private.json'
+        put(path, task)
+        put(marker, dict(creating='initial'))
+        before = path.read_bytes(), marker.read_bytes()
+        with patch.object(clone, 'launch_evidence', create=True) as proof:
+            proof.confirmed_abort.return_value = False
+            self.assertEqual(queue.unresolved(self.root), self.folder)
+            self.assertNotIn('confirmed_abort', console.snapshot(self.folder))
+            proof.confirmed_abort.return_value = True
+            self.assertEqual(queue._scan(self.root), (None, []))
+            row = console.snapshot(self.folder)
+            self.assertIs(row['confirmed_abort'], True)
+            self.assertIn('清理核验', row['run_summary']['任务'])
+            self.assertEqual((row['status'], row['cleanup'], row['exit_code']), ('blocked', 'unknown', 2))
+            with self.assertRaisesRegex(RuntimeError, '没有待执行任务'):
+                self.work()
+            self.assertEqual((path.read_bytes(), marker.read_bytes()), before)
+            for fields in (dict(active=True), dict(checking=True), dict(status='failed'),
+                           dict(capture_mode=None), dict(restored=False), dict(exit_code=0)):
+                put(path, dict(task, **fields))
+                self.assertEqual(queue.unresolved(self.root), self.folder)
+            put(path, task)
+            for bad in (dict(creating='initial', id='x'), dict(closed=True), dict(creating=1)):
+                put(marker, bad)
+                self.assertEqual(queue.unresolved(self.root), self.folder)
+            put(marker, dict(creating='initial'))
+            for phase in ('first', 'replay'):
+                other = self.folder/phase/'session.private.json'
+                other.parent.mkdir()
+                put(other, dict(creating='initial'))
+                self.assertEqual(queue.unresolved(self.root), self.folder)
+                other.unlink()
+            proof.confirmed_abort.side_effect = [True, False]
+            self.assertEqual(queue.unresolved(self.root), self.folder)
+        self.identify.assert_not_called()
+        self.worker.assert_not_called()
+
+    def test_continuation_is_never_a_queue_entry_or_an_independent_clearance(self):
+        from workbench import clone
+        sidecar = self.root/'.unlaunched-v1'
+        (sidecar/KEY).mkdir(parents=True)
+        put(sidecar/(KEY+'.claim.json'), dict(claim=True))
+        put(sidecar/KEY/'task.json', dict(status='queued', queued=1))
+        self.assertEqual(queue._scan(self.root), (sidecar, []))
+        self.folder.mkdir(parents=True)
+        put(self.folder/'task.json', dict(id=KEY, key=KEY, origin='console', profile='explore',
+            capture_mode='paired-v1', status='blocked', exit_code=2, cleanup='unknown', restored=True))
+        put(self.folder/'session.private.json', dict(creating='initial'))
+        with patch.object(clone, 'launch_evidence', create=True) as proof:
+            # A queued/active or ambiguous continuation invalidates the proof.
+            proof.confirmed_abort.return_value = False
+            self.assertEqual(queue._scan(self.root), (self.folder, []))
+            put(sidecar/KEY/'task.json', dict(status='insufficient', cleanup='confirmed'))
+            proof.confirmed_abort.return_value = True
+            self.assertEqual(queue._scan(self.root), (None, []))
+            (sidecar/NEXT).mkdir()
+            self.assertEqual(queue._scan(self.root), (sidecar, []))
+        self.worker.assert_not_called()
+
     def test_admission_rechecks_all_three_histories_under_queue_lock(self):
         self.submit()
         self.assertIsNone(queue.unresolved(self.root))

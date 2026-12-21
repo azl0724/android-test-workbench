@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APK = "fixtures/clone_probe/clone-probe.apk"
 DOCS = ("docs/workbench-console.md", "docs/workbench-exploration.md")
 CAPTURE_LOG = "scripts/capture_log.js"
-VERSION = "0.3.0-preview.18"
+EVIDENCE = ("workbench/clone/idle_evidence.py", "workbench/clone/launch_evidence.py")
+VERSION = "0.3.0-preview.19"
 NAME = f"workbench-console-{VERSION}"
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 LAUNCHER = """#!/bin/bash
@@ -58,6 +59,8 @@ def main():
     files = sorted(sources())
     if CAPTURE_LOG not in files:
         raise SystemExit("Missing device capture log filter")
+    if not set(EVIDENCE).issubset(files):
+        raise SystemExit("Missing historical handoff verifier")
     contract = json.loads((ROOT / "workbench/clone/contract.json").read_bytes())
     if contract["operator"]["version"] != VERSION:
         raise SystemExit("Console version does not match the contract")

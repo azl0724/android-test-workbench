@@ -433,13 +433,80 @@ class TestHandoff(unittest.TestCase):
                     patch.object(m, 'interact') as opened:
                 m.main()
                 opened.assert_called_once_with(True)
-        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17'):
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', '0.3.0-preview.18'):
             with self.subTest(version=version), self.assertRaises(m.Hold):
                 run_menu(version)
         self.assertFalse(self.host.history)
         run_menu(m.EXPLORER_VERSION)
         self.assertEqual(set(self.host.live), {'old'})
         self.assertTrue(m.read(self.root/'handoff.json')['explore_only'])
+
+    def test_preview18_continuation_requires_exact_paired_build_and_never_resubmits(self):
+        from scripts import continue_unlaunched
+        self.assertEqual(m.CONTINUATION_SOURCE, continue_unlaunched.SOURCE)
+        self.assertEqual(m.CONTINUATION_BUNDLE, continue_unlaunched.BUNDLE_SHA256)
+        self.prepare_capture()
+        m.atomic(self.root/'paths.json', b'{}')
+        folder = self.host.p['bundle']
+        contract = folder/'workbench/clone/contract.json'
+        contract.parent.mkdir(parents=True)
+        m.atomic(contract, m.canonical(dict(operator=dict(version='0.3.0-preview.18'))))
+        source = folder/'SOURCE_COMMIT'
+        source.write_text(m.CONTINUATION_SOURCE+'\n')
+        for i in range(141):
+            (folder/str(i)).touch()
+        self.host.pins = dict(source_commit=m.CONTINUATION_SOURCE, bundle=m.inventory(folder))
+        # Synthetic files have the correct version and count but no matching release digest.
+        with patch.dict(m.os.environ, ATW_CAPTURE_MODE='paired-v1'), self.assertRaises(m.Hold):
+            m.check_exploration_bundle(self.host)
+        self.enterContext(patch.object(m, 'CONTINUATION_BUNDLE', self.host.pins['bundle']))
+        for mode in ('', 'paired-v2'):
+            with patch.dict(m.os.environ, ATW_CAPTURE_MODE=mode), self.assertRaises(m.Hold):
+                m.check_exploration_bundle(self.host)
+        with patch.dict(m.os.environ, ATW_CAPTURE_MODE='paired-v1'):
+            for key in ('source_commit', 'bundle'):
+                with patch.dict(self.host.pins, {key:'other'}), self.assertRaises(m.Hold):
+                    m.check_exploration_bundle(self.host)
+            source.write_text(m.CONTINUATION_SOURCE)
+            with self.assertRaises(m.Hold):
+                m.check_exploration_bundle(self.host)
+            source.write_text(m.CONTINUATION_SOURCE+'\n')
+            (folder/'0').write_text('changed after approval')
+            with self.assertRaises(m.Hold):
+                m.check_exploration_bundle(self.host)
+            (folder/'0').unlink()
+            with self.assertRaisesRegex(m.Hold, '数量'):
+                m.check_exploration_bundle(self.host)
+            (folder/'0').symlink_to(folder/'1')
+            with self.assertRaisesRegex(m.Hold, '链接'):
+                m.check_exploration_bundle(self.host)
+            (folder/'0').unlink()
+            (folder/'0').touch()
+            m.check_exploration_bundle(self.host)
+        self.assertFalse(self.host.history)
+
+        self.enterContext(patch.object(m, 'STORE', self.root))
+        self.enterContext(patch.object(m, 'Mac', return_value=self.host))
+        self.enterContext(patch.object(m.os, 'umask'))
+        self.enterContext(patch('builtins.print'))
+        record = self.root/'handoff.json'
+        with patch.dict(m.os.environ, ATW_CAPTURE_MODE='paired-v1'), \
+                patch('builtins.input', side_effect=['5','TEST']), \
+                patch.object(m, 'interact', side_effect=lambda only: setattr(self.host, 'busy', True)), \
+                self.assertRaises(m.Hold):
+            m.main()
+        self.assertEqual(m.read(record)['phase'], 'console')
+        self.assertEqual(m.read(record)['capture_mode'], 'paired-v1')
+        self.host.busy = False
+        with patch.dict(m.os.environ, clear=True), patch.object(m, 'interact') as opened:
+            with patch('builtins.input', return_value='3'):
+                m.main()
+            self.assertEqual(m.read(record)['phase'], 'restored')
+            self.host.scope = 'preview.17'
+            with patch('builtins.input', return_value='4'):
+                m.main()
+            opened.assert_not_called()
+        self.assertEqual(self.host.history, ['-old', '+driver', '+console', '-console', '-driver', '+old'])
 
     def test_old_and_new_distribution_require_exact_approved_bytes(self):
         paths = {name: self.root/name for name in m.PATHS}
@@ -458,7 +525,7 @@ class TestHandoff(unittest.TestCase):
         source.write_text('a'*40+'\n')
         contract = paths['bundle']/'workbench/clone/contract.json'
         contract.parent.mkdir(parents=True)
-        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17'):
+        for version in ('0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', '0.3.0-preview.18'):
             with self.subTest(version=version):
                 contract.write_bytes(m.canonical(dict(operator=dict(version=version))))
                 m.verify_distribution(paths, dict(m.approved_bytes(paths), source_commit='a'*40))
@@ -590,6 +657,26 @@ class TestHandoff(unittest.TestCase):
             local.write_bytes(data+b'\n')
             with self.assertRaisesRegex(m.Hold, '未核准'):
                 m.no_change(missing)
+
+    def test_abort_verifier_has_its_own_pin_and_no_import_fallback(self):
+        launcher = self.root/'mac_start.py'
+        launcher.touch()
+        data = b'def confirmed_abort(folder):\n    return False\n'
+        local = self.root/'launch_evidence.py'
+        (self.root/'idle_evidence.py').write_bytes(data)
+        with patch.object(m, '__file__', str(launcher)), \
+                patch.object(m, 'LAUNCH_EVIDENCE_SHA256', m.digest(data)):
+            with self.assertRaises(m.Hold):
+                m.launch_evidence('confirmed_abort', self.root)
+            local.symlink_to(self.root/'idle_evidence.py')
+            with self.assertRaises(m.Hold):
+                m.launch_evidence('confirmed_abort', self.root)
+            local.unlink()
+            local.write_bytes(data)
+            self.assertFalse(m.launch_evidence('confirmed_abort', self.root))
+            local.write_bytes(data+b'\n')
+            with self.assertRaisesRegex(m.Hold, '未核准'):
+                m.launch_evidence('confirmed_abort', self.root)
 
     def test_unchanged_activation_allows_handoff_without_regrading(self):
         self.disk_baseline()
@@ -831,6 +918,113 @@ class TestHandoff(unittest.TestCase):
         marker = folder/'first/session.private.json'
         m.atomic(marker, m.canonical(dict(id='a'*32, at='then')))
         return folder, task, marker
+
+    def abort_incident(self):
+        folder = self.root/'clone-v1'/('ex-'+'2'*16)
+        folder.mkdir(parents=True)
+        task = dict(key=folder.name, id=folder.name, profile='explore', origin='console', phase='受阻',
+                    revision='a'*40, build='b'*64, capture_mode='paired-v1', package='org.example.app',
+                    status='blocked', exit_code=2, worker_exit=1, cleanup='unknown', restored=True)
+        marker = folder/'session.private.json'
+        m.atomic(folder/'task.json', m.canonical(task))
+        m.atomic(marker, m.canonical({'creating':'then'}))
+        return folder, task, marker
+
+    def test_abort_requires_independent_disk_review_in_both_console_versions(self):
+        self.disk_baseline()
+        folder, task, marker = self.abort_incident()
+        visible = dict(task, active=False, checking=False, review_consent=False, deputy={})
+        for key in ('id', 'worker_exit'):
+            del visible[key]
+        data = dict(active=None, tasks=[visible], deepseek=False, explore_only=True, capture_mode='paired-v1')
+        def drain():
+            m.drained(data, self.root, explore_only=True, capture_mode='paired-v1')
+        for extra in ({}, {'confirmed_abort':True}):
+            visible.update(extra)
+            for answer in (None, False, 1):
+                with patch.object(m, 'launch_evidence', return_value=answer):
+                    with self.assertRaises(m.Hold):
+                        m.idle_queue(self.root)
+                    with self.assertRaises(m.Hold):
+                        drain()
+            with patch.object(m, 'launch_evidence', return_value=True) as proof:
+                m.idle_queue(self.root)
+                drain()
+                proof.assert_called_with('confirmed_abort', folder)
+        with patch.object(m, 'launch_evidence', side_effect=[True, False]), self.assertRaises(m.Hold):
+            m.idle_queue(self.root)
+        with patch.object(m, 'launch_evidence', return_value=True):
+            for key, value in [('active',True), ('checking',True), ('confirmed_abort',False),
+                               ('revision','c'*40), ('build','d'*64), ('capture_mode','other'),
+                               ('package','org.example.other'), ('restored',False), ('origin','cli')]:
+                with self.subTest(key=key), patch.dict(visible, {key:value}), self.assertRaises(m.Hold):
+                    drain()
+            del visible['revision'], visible['capture_mode']
+            drain()  # An older projection can omit both. The source is still the original on disk.
+            with self.assertRaises(m.Hold):
+                m.drained(data, explore_only=True, capture_mode='paired-v1')
+            self.assertEqual(m.read(folder/'task.json'), task)
+            self.assertEqual(m.read(marker), {'creating':'then'})
+            for key, value in [('status','failed'), ('restored',False), ('origin','cli'),
+                               ('capture_mode',None), ('id','bad'), ('exit_code',0), ('checking',True)]:
+                m.atomic(folder/'task.json', m.canonical(dict(task, **{key:value})))
+                with self.subTest(key=key), self.assertRaises(m.Hold):
+                    m.idle_queue(self.root)
+            m.atomic(folder/'task.json', m.canonical(task))
+            for invalid in ({}, {'id':'abc'}, {'creating':'then','closed':True}):
+                m.atomic(marker, m.canonical(invalid))
+                with self.assertRaises(m.Hold):
+                    m.idle_queue(self.root)
+            m.atomic(marker, m.canonical({'creating':'then'}))
+            (folder/'first').mkdir()
+            m.atomic(folder/'first/session.private.json', marker.read_bytes())
+            with self.assertRaises(m.Hold):
+                m.idle_queue(self.root)
+
+    def test_abort_only_excludes_the_exact_failed_creation_after_a_closed_probe(self):
+        previous, _, _ = self.incident()
+        folder, _, _ = self.abort_incident()
+        host = m.Mac.__new__(m.Mac)
+        host.p = dict(root=self.root, log=self.root/('c'*32+'.log'))
+        path = self.root/('b'*32+'.log')
+        header = (b'Welcome to Appium\n' + m.DRIVER_READY.encode() +
+                  b'\nAppium REST http interface listener started\n')
+        probe = (b'--> POST /session -\nNew driver session created successfully, session aa\n'
+                 b'<-- POST /session 200 -\n--> DELETE /session/aa -\n'
+                 b'Removing session aa from session list\n<-- DELETE /session/aa 200 -\n')
+        failed = b'--> POST /session -\n<-- POST /session 500 -\n'
+        raw = header + probe + failed
+        def prior(name, candidate, *args):
+            self.assertEqual(candidate, previous)
+            if name == 'reconciled':
+                return True
+            self.assertEqual(name, 'reviewed_prefix')
+            return None
+        def verifier(name, *args):
+            if name == 'confirmed_abort':
+                return args == (folder,)
+            self.assertEqual(name, 'reviewed_abort')
+            root, log, source = args
+            self.assertEqual(root, self.root)
+            return result if log == path and source == raw else None
+        with patch.object(m, 'STORE', self.root), patch.object(m, 'evidence', side_effect=prior), \
+                patch.object(m, 'launch_evidence', side_effect=verifier):
+            self.assertEqual(m.idle_queue(self.root), previous)
+            result = header + probe
+            self.assertEqual(host.driver_trace(path, raw), raw.decode())
+            with self.assertRaises(m.Hold):
+                m.trace_idle(raw.decode())
+            with self.assertRaises(m.Hold):
+                host.driver_trace(self.root/('d'*32+'.log'), raw)
+            for result in (None, True, b'', header, header + probe + b'\n'):
+                with self.assertRaises(m.Hold):
+                    host.driver_trace(path, raw)
+            for raw in (header + probe + failed*2, header + probe + failed + b'--> POST /session -\n',
+                        header + probe.replace(b'Removing session aa', b'Removing session bb') + failed,
+                        header + probe + failed + b'partial', header + probe + failed + b'ATW_CAPTURE_AUDIT_INVALID\n'):
+                result = raw.replace(failed, b'', 1)
+                with self.assertRaises(m.Hold):
+                    host.driver_trace(path, raw)
 
     def test_review_is_required_and_read_only(self):
         folder, task, marker = self.incident()
