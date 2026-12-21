@@ -1,0 +1,315 @@
+{
+  "source": "7bc255146c30504998ac5755e5262d15a68f9ddb",
+  "source_blob": "3993f530af4f4a0780930c1b66e0b124835b397d",
+  "html_vectors": [
+    {
+      "id": "H01-mixed-outcomes",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "package": "com.example.fixture",
+        "app_version": "2.0",
+        "device": "synthetic-A",
+        "complete": false,
+        "cases": [
+          {
+            "id": "auto-read",
+            "source": "auto",
+            "verdict": "passed",
+            "attempts": 2,
+            "page": "home",
+            "control": "catalog",
+            "path": [
+              "home",
+              "catalog"
+            ],
+            "expected": "目录可见",
+            "actual": "目录可见",
+            "evidence": []
+          },
+          {
+            "id": "manual-save",
+            "source": "manual",
+            "verdict": "passed",
+            "attempts": 1,
+            "page": "edit",
+            "control": "save",
+            "path": [
+              "home",
+              "edit"
+            ],
+            "expected": "重开后值一致",
+            "actual": "重开后值一致",
+            "evidence": []
+          },
+          {
+            "id": "manual-assert",
+            "source": "manual",
+            "verdict": "failed",
+            "attempts": 1,
+            "page": "detail",
+            "control": "title",
+            "path": [
+              "home",
+              "detail"
+            ],
+            "expected": "标题 A",
+            "actual": "标题 B",
+            "attribution": "app",
+            "evidence": [
+              "evidence/assertion.png"
+            ]
+          },
+          {
+            "id": "permission",
+            "source": "auto",
+            "verdict": "blocked",
+            "attempts": 1,
+            "page": "home",
+            "control": "permission",
+            "path": [
+              "home"
+            ],
+            "reason": "authorization_missing",
+            "attribution": "environment",
+            "evidence": []
+          },
+          {
+            "id": "budget",
+            "source": "auto",
+            "verdict": "not_run",
+            "attempts": 0,
+            "page": "detail",
+            "control": "next",
+            "path": [
+              "home",
+              "detail"
+            ],
+            "reason": "budget_exhausted",
+            "evidence": []
+          },
+          {
+            "id": "unknown-result",
+            "source": "auto",
+            "verdict": "unknown",
+            "attempts": 1,
+            "page": "home",
+            "control": "refresh",
+            "path": [
+              "home"
+            ],
+            "reason": "missing_observation",
+            "attribution": "insufficient_evidence",
+            "evidence": []
+          }
+        ],
+        "inventory": [
+          {
+            "page": "home",
+            "control": "label",
+            "state": "discovered"
+          },
+          {
+            "page": "home",
+            "control": "catalog",
+            "state": "operated"
+          },
+          {
+            "page": "catalog",
+            "control": "title",
+            "state": "verified"
+          },
+          {
+            "page": "home",
+            "control": "permission",
+            "state": "blocked"
+          },
+          {
+            "page": "detail",
+            "control": "next",
+            "state": "not_run"
+          }
+        ],
+        "artifact_manifest": [
+          {
+            "path": "evidence/assertion.png",
+            "exists": true,
+            "kind": "synthetic_image"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 6,
+        "passed": 2,
+        "failed": 1,
+        "blocked": 1,
+        "not_run": 1,
+        "unknown": 1,
+        "denominator": 3,
+        "pass_rate": {
+          "numerator": 2,
+          "denominator": 3,
+          "display_percent": "66.7%"
+        },
+        "complete": false,
+        "inventory_states": [
+          "discovered",
+          "operated",
+          "verified",
+          "blocked",
+          "not_run"
+        ],
+        "failure_attribution": "app",
+        "linkable_evidence": [
+          "evidence/assertion.png"
+        ]
+      }
+    },
+    {
+      "id": "H02-no-denominator",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "complete": false,
+        "cases": [
+          {
+            "id": "blocked",
+            "verdict": "blocked",
+            "reason": "device_disconnected"
+          },
+          {
+            "id": "unexecuted",
+            "verdict": "not_run",
+            "reason": "budget_exhausted"
+          },
+          {
+            "id": "unknown",
+            "verdict": "unknown",
+            "reason": "missing_observation"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 3,
+        "passed": 0,
+        "failed": 0,
+        "blocked": 1,
+        "not_run": 1,
+        "unknown": 1,
+        "denominator": 0,
+        "pass_rate": null,
+        "display": "无可判定用例",
+        "complete": false
+      }
+    },
+    {
+      "id": "H03-discovered-not-passed",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "complete": true,
+        "cases": [],
+        "inventory": [
+          {
+            "page": "home",
+            "control": "open",
+            "state": "operated"
+          },
+          {
+            "page": "detail",
+            "control": "label",
+            "state": "discovered"
+          }
+        ]
+      },
+      "expected": {
+        "case_count": 0,
+        "denominator": 0,
+        "pass_rate": null,
+        "display": "无可判定用例",
+        "no_business_pass_claim": true
+      }
+    },
+    {
+      "id": "H04-escape-and-evidence",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "title": "<b>测试文本 & 引号 \"</b>",
+        "app_text": "<script>fixture_only</script>",
+        "evidence": [
+          "evidence/ok.png",
+          "evidence/missing.png",
+          "../outside.png",
+          "https://example.invalid/test.png",
+          "evidence/../secret.png",
+          "evidence/link-outside.png"
+        ],
+        "artifact_manifest": [
+          {
+            "path": "evidence/ok.png",
+            "exists": true,
+            "within_run": true
+          },
+          {
+            "path": "evidence/missing.png",
+            "exists": false
+          },
+          {
+            "path": "evidence/link-outside.png",
+            "exists": true,
+            "within_run": false
+          }
+        ]
+      },
+      "expected": {
+        "linkable_evidence": [
+          "evidence/ok.png"
+        ],
+        "reject_external_or_missing_links": true,
+        "display_app_text_as_literal": true,
+        "no_active_script": true,
+        "missing_evidence_visible": true
+      }
+    },
+    {
+      "id": "H05-legacy-compatibility",
+      "input": {
+        "evidence_kind": "synthetic_fixture",
+        "legacy_report": {
+          "schema": 1,
+          "package": "com.example.fixture",
+          "mode": "run",
+          "environment": {
+            "version": "1.0",
+            "model": "synthetic",
+            "android_version": "34"
+          },
+          "exploration": {
+            "pages": [
+              {
+                "id": "home",
+                "title": "首页",
+                "path": []
+              }
+            ],
+            "coverage": [],
+            "issues": []
+          },
+          "validation": {
+            "coverage": [],
+            "issues": []
+          },
+          "issues": []
+        }
+      },
+      "expected": {
+        "legacy_schema_unchanged": 1,
+        "legacy_files_unchanged": [
+          "report.json",
+          "coverage.md",
+          "issues.md"
+        ],
+        "html_distinct_artifact": true,
+        "original_fixture_bytes_unchanged": true,
+        "legacy_compare_contract_unchanged": true
+      }
+    }
+  ]
+}
