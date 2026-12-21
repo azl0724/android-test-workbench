@@ -56,3 +56,22 @@ jobs:
           path: dist/workbench-console-0.3.0-preview.17.zip
           if-no-files-found: error
           retention-days: 30
+
+  paired-capture-experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exercise the local-only capture core and compile against Android API 34
+        run: |
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          src=experiments/paired_capture
+          classes=$(mktemp -d)
+          javac -encoding UTF-8 -Xlint:all -Werror -d "$classes" "$src/PairedCapture.java" "$src/test/PairedCaptureTest.java"
+          java -cp "$classes" dev.workbench.capture.PairedCaptureTest
+          javac -encoding UTF-8 -cp "$classes:$ANDROID_HOME/platforms/android-34/android.jar" -d "$classes" "$src/AndroidCapture.java"
+          python3 -B "$src/timing.py"
+          python3 -B -m unittest discover -s tests -p test_local_capture_pair.py -v
