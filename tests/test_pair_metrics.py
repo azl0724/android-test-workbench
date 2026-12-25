@@ -18,6 +18,7 @@ from workbench.clone import exploration, queue
 # boundary is synthetic. One launch discards two images, then matches or drifts.
 DRIVER = blocked.FAKE.split('device.rpc =')[0] + """
 device.require_capture_assistants = lambda serial, guard: None
+device.focus_snapshot = lambda serial, package, user, timeout: "ready"
 def page(text):
     return (f'<hierarchy><node package="{target["package"]}" text="{text}" '
             'class="Button" enabled="true" clickable="true"/></hierarchy>')

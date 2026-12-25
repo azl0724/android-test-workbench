@@ -109,7 +109,7 @@ class ConsoleTests(unittest.TestCase):
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.20', page)
+        self.assertIn('0.3.0-preview.21', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertNotIn('id="consent"', page)
         self.assertNotIn("$('consent')", page)

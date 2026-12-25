@@ -35,7 +35,7 @@ def _drift_summary(event):
 
 def foreground_diagnostic(task, run):
     """Only a fixed stage label and probe ordinal, never the foreground package."""
-    from .device import valid_foreground_check
+    from .device import FOCUS_LABELS, valid_foreground_check
     check = run.get('foreground_check')
     events = run.get('events')
     if (task.get('profile') != 'explore' or task.get('capture_mode') != 'paired-v1'
@@ -45,7 +45,14 @@ def foreground_diagnostic(task, run):
             or events[0].get('kind') != 'launch' or events[0].get('session_start') is not True
             or not valid_foreground_check(check)):
         return ''
-    stages = {'before_source': '读取界面树前', 'after_source': '读取界面树后', 'after_pair': '设备端配对返回后'}
+    if 'focus' in check:
+        label = FOCUS_LABELS[check['focus']]
+        if check['stage'] == 'handoff':
+            return f"启动交接第 {check['index']} 次检查，{label}。"
+        if check['stage'] == 'precheck':
+            return f"补采读取界面树前，{label}。"
+        return f"设备端配对返回后，第 {check['index']} 次预读，{label}。"
+    stages = {'before_pair': '设备端配对前', 'before_source': '读取界面树前', 'after_source': '读取界面树后', 'after_pair': '设备端配对返回后'}
     attempt = '补采' if events[0].get('resampled') is True else '首采'
     return f"{attempt}第 {check['index']} 次预读，{stages[check['stage']]}发现前台应用与目标不一致。"
 

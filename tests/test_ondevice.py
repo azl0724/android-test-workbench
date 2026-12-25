@@ -11,7 +11,7 @@ from workbench.blind import worker
 from workbench.blind.common import put, read
 from workbench.blind.device import (MAX_PAIR_REPLY, PAIR_SCRIPT, OutsideTarget, Phone, RemoteError,
                                     SETTINGS, rpc as send, valid_device_pairs)
-from workbench.blind.engine import Limit, Stopped
+from workbench.blind.engine import Limit, Stopped, UnknownAction
 from workbench.blind.screen import navigation_view
 
 
@@ -24,10 +24,15 @@ def row(matched=True, **extra):
     return dict(host_ms=1500, interval_ms=230, bitmap_ms=58, encode_ms=97, matched=matched) | extra
 
 
+def dynamic(label):
+    return page('帮助').replace('</hierarchy>', page(label).split('<hierarchy>')[1])
+
+
 class OnDevice(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ATW_CAPTURE_MODE='paired-v1'))
         fixtures.CaptureDrift.setUp(self)
+        self.focus = self.enterContext(patch('workbench.blind.device.focus_snapshot', return_value='ready'))
         self.sources = iter([STABLE] * 50)
         self.responses = [pair()]
         self.requests = []
@@ -115,6 +120,20 @@ class OnDevice(unittest.TestCase):
         self.assertNotIn('device_pairs', second)
         self.assertEqual(first['device_pairs'], [row()])
 
+    def test_confirmed_launch_pairs_after_one_safe_probe(self):
+        self.sources = iter([dynamic('促销甲')] * 6)
+        captured = dynamic('促销乙')
+        self.responses = [pair(captured, captured)]
+        event = self.engine.move('launch', '探索')
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertEqual(self.calls.count('/source'), 1)
+        self.assertEqual(self.calls.count('pair'), 1)
+        self.assertNotIn('/screenshot', self.calls)
+        self.assertEqual(event['device_pairs'], [row()])
+        self.assertEqual((self.root/'frame-0001.xml').read_bytes(), captured.encode())
+        self.assertEqual((self.root/'frame-0001.png').read_bytes(), PNG)
+        self.assertEqual(self.settings, [150, 10000])
+
     def test_risk_transition_and_pair_own_xml(self):
         self.sources = iter([page('支付')] * 3 + [page('帮助')] * 2)
         self.engine.discover()
@@ -131,8 +150,6 @@ class OnDevice(unittest.TestCase):
             self.assertNotIn(self.requests[0].encode(), file.read_bytes())
 
     def test_moving_labels_start_after_two_independent_probes(self):
-        def dynamic(label):
-            return page('帮助').replace('</hierarchy>', page(label).split('<hierarchy>')[1])
         self.sources = iter(map(dynamic, ['促销甲', '促销乙', '促销丙']))
         self.responses = [pair(dynamic('促销丁'), dynamic('促销丁'))]
         _, xml, _, _ = self.phone.observe(launching=True)
@@ -221,13 +238,14 @@ class OnDevice(unittest.TestCase):
         self.assertNotIn('device_pairs', self.run_data['events'][0])
         self.assertEqual(self.run_data['frames'], [])
 
-    def test_uncertain_launch_does_not_grant_spare(self):
+    def test_uncertain_launch_never_observes_or_restarts(self):
         self.launch_timeout = True
-        self.responses = [pair(page('discard-0'), page('discard-1')), pair()]
-        with self.assertRaises(OutsideTarget):
+        with self.assertRaises(UnknownAction):
             self.engine.discover()
-        self.assertEqual(len(self.requests), 1)
-        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertEqual(self.calls, ['/execute/sync'])
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.settings, [])
+        self.focus.assert_not_called()
         self.assertNotIn('resampled', self.run_data['events'][0])
         self.assertEqual(self.run_data['frames'], [])
 

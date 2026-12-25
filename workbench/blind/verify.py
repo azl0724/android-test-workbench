@@ -10,7 +10,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import POLICY, canonical, read, require, sha, manifest
-from .device import (CAPTURE_REASONS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
+from .device import (CAPTURE_REASONS, FOCUS_PAUSE_MS, FOCUS_SECONDS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
                      OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_device_pairs, valid_diagnostic,
                      valid_foreground_check, valid_rolls, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
@@ -522,6 +522,11 @@ def _blocked_trace(folder, task):
                 and valid_foreground_check(check), '前台检查记录无效')
         # The canonical comparison below binds this to exactly one launch,
         # one session and no frames. Older records have no stage to infer.
+        if check['stage'] == 'precheck':
+            require('resampled' in event and 'rolling_pairs' not in event, '补采前台检查阶段异常')
+        if check['stage'] in ('handoff', 'before_pair'):
+            require(not checks and 'device_pairs' not in event and 'resampled' not in event,
+                    '启动交接不应含采集或补采')
         expected['foreground_check'] = check
     retry_at = []
     retries = folder/'observation-retries.json'
@@ -579,7 +584,14 @@ def _blocked_trace(folder, task):
     # has its own wait above. Rolling windows share the final probe sequence.
     if 'foreground_check' in run:
         gaps = run['foreground_check']['index'] - 1
-        earliest_end += max(gaps, int('rolling_pairs' in event)) * STABILITY_WAIT_MS
+        if check.get('focus') == 'deadline':
+            earliest_end += FOCUS_SECONDS * 1000
+        if check['stage'] == 'handoff':
+            if check['focus'] != 'deadline':
+                earliest_end += gaps * FOCUS_PAUSE_MS
+        else:
+            passed_gap = check['stage'] in ('before_pair', 'paired_return', 'after_pair')
+            earliest_end += max(gaps, int(passed_gap or 'rolling_pairs' in event)) * STABILITY_WAIT_MS
     elif 'rolling_pairs' in event or run['capture_code'] in ('post_barrier', 'drift'):
         earliest_end += STABILITY_WAIT_MS
     require(elapsed == round(elapsed, 3) and earliest_end <= ms[-2] + 2 and

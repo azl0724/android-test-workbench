@@ -71,8 +71,16 @@ def _policies(view):
 
 
 def valid_foreground_check(check):
+    if type(check) is dict and set(check) == {'stage', 'index', 'focus'}:
+        return (type(check['stage']) is str and check['stage'] in ('handoff', 'paired_return', 'precheck')
+                and type(check['focus']) is str and check['focus'] in FOCUS_LABELS
+                and type(check['index']) is int and 1 <= check['index'] <= FOCUS_ATTEMPTS
+                and (check['stage'] != 'precheck' or check['index'] == 1)
+                and (check['stage'] != 'handoff' or check['focus'] not in ('pending', 'outside')
+                     or check['index'] == FOCUS_ATTEMPTS))
     return (type(check) is dict and set(check) == {'stage', 'index'}
-            and type(check['stage']) is str and check['stage'] in ('before_source', 'after_source', 'after_pair')
+            and type(check['stage']) is str and check['stage'] in ('before_source', 'after_source', 'after_pair', 'before_pair')
+            and (check['stage'] != 'before_pair' or check['index'] == 1)
             and type(check['index']) is int and 1 <= check['index'] <= 6)
 
 
@@ -411,6 +419,84 @@ def require_capture_assistants(serial, guard):
                 '(target=' + CAPTURE_HELPER + ')')
     check(read('pm', 'list', 'instrumentation', CAPTURE_HELPER) == expected)
     check(read('am', 'get-current-user') == user)
+    return user
+
+
+# Only the focus owner and resumed activity from the default display are
+# compared, on the phone. No other component, task id or title is returned.
+# The two service dumps are consecutive observations, not an atomic snapshot.
+FOCUS_LABELS = {
+    'outside': '焦点窗口和顶层活动均未指向目标',
+    'window': '顶层活动属于目标，焦点窗口不属于目标',
+    'activity': '焦点窗口属于目标，顶层活动不属于目标',
+    'pending': '窗口焦点或顶层活动尚未就绪',
+    'unknown': '无法唯一核实默认显示、用户或前台归属',
+    'deadline': '等待前台归属超时',
+}
+FOCUS_PAUSE_MS = 250
+FOCUS_SECONDS = 6
+FOCUS_ATTEMPTS = 6
+
+
+def _focus_command(package, user):
+    if not (isinstance(package, str) and re.fullmatch(
+            r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', package)
+            and isinstance(user, str) and re.fullmatch('[0-9]+', user)):
+        raise ValueError('invalid scope')
+    # Adapt the on-device filtering in peer_observation to a validated
+    # package and user. Android provides toybox sed, not necessarily awk.
+    pkg = package.replace('.', r'\.')
+    def project(service, display, key, kind, field):
+        prefix = r'^[[:space:]]*' + key + '='
+        token = prefix + kind + r'\{[[:xdigit:]]+[[:space:]]+u' + user + '[[:space:]]+'
+        component = r'/[A-Za-z0-9_.$]+'
+        end = (r'\}[[:space:]]*$' if field == 'W' else r'([[:space:]]+t[0-9]+)?\}[[:space:]]*$')
+        splash = (rf's|{token}Splash Screen {pkg}\}}[[:space:]]*$|WN|p' if field == 'W' else '')
+        # Select just the expected keys, then reduce even malformed records
+        # to fixed codes. Extra displays or duplicate fields fail closed.
+        return f"""dumpsys {service} | sed -n -E '
+/^[[:space:]]*{display}[0-9]+/ {{
+ s|^[[:space:]]*{display}0([^0-9].*)?$|{field}D|p
+ s|^[[:space:]]*{display}.*$|{field}X|p
+}}
+/{prefix}/ {{
+ s|{prefix}null[[:space:]]*$|{field}N|p
+ {splash}
+ s|{token}{pkg}{component}{end}|{field}T|p
+ s|{token}[A-Za-z][A-Za-z0-9_.]*{component}{end}|{field}O|p
+ s|{prefix}.*$|{field}X|p
+}}' || exit 42"""
+    check = f'[ "$(am get-current-user)" = "{user}" ] || exit 41'
+    return '\n'.join(('set -o pipefail || exit 40', check,
+        project('window displays', 'Display: mDisplayId=', 'mCurrentFocus', 'Window', 'W'),
+        project('activity activities', 'Display #', 'topResumedActivity', 'ActivityRecord', 'A'),
+        check))
+
+
+def focus_snapshot(serial, package, user, timeout):
+    if not serial or timeout <= 0:
+        return 'unknown'
+    try:
+        command = _focus_command(package, user)
+        result = subprocess.run([os.environ.get('AT01_ADB', 'adb'), '-s', serial, 'shell', command],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+        if result.returncode:
+            return 'unknown'
+        # Android can omit topResumedActivity entirely during transfer.
+        # An absent record can only delay a launch, never permit a read.
+        if re.fullmatch(rb'WD\nW[TON]\nAD\n', result.stdout):
+            return 'pending'
+        match = re.fullmatch(rb'WD\nW([TON])\nAD\nA([TON])\n', result.stdout)
+        if not match:
+            return 'unknown'
+        window, activity = match.groups()
+        if b'N' in (window, activity):
+            return 'pending'
+        if window == b'T':
+            return 'ready' if activity == b'T' else 'activity'
+        return 'window' if activity == b'T' else 'outside'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'unknown'
 
 
 class Phone:
@@ -425,6 +511,8 @@ class Phone:
         self.paired = self.scoped and os.getenv('ATW_CAPTURE_MODE') == 'paired-v1'
         self.device_pairs = []
         self._paired_owner = None
+        self._capture_user = None
+        self._launch_seen = self._first_ack = self._handoff = False
         self.route = None
         self.details = {}
         self.serial = ""
@@ -459,7 +547,7 @@ class Phone:
                 "appium:newCommandTimeout": 60}
         if self.paired:
             caps['appium:skipServerInstallation'] = True
-            require_capture_assistants(self.serial, self.guard)
+            self._capture_user = require_capture_assistants(self.serial, self.guard)
         self.guard()
         marker = self.folder / "session.private.json"
         dump(marker, {"creating": now()})
@@ -528,9 +616,42 @@ class Phone:
         return self.cmd("GET", "/appium/device/current_package")
 
     def start(self):
+        first = self.paired and not self._launch_seen
+        self._launch_seen = True
+        self._first_ack = False
         self.action("launch", "/execute/sync", {"script": "mobile: startActivity", "args": [
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
+        self._first_ack = first
+
+    def _check_window(self, stage, index=1):
+        # Only the initial transfer of focus can wait. Once acquired, any
+        # loss, ambiguous response or transport failure is terminal.
+        deadline = time.monotonic() + FOCUS_SECONDS
+        for attempt in range(1, FOCUS_ATTEMPTS + 1):
+            self.retry_guard()
+            self._check_mode()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                status = 'deadline'
+                break
+            status = focus_snapshot(self.serial, self.package, self._capture_user, left)
+            self.retry_guard()
+            self._check_mode()
+            left = deadline - time.monotonic()
+            if left <= 0:
+                status = 'deadline'
+                break
+            if status == 'ready':
+                return
+            if (stage != 'handoff' or status not in ('pending', 'outside')
+                    or attempt == FOCUS_ATTEMPTS):
+                break
+            time.sleep(min(FOCUS_PAUSE_MS / 1000, left))
+        fail = OutsideTarget('foreground')
+        fail.foreground_check = dict(stage=stage, index=attempt if stage == 'handoff' else index,
+                                      focus=status if status in FOCUS_LABELS else 'unknown')
+        raise fail
 
     def source(self):
         if self.scoped:
@@ -584,6 +705,8 @@ class Phone:
     def observe(self, launching=False, *, after_drift=False):
         # Paired reads are never retried on a transport error. A spare read
         # requires an acknowledged launch and one fully verified drift.
+        self._handoff = self.paired and launching and not after_drift and self._first_ack
+        self._first_ack = False
         if not after_drift:
             self.device_pairs = []
         elif self.paired and (len(self.device_pairs) != 1 or self.device_pairs[0]['matched']):
@@ -708,6 +831,9 @@ class Phone:
 
     def _capture_pair(self, pending, *, preflight=False):
         launch_probe = preflight or (self.paired and self._resampling)
+        quick = False
+        if self.paired and launch_probe:
+            self._check_window('handoff' if self._handoff else 'precheck')
         last = None
         previous = None
         probes = []
@@ -722,6 +848,11 @@ class Phone:
                 dump(pending, xml.encode())
                 front = self.front()
                 view = self.interpret(xml, self.package, front)
+            # Only the first safe pre-read can shorten the initial probe
+            # loop. The paired service still takes BOTH fresh trees itself.
+            if self._handoff and i == 0 and any(not c['reason'] for c in view.choices):
+                quick = True
+                break
             # A repeated all-risk splash is not a useful stopping point.
             # Give it the remaining preflight reads, never interact with it.
             transient = launch_probe and i < 5 and _all_risk(view)
@@ -766,6 +897,10 @@ class Phone:
             png = base64.b64decode(encoded, validate=True)
             require(png.startswith(b'\x89PNG\r\n\x1a\n') and b'IEND' in png[-16:], '无效截图')
             return view, xml.encode(), png, front
+        if quick:
+            # Keep the minimum independently verified observation interval.
+            time.sleep(STABILITY_WAIT_MS / 1000)
+            self.require_foreground('before_pair', 1)
         start_ns = self._source_received_ns
         while True:
             if self.paired:
@@ -773,6 +908,10 @@ class Phone:
                 # No probe or previous post-read can stand in for either one.
                 prior = view
                 xml, view, png, fresh, row = self._device_pair(i + 1)
+                if launch_probe:
+                    self._check_window('paired_return', i + 1)
+                if quick and not any(not c['reason'] for c in view.choices):
+                    raise OutsideTarget()
                 if launch_probe and i < 5 and _all_risk(view):
                     raise OutsideTarget()
                 if (prior.page != view.page or
