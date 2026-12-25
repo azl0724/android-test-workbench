@@ -433,9 +433,53 @@ FOCUS_LABELS = {
     'unknown': '无法唯一核实默认显示、用户或前台归属',
     'deadline': '等待前台归属超时',
 }
-FOCUS_PAUSE_MS = 250
+# Use the same six observations. A fixed short gap used to exhaust the
+# observation count well before a slow Android launch could transfer focus.
+HANDOFF_GAPS_MS = (250, 500, 1000, 2000, 3000)
+HANDOFF_SECONDS = 12
 FOCUS_SECONDS = 6
-FOCUS_ATTEMPTS = 6
+FOCUS_ATTEMPTS = len(HANDOFF_GAPS_MS) + 1
+LAUNCH_REPLIES = {'empty': '无原生状态', 'other': '状态未识别', 'ok': '返回成功状态',
+                  'timeout': '返回超时状态', 'error': '返回错误状态'}
+
+
+def _launch_reply(result):
+    # An RPC response does not establish Android foreground ownership. Keep
+    # only exact, fixed status categories, never raw output or component IDs.
+    if result is None or result == '':
+        return 'empty'
+    if type(result) is dict:
+        value = result.get('status')
+    elif type(result) is str:
+        rows = re.findall(r'(?im)^[ \t]*status:[ \t]*([^\r\n]+)', result)
+        value = rows[0] if len(rows) == 1 else None
+    else:
+        value = None
+    value = value.strip().lower() if type(value) is str else None
+    return value if value in ('ok', 'timeout', 'error') else 'other'
+
+
+def valid_handoff_trace(trace, check):
+    if (not valid_foreground_check(check) or check['stage'] != 'handoff'
+            or type(trace) is not dict or set(trace) != {'reply', 'samples'}
+            or type(trace['reply']) is not str or trace['reply'] not in LAUNCH_REPLIES
+            or type(trace['samples']) is not list or len(trace['samples']) != check['index']):
+        return False
+    previous = 0
+    for i, row in enumerate(trace['samples']):
+        if (type(row) is not dict or set(row) != {'ms', 'focus'} or type(row['ms']) is not int
+                or type(row['focus']) is not str or row['focus'] not in FOCUS_LABELS):
+            return False
+        end = row['ms']
+        if row['focus'] == 'deadline':
+            if end != HANDOFF_SECONDS * 1000:
+                return False
+        elif end < previous + (HANDOFF_GAPS_MS[i-1] if i else 0) or end >= HANDOFF_SECONDS * 1000:
+            return False
+        if i+1 < check['index'] and row['focus'] not in ('pending', 'outside'):
+            return False
+        previous = end
+    return trace['samples'][-1]['focus'] == check['focus']
 
 
 def _focus_command(package, user):
@@ -514,6 +558,7 @@ class Phone:
         self._capture_user = None
         self._launch_seen = self._first_ack = self._handoff = False
         self._launched = self._settling = False
+        self._reply_kind = 'other'
         self._dismiss_source = None
         self.route = None
         self.details = {}
@@ -621,39 +666,51 @@ class Phone:
         first = self.paired and not self._launch_seen
         self._launch_seen = True
         self._first_ack = False
-        self.action("launch", "/execute/sync", {"script": "mobile: startActivity", "args": [
+        reply = self.action("launch", "/execute/sync", {"script": "mobile: startActivity", "args": [
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
+        self._reply_kind = _launch_reply(reply)
         self._first_ack = first
         self._launched = self.paired
 
     def _check_window(self, stage, index=1):
         # Only the initial transfer of focus can wait. Once acquired, any
         # loss, ambiguous response or transport failure is terminal.
-        deadline = time.monotonic() + FOCUS_SECONDS
+        handoff = stage == 'handoff'
+        start = time.monotonic()
+        limit = HANDOFF_SECONDS if handoff else FOCUS_SECONDS
+        samples = []
         for attempt in range(1, FOCUS_ATTEMPTS + 1):
             self.retry_guard()
             self._check_mode()
-            left = deadline - time.monotonic()
-            if left <= 0:
+            elapsed = time.monotonic() - start
+            if elapsed < limit:
+                status = focus_snapshot(self.serial, self.package, self._capture_user, limit - elapsed)
+                self.retry_guard()
+                self._check_mode()
+                elapsed = time.monotonic() - start
+                if elapsed < limit and status == 'ready':
+                    return
+                if type(status) is not str or status not in FOCUS_LABELS or status == 'deadline':
+                    status = 'unknown'
+            if elapsed >= limit:
                 status = 'deadline'
+            samples.append(dict(ms=min(int(elapsed * 1000), limit * 1000), focus=status))
+            if not handoff or status not in ('pending', 'outside') or attempt == FOCUS_ATTEMPTS:
                 break
-            status = focus_snapshot(self.serial, self.package, self._capture_user, left)
-            self.retry_guard()
-            self._check_mode()
-            left = deadline - time.monotonic()
-            if left <= 0:
-                status = 'deadline'
-                break
-            if status == 'ready':
-                return
-            if (stage != 'handoff' or status not in ('pending', 'outside')
-                    or attempt == FOCUS_ATTEMPTS):
-                break
-            time.sleep(min(FOCUS_PAUSE_MS / 1000, left))
+            # Keep polling the stop, owner and task budget during long gaps.
+            until = min(start + limit, start + elapsed + HANDOFF_GAPS_MS[attempt-1]/1000)
+            for _ in range(HANDOFF_GAPS_MS[attempt-1]//250):
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(.250, remaining))
+                self.retry_guard()
+                self._check_mode()
         fail = OutsideTarget('foreground')
-        fail.foreground_check = dict(stage=stage, index=attempt if stage == 'handoff' else index,
-                                      focus=status if status in FOCUS_LABELS else 'unknown')
+        fail.foreground_check = dict(stage=stage, index=attempt if handoff else index, focus=status)
+        if handoff:
+            fail.handoff_trace = dict(reply=self._reply_kind, samples=samples)
         raise fail
 
     def source(self):

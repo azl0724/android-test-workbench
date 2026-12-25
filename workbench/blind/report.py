@@ -49,7 +49,14 @@ def foreground_diagnostic(task, run):
     if 'focus' in check:
         label = FOCUS_LABELS[check['focus']]
         if check['stage'] == 'handoff':
-            return f"启动交接第 {check['index']} 次检查，{label}。"
+            from .device import LAUNCH_REPLIES, valid_handoff_trace
+            summary = f"启动交接第 {check['index']} 次检查，{label}。"
+            trace = run.get('handoff_trace')
+            if not valid_handoff_trace(trace, check):
+                return summary
+            timeline = '、'.join(f"{row['ms']} 毫秒（{FOCUS_LABELS[row['focus']]}）"
+                                 for row in trace['samples'])
+            return summary + f"启动应答{LAUNCH_REPLIES[trace['reply']]}。交接开始后依次为 {timeline}。"
         if check['stage'] == 'precheck':
             return f"补采读取界面树前，{label}。"
         return f"设备端配对返回后，第 {check['index']} 次预读，{label}。"

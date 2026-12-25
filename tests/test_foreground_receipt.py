@@ -69,7 +69,7 @@ class ForegroundReceipt(unittest.TestCase):
                 return subprocess.run([sys.executable, '-BES', '-c', DRIVER, str(folder),
                     str(os.getpid()), str(guard), json.dumps(target)], stdout=log, stderr=log,
                     env=dict(os.environ, ATW_CAPTURE_MODE=capture_mode, AT01_APPIUM_PORT='14723'),
-                    timeout=15).returncode
+                    timeout=25).returncode
 
         with patch.object(exploration, 'enrollment', return_value=(sha(b'fixture'), device)), \
              patch.object(exploration, 'identify', return_value=('fixture', target)), \
@@ -90,6 +90,16 @@ class ForegroundReceipt(unittest.TestCase):
         for count, stage, index, focus in [(-1, 'handoff', 6, 'outside'), (-2, 'paired_return', 2, 'window')]:
             run = self.capture(count)
             self.assertEqual(run['foreground_check'], dict(stage=stage, index=index, focus=focus))
+            if stage == 'handoff':
+                samples = run['handoff_trace']['samples']
+                self.assertEqual([r['focus'] for r in samples], ['outside'] * 6)
+                self.assertGreaterEqual(samples[-1]['ms'], 6750)
+                self.assertIn('交接开始后依次', (self.folder/'report.html').read_text())
+                for bad in [None, dict(reply='private', samples=samples),
+                            dict(reply='ok', samples=samples[:-1]),
+                            dict(reply='ok', samples=samples[:-1]+[dict(ms=10, focus='outside')])]:
+                    self.reexport(dict(run, handoff_trace=bad))
+                    self.reject()
             self.reexport(dict(run, elapsed=1.36))
             self.reject()
 

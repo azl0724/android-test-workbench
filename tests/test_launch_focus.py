@@ -159,7 +159,7 @@ class LaunchWindow(unittest.TestCase):
         self.assertEqual(self.calls.count('/execute/sync'), 1)
 
     def test_late_success_is_not_authority(self):
-        with patch.object(d.time, 'monotonic', side_effect=[1., 1.1, 8.]):
+        with patch.object(d.time, 'monotonic', side_effect=[1., 1.1, 1. + d.HANDOFF_SECONDS]):
             with self.assertRaises(d.OutsideTarget) as error:
                 self.phone._check_window('handoff')
         self.assertEqual(error.exception.foreground_check['focus'], 'deadline')
@@ -190,3 +190,72 @@ class LaunchWindow(unittest.TestCase):
             self.engine.discover()
         self.assertEqual(error.exception.code, 'barrier')
         self.assertEqual(self.requests, [])
+
+
+class HandOffTiming(unittest.TestCase):
+    """Virtual time, simulated Android focus transition, no live device."""
+
+    setUp = paired.OnDevice.setUp
+    reply = paired.OnDevice.reply
+
+    def clock(self, sequence, step=.125):
+        self.seconds = 0
+        self.polls = []
+        def advance(seconds):
+            self.seconds += seconds
+        def project(*args):
+            self.polls.append(self.seconds)
+            advance(step)
+            return sequence(self.seconds)
+        self.focus.side_effect = project
+        self.enterContext(patch.object(d.time, 'monotonic', side_effect=lambda: self.seconds))
+        self.enterContext(patch.object(d.time, 'sleep', side_effect=advance))
+
+    def test_five_second_transfer_without_additional_launch_or_reads(self):
+        self.clock(lambda sec: 'outside' if sec < 5 else 'ready')
+        self.engine.discover()
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.calls.count('/source'), 2)
+        self.assertNotIn('handoff_trace', self.run_data)
+        self.assertLessEqual(len(self.polls), 7)  # includes the paired return
+        self.assertGreaterEqual(self.polls[-2], 5)
+
+    def test_outside_preserves_every_result_and_no_other_app(self):
+        status = iter(['pending'] + ['outside']*5)
+        self.clock(lambda sec: next(status))
+        with self.assertRaises(d.OutsideTarget):
+            self.engine.discover()
+        check = self.run_data['foreground_check']
+        trace = self.run_data['handoff_trace']
+        self.assertTrue(d.valid_handoff_trace(trace, check))
+        self.assertEqual([r['focus'] for r in trace['samples']], ['pending'] + ['outside']*5)
+        self.assertEqual(trace['samples'][-1]['ms'], 7500)
+        self.assertEqual(self.calls.count('/execute/sync'), 1)
+        self.assertNotIn('/source', self.calls)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(len(self.polls), 6)
+
+    def test_slow_snapshot_times_out_before_read(self):
+        self.clock(lambda sec: 'ready' if sec > 13 else 'outside', step=5)
+        with self.assertRaises(d.OutsideTarget):
+            self.engine.discover()
+        check = self.run_data['foreground_check']
+        self.assertEqual(check['focus'], 'deadline')
+        self.assertTrue(d.valid_handoff_trace(self.run_data['handoff_trace'], check))
+        self.assertNotIn('/source', self.calls)
+        self.assertFalse(self.requests)
+
+    def test_reply_categories_and_no_private_output(self):
+        for response, expected in [
+                (None, 'empty'), ('Status: ok\nActivity: private', 'ok'),
+                ('Status: ok\nStatus: error', 'other'), ({'status':'timeout'}, 'timeout'),
+                ({'status':True}, 'other'), ('Status: private','other'), ('client error','other')]:
+            self.assertEqual(d._launch_reply(response), expected)
+        check = dict(stage='handoff', focus='window', index=2)
+        for forged in [
+            [{'ms':3, 'focus':'ready'}, {'ms':300, 'focus':'window'}],
+            [{'ms':True, 'focus':'pending'}, {'ms':300, 'focus':'window'}],
+            [{'ms':3, 'focus':'pending'}, {'ms':300, 'focus':'outside'}],
+            [{'ms':3, 'focus':'pending'}, {'ms':300, 'focus':'window', 'text':'private'}]]:
+            self.assertFalse(d.valid_handoff_trace(dict(samples=forged, reply='empty'), check))
