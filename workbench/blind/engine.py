@@ -1,6 +1,7 @@
 """Bounded discovery and independent replay over the same guarded device protocol."""
 import time
 from .common import POLICY, canonical, put, require, sha
+from .screen import catalog_rank, dismiss_update
 from .device import OutsideTarget, now, valid_device_pairs, valid_diagnostic, valid_foreground_check
 
 
@@ -155,6 +156,8 @@ class Engine:
                      at=now(), label=op if isinstance(op,str) else op['label'])
         if initial:
             event['session_start'] = True
+        if kind == 'tap' and op.get('preparation') == 'dismiss_update':
+            event.update(preparation='dismiss_update', entry_key=op['key'])
         if continuation:
             event['continuation'] = True
         self.run['events'].append(event)
@@ -205,8 +208,18 @@ class Engine:
             self.scrolled.add(event['target'])
         return event
 
+    def open_root(self, stage):
+        # An optional launch prompt is transport. Never try to dismiss it
+        # mid-path, count it as a feature, or assume it recurs on replay.
+        event = self.move('launch', stage, refresh=True)
+        if getattr(self.phone, 'paired', False):
+            operation = dismiss_update(self.current)
+            if operation:
+                event = self.move(operation, stage)
+        return event
+
     def follow(self, path, stage):
-        self.move('launch', stage, refresh=True)
+        self.open_root(stage)
         for step in path:
             if self.current.barrier:
                 break
@@ -277,7 +290,14 @@ class Engine:
             if not reason:
                 todo.append(row)
         self.save()
-        for row in sorted(todo, key=lambda r:r['entry']['kind']=='scroll'):
+        # Rank only admitted actions. Discovery IDs and replay order are
+        # independent of traversal priority. Leave archived B-01 order alone.
+        def priority(row):
+            item = row['entry']
+            rank = catalog_rank(item['label']) if getattr(self.phone, 'scoped', False) else 0
+            return item['kind'] == 'scroll', rank
+
+        for row in sorted(todo, key=priority):
             self.budget()
             why = self.restore(src.state, path)
             if why:
@@ -317,12 +337,18 @@ class Engine:
         self.start = time.monotonic()
         self.run['phase'] = '探索'
         try:
-            self.move('launch', '探索', refresh=True)
+            self.open_root('探索')
             if self.current.barrier:
                 self.run['end'] = '首屏受阻 · '+self.current.barrier
             else:
+                landing = self.current
                 self.walk([])
                 self.run['end'] = '候选耗尽'
+                if dismiss_update(landing):
+                    self.run['end'] = '升级提示仍在，未确认业务首页，未再次关闭'
+                elif getattr(self.phone, 'scoped', False) and landing.choices and all(
+                        item['reason'] for item in landing.choices):
+                    self.run['end'] = '首个页面没有可安全执行的导航，未确认业务首页'
         except Limit as exc:
             self.run['end'] = str(exc)
         finally:
@@ -351,7 +377,8 @@ class Engine:
                     raise
                 failure, why = exc, str(exc)
             matches = bool(not why and self.current.state == test['target'] and
-                           sum(not e.get('continuation') for e in self.run['events'][start:])
+                           sum(not e.get('continuation') and 'preparation' not in e
+                               for e in self.run['events'][start:])
                            == 1+len(test['path']))
             blocked = failure or self.current.barrier
             row['replay'] = dict(status='passed' if matches else 'blocked' if blocked else 'failed',
@@ -373,10 +400,12 @@ class Engine:
         # once under the current lease, outside all frozen cases and DFS counts.
         run = self.run
         run['phase'] = '恢复首屏'
-        initial = run['frames'][0]
+        # Only a verified preparation can move the replay root past frame 1.
+        prepared = len(run['events']) > 1 and 'preparation' in run['events'][1]
+        initial = run['frames'][1 if prepared else 0]
         expected = {k: initial[k] for k in ('name', 'page', 'state')}
         try:
-            event = self.move('launch', '恢复首屏', refresh=True)
+            event = self.open_root('恢复首屏')
         except Exception:
             run['end'] = '恢复首屏受阻，未确认启动回执或页面证据'
             self.save()
