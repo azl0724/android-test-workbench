@@ -193,6 +193,8 @@ class Engine:
                         and len(self.run['events']) == 1 and not self.run['frames']
                         and exc.code == 'foreground' and valid_foreground_check(check)):
                     self.run['foreground_check'] = check.copy()
+                    if check['stage'] == 'handoff' and hasattr(exc, 'handoff_trace'):
+                        self.run['handoff_trace'] = exc.handoff_trace
                 raise
             finally:
                 if initial and getattr(self.phone, 'paired', False):

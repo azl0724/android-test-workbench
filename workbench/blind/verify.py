@@ -10,7 +10,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 from .common import POLICY, canonical, read, require, sha, manifest
-from .device import (CAPTURE_REASONS, FOCUS_PAUSE_MS, FOCUS_SECONDS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
+from .device import (CAPTURE_REASONS, valid_handoff_trace, FOCUS_SECONDS, LAUNCH_WAIT_MS, MAX_PNG_BYTES, OBSERVATION_RETRY_MS,
                      OBSERVATION_WAIT_MS, STABILITY_WAIT_MS, target_tree, valid_device_pairs, valid_diagnostic,
                      valid_foreground_check, valid_rolls, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
@@ -87,7 +87,7 @@ def _check_retries(folder, run):
 def _has_checks(value):
     if isinstance(value, dict):
         return ('drift_checks' in value or 'launch_diagnostic' in value or 'rolling_pairs' in value or
-                'device_pairs' in value or 'foreground_check' in value or
+                'device_pairs' in value or 'foreground_check' in value or 'handoff_trace' in value or
                 any(_has_checks(v) for v in value.values()))
     if isinstance(value, list):
         return any(_has_checks(v) for v in value)
@@ -500,6 +500,10 @@ def _blocked_trace(folder, task):
     reason = CAPTURE_REASONS[run['capture_code']]
     event, = run['events']
     session, = run['sessions']
+    if run['capture_code'] == 'launch_status':
+        require(task.get('capture_mode') == 'paired-v1' and not set(event).intersection(
+            ('resampled', 'device_pairs', 'rolling_pairs', 'drift_checks', 'launch_diagnostic'))
+            and 'foreground_check' not in run, '启动失败不应出现采集或交接')
     action, = read(folder/'actions.json')
     closed = read(folder/'session.private.json')
     launch = dict(stage='探索', kind='launch', label='launch', session_start=True,
@@ -542,6 +546,9 @@ def _blocked_trace(folder, task):
             require(not checks and 'device_pairs' not in event and 'resampled' not in event,
                     '启动交接不应含采集或补采')
         expected['foreground_check'] = check
+        if check['stage'] == 'handoff':
+            require(valid_handoff_trace(run.get('handoff_trace'), check), '交接轨迹不完整或时序异常')
+            expected['handoff_trace'] = run['handoff_trace']
     retry_at = []
     retries = folder/'observation-retries.json'
     if retries.exists():
@@ -598,12 +605,11 @@ def _blocked_trace(folder, task):
     # has its own wait above. Rolling windows share the final probe sequence.
     if 'foreground_check' in run:
         gaps = run['foreground_check']['index'] - 1
-        if check.get('focus') == 'deadline':
-            earliest_end += FOCUS_SECONDS * 1000
         if check['stage'] == 'handoff':
-            if check['focus'] != 'deadline':
-                earliest_end += gaps * FOCUS_PAUSE_MS
+            earliest_end += run['handoff_trace']['samples'][-1]['ms']
         else:
+            if check.get('focus') == 'deadline':
+                earliest_end += FOCUS_SECONDS * 1000
             passed_gap = check['stage'] in ('before_pair', 'paired_return', 'after_pair')
             earliest_end += max(gaps, int(passed_gap or 'rolling_pairs' in event)) * STABILITY_WAIT_MS
     elif 'rolling_pairs' in event or run['capture_code'] in ('post_barrier', 'drift'):
