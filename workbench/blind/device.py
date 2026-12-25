@@ -30,6 +30,7 @@ ROLL_BUDGET_MS = 30_000
 ROLL_FIELDS = ('text', 'description', 'policy')
 SETTINGS = '/appium/settings'
 CAPTURE_REASONS = {
+    'launch_status': '启动应答明确返回错误或超时，未继续读取界面',
     'assistants': '设备端采集助手未通过核验，未发起本次建会',
     'foreground': '前台应用与目标不一致，已停止采集',
     'tree': '界面结构无法归属到单一目标应用，已停止采集',
@@ -462,7 +463,7 @@ def _launch_reply(result):
 def valid_handoff_trace(trace, check):
     if (not valid_foreground_check(check) or check['stage'] != 'handoff'
             or type(trace) is not dict or set(trace) != {'reply', 'samples'}
-            or type(trace['reply']) is not str or trace['reply'] not in LAUNCH_REPLIES
+            or type(trace['reply']) is not str or trace['reply'] not in ('ok', 'empty', 'other')
             or type(trace['samples']) is not list or len(trace['samples']) != check['index']):
         return False
     previous = 0
@@ -841,6 +842,10 @@ class Phone:
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
         time.sleep((LAUNCH_WAIT_MS if launching or self._settling else OBSERVATION_WAIT_MS) / 1000)
+        # A transport ack is not permission to operate on an old window
+        # when Android explicitly rejected or timed out the launch.
+        if self.paired and launching and self._reply_kind in ('timeout', 'error'):
+            raise OutsideTarget('launch_status')
         preflight = self.scoped and launching
         if not self._resampling and not self.paired:
             return self._capture_pair(pending, preflight=preflight)

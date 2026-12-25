@@ -500,6 +500,10 @@ def _blocked_trace(folder, task):
     reason = CAPTURE_REASONS[run['capture_code']]
     event, = run['events']
     session, = run['sessions']
+    if run['capture_code'] == 'launch_status':
+        require(task.get('capture_mode') == 'paired-v1' and not set(event).intersection(
+            ('resampled', 'device_pairs', 'rolling_pairs', 'drift_checks', 'launch_diagnostic'))
+            and 'foreground_check' not in run, '启动失败不应出现采集或交接')
     action, = read(folder/'actions.json')
     closed = read(folder/'session.private.json')
     launch = dict(stage='探索', kind='launch', label='launch', session_start=True,

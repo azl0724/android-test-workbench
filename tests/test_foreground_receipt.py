@@ -32,6 +32,8 @@ def page(label):
     return (f'<hierarchy><node package="{target["package"]}" text="{label}" '
             'class="Button" enabled="true" clickable="true"/></hierarchy>')
 def reply(method, path, body=None, timeout=None):
+    if guard in (-3, -4) and path.endswith('/execute/sync') and body['script'] == 'mobile: startActivity':
+        return {'status':'error'} if guard == -3 else 'Status: timeout\\nPrivate: privatevalue'
     if path.endswith('/appium/settings'):
         return dict(waitForIdleTimeout=100)
     if path.endswith('/current_package'):
@@ -77,14 +79,24 @@ class ForegroundReceipt(unittest.TestCase):
             task = queue.work(root, only=key, **mode)
         self.assertEqual((task['worker_exit'], task['cleanup']), (2, 'confirmed'))
         run = read(self.folder/'run.json')
-        self.assertEqual((run['frames'], run['actions'], run['capture_code']), ([], 1, 'foreground'))
+        expected = 'launch_status' if guard in (-3, -4) else 'foreground'
+        self.assertEqual((run['frames'], run['actions'], run['capture_code']), ([], 1, expected))
         for path in self.folder.iterdir():
             self.assertNotIn(b'other.private.example', path.read_bytes())
         result = self.cli()
         self.assertEqual((result.returncode, result.stderr), (2, ''))
         self.assertEqual(json.loads(result.stdout), dict(status='blocked', frames=0,
-                         minimum_met=False, reason_code='foreground', business='unverified'))
+                         minimum_met=False, reason_code=expected, business='unverified'))
         return run
+
+    def test_explicit_native_failure_stops_before_focus_and_keeps_one_receipt(self):
+        for guard in (-3, -4):
+            run = self.capture(guard)
+            self.assertNotIn('foreground_check', run)
+            self.assertNotIn('handoff_trace', run)
+            self.assertEqual(len(read(self.folder/'actions.json')), 1)
+            for path in self.folder.iterdir():
+                self.assertNotIn(b'privatevalue', path.read_bytes())
 
     def test_window_projection_and_timing_survive_independent_verification(self):
         for count, stage, index, focus in [(-1, 'handoff', 6, 'outside'), (-2, 'paired_return', 2, 'window')]:
