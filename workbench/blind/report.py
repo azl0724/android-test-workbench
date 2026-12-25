@@ -3,6 +3,7 @@ import base64
 from html import escape
 import io
 import re
+import xml.etree.ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED
 from .common import POLICY, put, read, sha
 from .engine import cases_from, feature_rows, load_sealed
@@ -184,6 +185,116 @@ def links(keys):
     return ' '.join(f'<a href="#{h(k)}">{h(k)}</a>' for k in dict.fromkeys(keys))
 
 
+def _landing_counts(root, view):
+    """Read visible hierarchy signals only. Never supply an action or a verdict."""
+    from .screen import label_of
+    visible, buttons, lists = [], {}, {}
+    modal = False
+
+    def visit(node, enabled=True, button=None, container=None):
+        nonlocal modal
+        if node.get('displayed') == 'false':
+            return
+        visible.append(node)
+        name = node.get('class', '')
+        labels = label_of(node)
+        modal |= bool(re.search('Dialog|Popup|BottomSheet', name, re.I)) or any(
+            re.search(r'发现新版本|立即(?:升级|更新)|关闭(?:升级|更新)提示|同意并继续|不同意', s)
+            for s in labels)
+        enabled = enabled and node.get('enabled') != 'false'
+        if enabled:
+            if node.get('scrollable') == 'true' and name.endswith(
+                    ('RecyclerView', 'ListView', 'GridView', 'ScrollView', 'LazyColumn')):
+                container = node
+                lists[container] = {}
+            if button is None and node.get('clickable') == 'true':
+                button = node
+                buttons[button] = set()
+            if button is not None:
+                buttons[button].update(s.casefold() for s in labels)
+                if container is not None and button is not container:
+                    lists[container][button] = buttons[button]
+        for child in node:
+            visit(child, enabled, button, container)
+
+    if root.get('displayed') != 'false':
+        for child in root:
+            visit(child)
+    taps = [e for e in view.choices if e['kind'] == 'tap']
+    risk = sum(e['reason'].startswith(('风险操作', '上层控件有风险', '控件或关联区域',
+                                       '需输入', '受阻 · 登录')) for e in taps)
+    # Text in a list, a single composite button, or a selected ancestor
+    # cannot stand in for two distinct navigation controls and a content list.
+    in_list = {button for items in lists.values() for button in items}
+    tabs = {n: labels for n, labels in buttons.items() if n not in in_list and n not in lists
+            and n.get('enabled') == 'true' and len(labels) == 1}
+    home = [n for n, labels in tabs.items() if labels & {'首页', '主页', 'home'}]
+    category = [n for n, labels in tabs.items() if labels & {'分类', '全部分类', '商品分类', 'categories'}]
+    content = any(len({frozenset(labels) for labels in items.values() if labels}) >= 2
+                  for items in lists.values())
+    candidate = (not modal and not view.notice and len(home) == len(category) == 1
+                 and home[0].get('selected') == 'true' and category[0].get('selected') != 'true'
+                 and content)
+    counts = (f'同包可见节点 {len(visible)}　可点击 {sum(n.get("clickable") == "true" for n in visible)}'
+              f'　可滚动 {sum(n.get("scrollable") == "true" for n in visible)}'
+              f'　去重后点击入口 {len(taps)}　其中风险受限 {risk}')
+    return counts, candidate
+
+
+def _landing_html(task, run, pairs):
+    """Bind only the initial launch and its immediate preparation to embedded bytes."""
+    from .device import _device_view, valid_device_pairs, valid_screenshot
+    from .screen import dismiss_update
+    events = run['events']
+    if not events or not pairs:
+        return ''
+    launch = events[0]
+    windows = launch.get('device_pairs')
+    package = task.get('package')
+    if (not package or package != task['target']['package'] or launch.get('kind') != 'launch'
+            or launch.get('stage') != '探索' or launch.get('session_start') is not True
+            or launch.get('before') is not None or launch.get('source') is not None
+            or not valid_device_pairs(windows) or not windows[-1]['matched']):
+        return ''
+    parts = []
+    for i, pair in enumerate(pairs):
+        frame, event = run['frames'][i], events[i]
+        name = 'frame-%04d' % (i+1)
+        if (frame.get('name') != name or event.get('after') != name or 'error' in event
+                or frame.get('front') != package or event.get('barrier') != ''
+                or 'xml' not in pair or not valid_screenshot(pair.get('png', b''))):
+            break
+        try:
+            xml = pair['xml'].decode('utf-8')
+            view = _device_view(xml, package, 'barrier')
+            if (view.state != event.get('target') or any(frame.get(k) != getattr(view, k)
+                    for k in ('page', 'state', 'title', 'barrier', 'notice'))):
+                break
+            counts, home = _landing_counts(ET.fromstring(xml), view)
+            dismissal = dismiss_update(view)
+        except (RuntimeError, ValueError, ET.ParseError, LookupError):
+            break
+        title = '关闭升级提示动作后的有效帧' if i else '首次启动有效帧'
+        finding = ('检测到首页结构特征（首页选中、独立分类入口及多项内容列表）'
+                   if home and not dismissal else '首页未确认')
+        if dismissal:
+            finding = '检测到可选升级提示，首页未确认'
+        parts.append(f'<aside><strong>{title}</strong>　{links([name])}<br>{counts}<br>{finding}</aside>')
+        if i or not dismissal or len(events) < 2:
+            break
+        tap = events[1]
+        if (tap.get('kind') != 'tap' or tap.get('stage') != '探索'
+                or tap.get('preparation') != 'dismiss_update' or tap.get('entry_key') != dismissal['key']
+                or tap.get('label') != dismissal['label'] or tap.get('before') != name
+                or tap.get('source') != view.state or 'session_start' in tap):
+            break
+    if not parts:
+        return ''
+    note = '关闭升级提示属于准备动作，不计业务入口或复测通过。' if len(parts) == 2 else ''
+    return ('<h2>启动页与首页识别</h2>' + ''.join(parts) +
+            f'<p>按每帧独立统计。{note}首页结构仅供核对，业务未验证。</p>')
+
+
 def report(folder, task, run):
     rows = feature_rows(run)
     metrics = stats(run)
@@ -241,7 +352,8 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
 <p>分母按来源状态、控件和动作去重，受阻、跳过、预算未执行只计分母。滚动和返回不计功能。未知入口总量不可评估。
 {explanation}未触发的异常、隐藏或不可访问的页面与业务规则仍未验证。</p>
 <p>独立会话及清理　{h(sessions)}<br>候选提交　{h(task["commit"])}<br>冻结用例　{h(run.get("plan_sha256","无"))}</p>
-<a href="#timeline">前后证据</a>　<a href="#missing">未覆盖</a><h2>功能与复测断言</h2>''']
+<a href="#timeline">前后证据</a>　<a href="#missing">未覆盖</a>''']
+    html.append('<h2>功能与复测断言</h2>')
     for r in feature_rows(run):
         vals = row_values(r, task['target'], explore)
         rp = r.get('replay',{})
@@ -276,9 +388,11 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
         elif explore and e['kind'] == 'scroll':
             detail = ' · 继续滚动' if e.get('continuation') else ''
             detail += {True: ' · 仍可下滚', False: ' · 已到末端'}.get(e.get('can_scroll_more'), ' · 终点未知')
-        elif explore and e['stage'] == '恢复首屏':
+        elif explore and e['stage'] == '恢复首屏' and 'matched' in e:
             detail = ' · 已匹配首次状态' if e.get('matched') is True else ' · 未确认归位'
         if explore:
+            if e.get('preparation') == 'dismiss_update':
+                detail += ' · 仅关闭本次升级提示，不计功能'
             detail += _drift_summary(e)
             from .device import valid_device_pairs
             if e.get('session_start') is True and valid_device_pairs(e.get('device_pairs')):
@@ -299,7 +413,11 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
             data = base64.b64encode(raw).decode()
             html.append(f'<p>截图未完成，已保存现场。<a download="partial.xml" href="data:application/xml;base64,{data}">下载现场 XML</a></p>')
         missing.append('截图缺失')
-    for f in run['frames']:
+    pairs = []
+    for i, f in enumerate(run['frames']):
+        paired = explore and task.get('capture_mode') == 'paired-v1' and i < 2
+        if paired:
+            pairs.append({})
         k = f['name']
         html.append(f'<article id="{k}"><b>{k} · {h(f["title"])}</b>　<a href="#timeline">返回动作</a><br>')
         for ext,mime in [('png','image/png'),('xml','application/xml')]:
@@ -308,6 +426,8 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
                 missing.append(path.name)
                 html.append('<b>证据缺失或已变更</b>')
                 continue
+            if paired:
+                pairs[-1][ext] = data
             b = base64.b64encode(data).decode()
             tag = f'data:{mime};base64,{b}'
             if ext=='png':
@@ -315,5 +435,7 @@ img{{max-width:min(360px,95%);height:auto}}pre{{white-space:pre-wrap;overflow-wr
             else:
                 html.append(f'<a download="{k}.xml" href="{tag}">下载 XML</a>')
         html.append('</article>')
+    if pairs:
+        html.insert(1, _landing_html(task, run, pairs))
     html.append('</body></html>')
     return ''.join(html).encode(), missing

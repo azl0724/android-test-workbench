@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from .common import put as dump, read as load, sha as digest, require
-from .screen import DRIFT_CATEGORIES, drift_categories, interpret, navigation_view
+from .screen import DRIFT_CATEGORIES, drift_categories, interpret, navigation_view, dismiss_update
 
 
 LAUNCH_WAIT_MS = 1350
@@ -513,6 +513,8 @@ class Phone:
         self._paired_owner = None
         self._capture_user = None
         self._launch_seen = self._first_ack = self._handoff = False
+        self._launched = self._settling = False
+        self._dismiss_source = None
         self.route = None
         self.details = {}
         self.serial = ""
@@ -623,6 +625,7 @@ class Phone:
             {"component": self.details["activity"], "action": MAIN, "categories": [LAUNCHER],
              "stop": True, "wait": True}]})
         self._first_ack = first
+        self._launched = self.paired
 
     def _check_window(self, stage, index=1):
         # Only the initial transfer of focus can wait. Once acquired, any
@@ -705,6 +708,9 @@ class Phone:
     def observe(self, launching=False, *, after_drift=False):
         # Paired reads are never retried on a transport error. A spare read
         # requires an acknowledged launch and one fully verified drift.
+        self._dismiss_source = None
+        launch_read = self._launched and (launching or after_drift)
+        self._launched = False
         self._handoff = self.paired and launching and not after_drift and self._first_ack
         self._first_ack = False
         if not after_drift:
@@ -731,10 +737,13 @@ class Phone:
                 result = self._observe(launching and not attempt, pending)
                 if self._retrying:
                     self.retry_guard()
+                if launch_read and dismiss_update(result[0]):
+                    self._dismiss_source = result[0]
                 accepted = True
                 return result
             except OutsideTarget as exc:
                 drift = exc.code == 'drift'
+                self._launched = bool(launch_read and drift and self._handoff and not attempt)
                 exc.retry_spent = bool(attempt)
                 raise
             except (TimeoutError, ConnectionError, RemoteError) as error:
@@ -759,6 +768,7 @@ class Phone:
                     del self.device_pairs[confirmed:]
                 self._retrying = False
                 self._resampling = False
+                self._settling = False
         raise RuntimeError('页面采样失败')
 
     def _idle_timeout(self):
@@ -773,7 +783,7 @@ class Phone:
 
     def _observe(self, launching, pending):
         # Wait through the splash or transitions. Ignore changing geometry.
-        time.sleep((LAUNCH_WAIT_MS if launching else OBSERVATION_WAIT_MS) / 1000)
+        time.sleep((LAUNCH_WAIT_MS if launching or self._settling else OBSERVATION_WAIT_MS) / 1000)
         preflight = self.scoped and launching
         if not self._resampling and not self.paired:
             return self._capture_pair(pending, preflight=preflight)
@@ -830,7 +840,7 @@ class Phone:
         return result
 
     def _capture_pair(self, pending, *, preflight=False):
-        launch_probe = preflight or (self.paired and self._resampling)
+        launch_probe = preflight or (self.paired and (self._resampling or self._settling))
         quick = False
         if self.paired and launch_probe:
             self._check_window('handoff' if self._handoff else 'precheck')
@@ -855,7 +865,11 @@ class Phone:
                 break
             # A repeated all-risk splash is not a useful stopping point.
             # Give it the remaining preflight reads, never interact with it.
-            transient = launch_probe and i < 5 and _all_risk(view)
+            # A closing dialog, empty shell or partially drawn landing page
+            # cannot terminate the post-dismiss probe loop prematurely.
+            waiting = self._settling and not any(
+                c['kind'] == 'tap' and not c['reason'] for c in view.choices)
+            transient = launch_probe and i < 5 and (_all_risk(view) or waiting)
             if (not transient and last == (view.state, view.barrier)
                     and (view.choices or view.barrier or i >= 4)):
                 break
@@ -891,7 +905,8 @@ class Phone:
             # Sleep between reads only. Do not let the last foreground check
             # go stale while waiting for a seventh stability probe that never runs.
             if not self.scoped or i < 5:
-                time.sleep(STABILITY_WAIT_MS / 1000)
+                delay = min(i+1, 4) if waiting else 1
+                time.sleep(delay * STABILITY_WAIT_MS / 1000)
         if not self.scoped:
             encoded = self.cmd('GET', '/screenshot')
             png = base64.b64decode(encoded, validate=True)
@@ -910,9 +925,12 @@ class Phone:
                 xml, view, png, fresh, row = self._device_pair(i + 1)
                 if launch_probe:
                     self._check_window('paired_return', i + 1)
-                if quick and not any(not c['reason'] for c in view.choices):
-                    raise OutsideTarget()
-                if launch_probe and i < 5 and _all_risk(view):
+                # A late modal can replace a safe probe. Require positive,
+                # identical identification in both fresh device trees.
+                modal = (launch_probe and not self._settling and view.state == fresh.state
+                         and dismiss_update(view) and dismiss_update(view) == dismiss_update(fresh))
+                if not modal and ((quick and not any(not c['reason'] for c in view.choices))
+                                  or (launch_probe and i < 5 and _all_risk(view))):
                     raise OutsideTarget()
                 if (prior.page != view.page or
                         not set(drift_categories(prior, view)) <= set(ROLL_FIELDS)):
@@ -967,6 +985,14 @@ class Phone:
                 raise failure
 
     def operate(self, operation, current):
+        # Consume this capability before any I/O, including failed lookups.
+        source, self._dismiss_source = self._dismiss_source, None
+        self._launched = False
+        preparing = isinstance(operation, dict) and 'preparation' in operation
+        if preparing:
+            if (not self.paired or current is not source or operation != dismiss_update(current)):
+                raise OutsideTarget('pre_action')
+            self._check_window('precheck')
         if operation == 'launch':
             return self.start()
         if self.scoped:
@@ -996,8 +1022,12 @@ class Phone:
                 self.require_foreground()
             else:
                 fresh = self.interpret(self.source(), self.package, self.front())
+            if preparing:
+                self._check_window('precheck')
+                self.require_foreground()
+            allowed = operation == dismiss_update(fresh) if preparing else operation in fresh.choices
             require(fresh.state == current.state and not fresh.barrier and
-                    operation in fresh.choices and not operation['reason'], '动作前页面或风险发生变化')
+                    allowed and not operation['reason'], '动作前页面或风险发生变化')
         except OutsideTarget:
             raise
         except Exception:
@@ -1007,6 +1037,8 @@ class Phone:
                 raise OutsideTarget('pre_action') from None
             raise
         if operation['kind'] == 'tap':
-            return self.action('tap', '/element/' + quote(element, safe='') + '/click', {})
+            result = self.action('tap', '/element/' + quote(element, safe='') + '/click', {})
+            self._settling = preparing
+            return result
         return self.action('scroll', '/execute/sync', {'script': 'mobile: scrollGesture', 'args': [
             {'elementId': element, 'direction': 'down', 'percent': 0.8 if self.scoped else 0.72}]})

@@ -15,7 +15,7 @@ from .device import (CAPTURE_REASONS, FOCUS_PAUSE_MS, FOCUS_SECONDS, LAUNCH_WAIT
                      valid_foreground_check, valid_rolls, valid_screenshot)
 from .engine import blank, feature_rows, load_sealed, cases_from
 from .report import stats, row_values, HEADER, navigation_result, render_html, xlsx
-from .screen import DRIFT_CATEGORIES, navigation_view
+from .screen import DRIFT_CATEGORIES, navigation_view, dismiss_update
 
 
 def _check_submission(folder, task):
@@ -181,6 +181,16 @@ def _check_frames(folder, task, run):
         else:
             require('can_scroll_more' not in event and 'can_scroll_more' not in receipt,
                     '非滚动动作含滚动余量')
+        if 'preparation' in event:
+            previous = run['events'][i-1] if i else {}
+            require(task.get('capture_mode') == 'paired-v1' and event['kind'] == 'tap'
+                    and event['preparation'] == 'dismiss_update' and 'session_start' not in event
+                    and previous.get('kind') == 'launch' and previous['stage'] == event['stage']
+                    and previous['after'] == event['before'] and i != run['actions'],
+                    '提示关闭必须紧跟同阶段启动')
+            allowed = dismiss_update(views[event['before']])
+            require(allowed and (allowed['key'], allowed['label']) == (event['entry_key'], event['label']),
+                    '关闭动作与原始升级提示不符')
         if event.get('session_start'):
             require(i in (0, run['actions']) and event['before'] is None and event['source'] is None
                     and event['kind'] == 'launch' and cursor < len(names)
@@ -273,7 +283,7 @@ def _check_scroll_paths(run, discovery, views):
 
 def _path_matches(path, events, views):
     """Align physical events to logical steps, permitting one bounded continuation."""
-    cursor = 1  # The launch is already checked by the caller.
+    cursor = 2 if len(events) > 1 and 'preparation' in events[1] else 1
     for step in path:
         entry = step['entry']
         view = views[events[cursor-1]['after']]
@@ -339,7 +349,8 @@ def _check_navigation(folder, task, run, cases, rows):
     require(discovery and discovery[0]['kind'] == 'launch' and len(discovery) == run['actions']
             and all(e['stage'] in ('探索', '重访', '返回') for e in discovery), '探索动作不符')
     _check_scroll_paths(run, discovery, views)
-    taps = {e['before']: e for e in discovery if e['stage'] == '探索' and e['kind'] == 'tap'}
+    taps = {e['before']: e for e in discovery if e['stage'] == '探索' and e['kind'] == 'tap'
+            and 'preparation' not in e}
     for row in rows:
         proof, entry = row['proof'], row['entry']
         source = views[proof[0]]
@@ -365,13 +376,16 @@ def _check_navigation(folder, task, run, cases, rows):
             require('replay' not in row and row['reason'], '未覆盖原因缺失或违规复测')
     repeated = [r['replay'] for r in rows if 'replay' in r]
     if repeated:
-        require(len(replay) == 1 and discovery[0].get('session_start') is True
+        require((len(replay) == 1 or len(replay) == 2 and 'preparation' in replay[1])
+                and discovery[0].get('session_start') is True
                 and discovery[0]['after'] == run['frames'][0]['name'], '缺少独立的恢复首屏记录')
-        event = replay.pop()
-        start = discovery[0]['after']
+        launch = replay.pop(0)
+        event = replay.pop() if replay else launch
+        prepared = len(discovery) > 1 and 'preparation' in discovery[1]
+        start = discovery[1 if prepared else 0]['after']
         initial, final = views[start], views[event['after']]
-        require(event['stage'] == '恢复首屏' and event['kind'] == event['label'] == 'launch'
-                and not event.get('session_start') and event['before'] and not final.barrier
+        require(launch['stage'] == '恢复首屏' and launch['kind'] == launch['label'] == 'launch'
+                and not launch.get('session_start') and launch['before'] and not final.barrier
                 and event.get('expected') == dict(name=start, page=initial.page, state=initial.state)
                 and event.get('matched') is True and final.page == initial.page
                 and final.state == initial.state, '恢复首屏证据或断言不符')

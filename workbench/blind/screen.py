@@ -57,7 +57,7 @@ def signature(data):
 class View:
     # Leave the dataclass fields, vars(), equality and representation unchanged.
     # Only live navigation observations have the extra slot.
-    __slots__ = ('__dict__', '__weakref__', '_drift_parts')
+    __slots__ = ('__dict__', '__weakref__', '_drift_parts', '_update_key')
 
     page: str
     state: str
@@ -107,15 +107,154 @@ def _dynamic(text):
     return COUNTDOWN.sub(r'\1#', text)
 
 
+_CATEGORIES = {'分类', '分类列表', '全部分类', '所有分类', '商品分类', '分类目录', '更多分类'}
+_DETAILS = {'商品列表', '商品详情', '图文详情', '更多商品', '详情', '查看详情', '查看更多', '查看全部'}
+_CATALOG = _CATEGORIES | _DETAILS
+_CATALOG_IDS = {
+    'category', 'categories', 'all categories', 'category list', 'category title',
+    'product category', 'product categories', 'catalog', 'catalogue', 'list',
+    'product list', 'goods list', 'detail', 'details', 'product detail', 'product details',
+    'goods detail', 'goods details', 'more', 'view more', 'view all', 'see all',
+    'title', 'text', 'label', 'icon', 'arrow', 'arrow right', 'chevron', 'chevron right',
+}
+_CHECKOUT = re.compile(
+    r'加购|购物车|购物袋|领券|优惠券|抢购|预约|收藏(?!夹)|订单|收货地址|定位|'
+    r'\b(?:cart|basket|addtocart|check out|coupons?|vouchers?|orders?|address|location|'
+    r'wishlist|reserve|reservation)\b', re.I)
+
+
+def catalog_rank(label):
+    """Order already eligible actions. A rank never authorizes a tap."""
+    if label in _CATEGORIES:
+        return 0
+    if label in _DETAILS:
+        return 1
+    if label in {'首页', '主页', '我的', 'home', 'me'}:
+        return 3
+    return 2
+
+
 def _restricted(node, package):
     if (node.get('package') not in (None, '', package) or node.get('enabled') == 'false'
             or any(node.get(k) == 'true' for k in ('checkable', 'password', 'long-clickable'))
             or MUTABLE.search(node.get('class', ''))):
         return True
-    fields = [node.get('resource-id', '').rsplit('/', 1)[-1], *label_of(node)]
+    fields = [node.get('resource-id', '').rsplit('/', 1)[-1], *label_of(node),
+              node.get('hint', ''), node.get('tooltip-text', ''), node.get('state-description', '')]
     tokens = ' '.join(map(_words, fields))
-    return any(pattern.search(tokens) for pattern in (AUTH, _RISK, RISK, PRIVATE))
+    return (role(_words(fields[0])) == '我的' or any(v.strip() == '我的' for v in fields[1:])
+            or any(pattern.search(tokens) for pattern in (AUTH, _RISK, RISK, PRIVATE, _CHECKOUT)))
 
+
+def _catalog_id(identifier):
+    if role(identifier) in _CATALOG_IDS:
+        return True
+    # Tab strips often name the title and the icon independently.
+    return bool(identifier) and all(part in {
+            'main', 'bottom', 'home', 'nav', 'navigation', 'category', 'tab', 'bar', 'item',
+            'icon', 'title', 'detail', 'label', 'text', 'image', 'layout', 'container', 'iv',
+            'tv', 'll', 'rl', 'fl', 'view', 'name'} for part in identifier.split())
+
+
+def _catalog_link(node, kids, labels, identifiers, ancestors):
+    # The title must be visible and unambiguous. Resource names can veto a
+    # link, never establish one. Reject hidden descendants of the tap region.
+    return (len(labels) == 1 and labels[0] in _CATALOG
+            and not any(a.get('clickable') == 'true' for a in ancestors)
+            and len(kids) == sum(1 for _ in node.iter())
+            and all(not c.get('resource-id') or (_catalog_id(rid) and
+                    re.fullmatch(r'(?:(?:[\w.]+:)?id/)?[a-zA-Z0-9_]+', c.get('resource-id')))
+                    for c, rid in zip(kids, identifiers))
+            and all(not c.get(k) or c.get(k).strip() == labels[0] for c in kids
+                    for k in ('hint', 'tooltip-text', 'state-description')))
+
+
+# A close control is never generally navigable. Only a paired, acknowledged
+# launch may use the additional binding below, once, as a preparation step.
+_CLOSE_LABEL = re.compile(r'关闭(?:(?:版本|软件|应用)?(?:升级|更新))?(?:提示框?|(?:提示)?弹[窗框]|对话框|窗口)?(?:按钮)?')
+_ICON = re.compile(r'[×✕✖╳xX\ue000-\uf8ff]')
+_UPGRADE = re.compile(r'(?:立即|马上)?(?:升级|更新)(?:至新版本|到最新版本|到最新版|新版)?')
+_UPDATE_WORDS = {'update', 'upgrade'}
+_CLOSE_WORDS = {'close', 'dismiss', 'cancel'}
+_UPDATE_EXCLUDE = re.compile(
+    r'强制|必须|不可跳过|不能跳过|无法继续|无法使用|停止服务|停止使用|退出|不再|永久|忽略|安装|同意|拒绝|隐私|协议|授权|勾选|注销|'
+    r'\b(?:exit|quit|force|forced|mandatory|install|ignore|forever|never|privacy|consent|terms|opt out)\b', re.I)
+
+
+def _update_control(root, visible, package, items):
+    """Return only the key of the verified negative action, never the positive one."""
+    if len(items) != 2 or any(c['kind'] != 'tap' or c['reason'] != '风险操作或涉及数据变更'
+                              for c in items):
+        return None
+    # Reject hidden subtrees, unowned controls and additional interactive regions.
+    if len(visible) != sum(1 for _ in root.iter()) - 1 or root.tag != 'hierarchy':
+        return None
+    buttons = [n for n in visible if n.get('clickable') == 'true']
+    if len(buttons) != 2 or any(
+            len(n) or n.get('displayed') != 'true' or n.get('enabled') != 'true'
+            or not n.get('resource-id') for n in buttons):
+        return None
+    context = False
+    for n in visible:
+        if (n.get('package') != package or n.get('enabled') == 'false'
+                or MUTABLE.search(n.get('class', ''))
+                or any(n.get(k, 'false') != 'false' for k in (
+                    'scrollable', 'checkable', 'checked', 'password', 'editable',
+                    'long-clickable', 'context-clickable'))
+                or any(n.get(k) for k in ('hint', 'tooltip-text', 'state-description', 'error'))):
+            return None
+        if n in buttons:
+            continue
+        rid = _words(n.get('resource-id', '').rsplit('/', 1)[-1])
+        text = ' '.join(label_of(n))
+        tokens = rid + ' ' + _words(text)
+        # A passive version container can itself have 'update' in its ID.
+        # A permission, alternate action or permanent preference vetoes the page.
+        if any(p.search(tokens) for p in (AUTH, PRIVATE, _RISK, _CHECKOUT, _UPDATE_EXCLUDE)):
+            return None
+        notes = re.sub(r'修复(?:了)?(?:部分|若干)?已知(?:问题|缺陷)', '', tokens)
+        if RISK.search(re.sub(r'\b(?:update|upgrade|download|new)\b|升级|更新|下载|立即', '', notes)):
+            return None
+        context |= bool(re.search(r'版本|升级|更新|\b(?:version|update|upgrade)\b', tokens))
+    if not context:
+        return None
+    roles = {}
+    for n, item in zip(buttons, items):
+        rid = n.get('resource-id')
+        if (sum(other.get('resource-id') == rid for other in visible) != 1
+                or not re.fullmatch(r'(?:(?:' + re.escape(package) + r':)?id/)?[A-Za-z0-9_]+', rid)):
+            return None
+        words = set(_words(rid.rsplit('/', 1)[-1]).split())
+        labels = [v for v in label_of(n) if not _ICON.fullmatch(v)]
+        if not labels or not words & _UPDATE_WORDS:
+            return None
+        if words & _CLOSE_WORDS and all(_CLOSE_LABEL.fullmatch(s) for s in labels):
+            action = 'close'
+            residue = words - _UPDATE_WORDS - _CLOSE_WORDS
+        elif not words & _CLOSE_WORDS and all(_UPGRADE.fullmatch(s) for s in labels):
+            action = 'upgrade'
+            residue = words - _UPDATE_WORDS - {'accept'}
+        else:
+            return None
+        if (action == 'close' and len(words & _CLOSE_WORDS) != 1) or any(
+                p.search(' '.join(sorted(residue))) for p in
+               (AUTH, PRIVATE, _RISK, RISK, _CHECKOUT, _UPDATE_EXCLUDE)):
+            return None
+        if action in roles:
+            return None
+        roles[action] = item['key']
+    return roles.get('close') if 'upgrade' in roles else None
+
+
+def dismiss_update(view):
+    """Separate from choices so DFS cannot execute it as an ordinary tap."""
+    key = getattr(view, '_update_key', None)
+    if not key or view.barrier:
+        return None
+    for item in view.choices:
+        if item['key'] == key:
+            return dict(item, preparation='dismiss_update', label='关闭升级提示', reason='')
+    return None
 
 
 def _edge_fragments(visible, parents):
@@ -294,8 +433,12 @@ def _interpret(xml, package, front, *, navigation, root=None, taps=None):
             elif is_back:
                 reason = '仅用于返回，不作为功能入口'
             elif not reason:
-                safe = (all(_words(v) in NAV for v in local) or navigation_row(kids,local)
-                        if local else nav in NAV)
+                if navigation and (any(_words(v) in _CATALOG for v in local)
+                                   or (not local and nav in _CATALOG)):
+                    safe = _catalog_link(n, kids, local, identifiers, ancestors)
+                else:
+                    safe = (all(_words(v) in NAV for v in local) or navigation_row(kids,local)
+                            if local else nav in NAV)
                 if not safe or not (attrs or selector.get('child')):
                     reason = '用途不明，未证实为只读导航'
             items.append(dict(kind='back' if is_back else 'tap', label=label, selector=selector, reason=reason))
@@ -335,9 +478,13 @@ def _interpret(xml, package, front, *, navigation, root=None, taps=None):
                      for k, v in selector['attrs'].items()}
             policy.append((item['kind'], attrs, _dynamic(selector.get('child', '')),
                            item.get('container'), item['reason']))
+        update_key = _update_control(root, visible, package, items)
+        if update_key:
+            policy.append(('dismiss_update', update_key))
         state = signature([state, policy])
     view = View(page, state, title, list({e['key']: e for e in items}.values()), '', notice)
     if navigation:
+        view._update_key = update_key
         # Split the normalized label pairs without dropping node positions.
         # Keep no extra raw UI content, even for controls omitted by deduplication.
         view._drift_parts = (state, signature([row[-1] for row in shape]),
