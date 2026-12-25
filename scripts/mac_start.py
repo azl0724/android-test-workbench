@@ -1,4 +1,4 @@
-"""Optional single-operator macOS handoff. No device commands or task submission."""
+"""Optional single-operator macOS handoff. Manual UI or one explicit, local exploration."""
 import ctypes
 import fcntl
 import hashlib
@@ -15,7 +15,7 @@ import tempfile
 import time
 
 BASE = '7c1e36ff6d025e397e2c1ff8ff64003d5d498f87'
-EXPLORER_VERSION = '0.3.0-preview.21'
+EXPLORER_VERSION = '0.3.0-preview.22'
 CONTINUATION_SOURCE = 'd0395c0f2ae3356c39494101ef857c9ce208d69c'
 CONTINUATION_BUNDLE = '15b0789457b9a7b64b5d7552830c563c124b26e12d0a2f889dc802f66c314d16'
 PAIRED_CAPTURE = 'paired-v1'
@@ -530,7 +530,7 @@ def verify_distribution(p, approval):
         check(commit not in (OLD, BASE) and re.fullmatch('[a-f0-9]{40}', commit)
               and approval['source_commit'] == commit, '新版提交与核准记录不符')
         contract = read(p['bundle']/'workbench/clone/contract.json')
-        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', '0.3.0-preview.18', '0.3.0-preview.19', '0.3.0-preview.20', EXPLORER_VERSION), '新版发行版本不符')
+        check(contract['operator']['version'] in (PRIOR_EXPLORER, '0.3.0-preview.2', '0.3.0-preview.3', '0.3.0-preview.4', '0.3.0-preview.5', '0.3.0-preview.6', '0.3.0-preview.7', '0.3.0-preview.8', '0.3.0-preview.9', '0.3.0-preview.10', '0.3.0-preview.11', '0.3.0-preview.12', '0.3.0-preview.15', '0.3.0-preview.16', '0.3.0-preview.17', '0.3.0-preview.18', '0.3.0-preview.19', '0.3.0-preview.20', '0.3.0-preview.21', EXPLORER_VERSION), '新版发行版本不符')
     else:
         check(commit == BASE, '缺少新版独立核准记录')
     pins = approved_bytes(p)
@@ -987,9 +987,91 @@ class Handoff:
             self.recover()
 
 
+def request_once(package):
+    """Use the normal local console endpoint exactly once, without opening a browser."""
+    port = PORT['console']
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=15)
+    try:
+        conn.request('GET', '/')
+        res = conn.getresponse()
+        page = res.read(1 << 20)
+        tokens = re.findall(rb'<meta name="token" content="([a-f0-9]{64})">', page)
+        check(res.status == 200 and len(tokens) == 1 and b'data-explore-only="true"' in page,
+              '专用控制台未核实')
+        conn.request('POST', '/api/explore', canonical({'package': package}), {
+            'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{port}',
+            'X-Console-Token': tokens[0].decode('ascii')})
+        res = conn.getresponse()
+        check(res.status == 202, '未确认新任务，禁止重新提交')
+        receipt = json.loads(res.read(4096))
+        check(type(receipt) is dict and set(receipt) == {'key'}
+              and re.fullmatch('ex-[0-9a-f]{16}', receipt['key']), '未收到唯一回执')
+        return receipt['key']
+    finally:
+        conn.close()
+
+
+def once_args():
+    package = os.environ.pop('ATW_EXPLORE_PACKAGE', '')
+    intent = os.environ.pop('ATW_EXPLORE_INTENT', '')
+    check(0 < len(package) <= 255 and re.fullmatch(
+        r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+', package), '缺少有效的本轮目标')
+    check(re.fullmatch('[A-Za-z0-9_-]{12,96}', intent), '缺少单次任务号')
+    return package, STORE / ('once-' + digest(intent.encode('ascii')) + '.json')
+
+
+def submit_once(flow, package, marker):
+    """Caller holds launcher.lock. Persist intent before the only write request."""
+    host, state = flow.host, flow.s
+    check(exploration_only(state) and state.get('capture_mode') == PAIRED_CAPTURE, '非专用采集模式')
+    host.guard('console', state)
+    data = get(PORT['console'])
+    check(data.get('blocker') is None and data['active'] is None and
+          not any(t.get('this_handoff') for t in data['tasks']), '控制台已占用')
+    prior = {t['key'] for t in data['tasks']}
+    check(len(prior) == len(data['tasks']), '队列重复')
+    # Never discard the claim, including on a timeout, interruption or lost reply.
+    with os.fdopen(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as out:
+        out.write(canonical({'phase': 'reserved'}))
+        out.flush()
+        os.fsync(out.fileno())
+    fd = os.open(marker.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    key = request_once(package)
+    check(key not in prior, '旧任务回执')
+    atomic(marker, canonical({'phase': 'accepted', 'key': key}))
+    print('通用探索已受理一次，等待原任务结束。', flush=True)
+    while True:
+        data = get(PORT['console'])
+        rows = data['tasks']
+        current = [t for t in rows if t.get('this_handoff') is True]
+        check(len(rows) == len(prior) + 1 and {t['key'] for t in rows} == prior | {key}
+              and len(current) == 1 and current[0]['key'] == key and current[0]['profile'] == 'explore'
+              and current[0]['package'] == package and data['active'] in (key, None)
+              and data.get('capture_mode') == PAIRED_CAPTURE and data.get('explore_only') is True,
+              '任务身份或队列发生变化，禁止重复提交')
+        if data['active'] is None:
+            exploration_ended(current[0], key)
+            atomic(marker, canonical({'phase': 'finished', 'key': key, 'status': current[0]['status']}))
+            return
+        time.sleep(2)
+
+
+def run_once(flow):
+    package, marker = once_args()
+    check(not os.path.lexists(marker), '本轮已有登记，请查看原任务，不再提交')
+    check(capture_option(flow.host) == PAIRED_CAPTURE and
+          read(flow.host.p['bundle']/'workbench/clone/contract.json')['operator']['version'] == EXPLORER_VERSION,
+          '需要同版设备端采集专用配置')
+    flow.start(lambda: submit_once(flow, package, marker), explore_only=True)
+
+
 def interact(explore_only=False):
     if explore_only:
-        print('本轮仅通用探索。填好包名后点「开始探索」，任务结束后关闭网页。')
+        print('本轮仅通用探索。已自动带入本机最近的有效目标，可编辑。点「开始探索」，任务结束后关闭网页。')
     else:
         print('通用探索填好包名后点「开始探索」，配对测试直接点「开始配对测试」。等任务及复核完成后关闭网页。')
     url = f'http://127.0.0.1:{PORT["console"]}/' + ('#explore' if explore_only else '')
@@ -997,9 +1079,10 @@ def interact(explore_only=False):
     input('确认没有其他使用者、网页已关闭后按回车归还服务：')
 
 
-def main():
+def main(args=()):
     os.umask(0o077)
-    choice = input('1 仅看本地报告  2 全部模式  3 核对并恢复  4 仅预检  5 仅通用探索（2 和 5 临停旧服务）  其他退出：')
+    check(tuple(args) in ((), ('--explore-once',), ('--service-only',)), '启动参数不明')
+    choice = '5' if args else input('1 仅看本地报告  2 全部模式  3 核对并恢复  4 仅预检  5 仅通用探索（2 和 5 临停旧服务）  其他退出：')
     if choice not in ('1', '2', '3', '4', '5'):
         return
     s = STORE.lstat()
@@ -1023,8 +1106,14 @@ def main():
             only = choice == '5'
             if only:
                 check_exploration_bundle(flow.host)
-            check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
-            flow.start(lambda: interact(only), explore_only=only)
+            if args and args[0] == '--explore-once':
+                run_once(flow)
+            elif args:
+                flow.start(lambda: input('专用服务已就绪。结束后按回车归还。'), explore_only=True)
+            else:
+                if not only:
+                    check(input('确认原启动规格一致、已关闭其他客户端且独占使用，输入 TEST：') == 'TEST', '已取消')
+                flow.start(lambda: interact(only), explore_only=only)
         else:
             flow.recover()
         print('已核对原服务、进程、版本和锁。')
@@ -1032,7 +1121,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        main(sys.argv[1:])
     except Hold as exc:
         sys.exit(str(exc))
     except (Exception, KeyboardInterrupt):

@@ -2,6 +2,8 @@
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -104,12 +106,47 @@ class ConsoleTests(unittest.TestCase):
         (folder / 'task.json').write_text(json.dumps(task))
         return task
 
+    @unittest.skipUnless(shutil.which('node'), 'JavaScript runtime not installed')
+    def test_exploration_prefill_is_valid_local_and_does_not_dispatch(self):
+        page = self.request('/').decode()
+        script = page[page.index('const packageValid='):page.index('function switchMode(')]
+        on_input = next(line for line in page.splitlines() if line.startswith("$('package').oninput="))
+        # No submit, network or storage primitives are provided to the fragment.
+        subprocess.run(['node', '-e', """
+const assert=require('node:assert/strict')
+const field={value:''}, $=id=>field, controls=()=>{}
+""" + script + on_input + """
+const row=package=>({profile:'explore', package})
+const current={...row('org.active'),this_handoff:true}
+const invalid=[{profile:'paired',package:'org.ignore',this_handoff:true},
+               row('bad'),row('org.'+'a'.repeat(252)),row(null),row('org.demo ')]
+prefillPackage(invalid)
+assert.equal(field.value,'')
+prefillPackage([...invalid,row('org.newer'),current])
+assert.equal(field.value,'org.active')
+field.value=''
+prefillPackage([current])
+assert.equal(field.value,'')
+packageChosen=false
+prefillPackage([...invalid,row('org.latest'),row('org.old')])
+assert.equal(field.value,'org.latest')
+packageChosen=false
+field.value='org.custom'
+field.oninput()
+prefillPackage([current])
+assert.equal(field.value,'org.custom')
+field.value=''
+field.oninput()
+prefillPackage([current])
+assert.equal(field.value,'')
+"""], check=True, timeout=10)
+
     def test_loopback(self):
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
         page = self.request('/').decode()
         self.assertIn(self.server.token, page)
         self.assertIn('frame-ancestors', self.headers['Content-Security-Policy'])
-        self.assertIn('0.3.0-preview.21', page)
+        self.assertIn('0.3.0-preview.22', page)
         self.assertNotIn('__TOKEN__', page)
         self.assertNotIn('id="consent"', page)
         self.assertNotIn("$('consent')", page)

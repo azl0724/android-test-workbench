@@ -222,6 +222,7 @@ def click_through(tmp, root, only):
             call(base+'/refresh', {})
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             assert test('document.querySelector("#target").textContent') == package
+            assert test('document.querySelector("#package").value') == package
             assert test('!document.querySelector("#exploreConsent, input[type=checkbox]")')
 
             # Fresh page, so this observer counts only explicit export requests.
@@ -361,7 +362,13 @@ def click_through(tmp, root, only):
             call(base+'/refresh', {})
             wait(lambda: test('document.querySelector("#state").dataset.s === "blocked"'))
             observe_posts()
+            assert test('document.querySelector("#package").value') == package
+            assert test('document.querySelector("#exploreStart").disabled')
             call(element('#package')+'/clear', {})
+            click('#pairedMode')
+            click('#exploreMode')
+            assert test('document.querySelector("#package").value') == ''
+            assert test('window.posts') == []
             call(element('#package')+'/value', {'text':package})
             assert test('document.querySelector("#exploreStart").textContent === "本次已提交"')
             assert test('document.querySelector("#exploreStart").disabled')
