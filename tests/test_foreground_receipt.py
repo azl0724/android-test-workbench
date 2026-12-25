@@ -20,8 +20,14 @@ from workbench.clone import exploration, queue
 
 DRIVER = blocked.FAKE.split('device.rpc =')[0] + """
 device.require_capture_assistants = lambda serial, guard: None
+device.focus_snapshot = lambda serial, package, user, timeout: 'ready'
 guard = int(next(codes))
 counter = iter(range(1, 14))
+if guard == -1:
+    device.focus_snapshot = lambda *args: 'outside'
+elif guard == -2:
+    windows = iter(['ready', 'window'])
+    device.focus_snapshot = lambda *args: next(windows)
 def page(label):
     return (f'<hierarchy><node package="{target["package"]}" text="{label}" '
             'class="Button" enabled="true" clickable="true"/></hierarchy>')
@@ -79,6 +85,13 @@ class ForegroundReceipt(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), dict(status='blocked', frames=0,
                          minimum_met=False, reason_code='foreground', business='unverified'))
         return run
+
+    def test_window_projection_and_timing_survive_independent_verification(self):
+        for count, stage, index, focus in [(-1, 'handoff', 6, 'outside'), (-2, 'paired_return', 2, 'window')]:
+            run = self.capture(count)
+            self.assertEqual(run['foreground_check'], dict(stage=stage, index=index, focus=focus))
+            self.reexport(dict(run, elapsed=1.36))
+            self.reject()
 
     def test_first_and_last_probe_pair_and_spare_are_distinguished(self):
         for guard, stage, index, label in ((1, 'before_source', 1, '读取界面树前'),

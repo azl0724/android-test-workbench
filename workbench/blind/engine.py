@@ -161,9 +161,10 @@ class Engine:
         self.save()
         if self.exploring:
             self.run['actions'] += 1
-        outside = False
+        outside = acknowledged = False
         try:
             result = self.phone.operate(op, self.current)
+            acknowledged = True
             if kind == 'scroll' and getattr(self.phone, 'scoped', False):
                 require(type(result) is bool, '缺少滚动终点回执')
                 event.update(can_scroll_more=result, entry_key=op['key'], container=op['container'])
@@ -178,7 +179,8 @@ class Engine:
             raise UnknownAction(event['error']) from None
         finally:
             try:
-                if not outside:
+                uncertain = kind == 'launch' and getattr(self.phone, 'paired', False) and not acknowledged
+                if not outside and not uncertain:
                     self.capture(kind == 'launch')
                     event.update(after=self.frame, target=self.current.state,
                                  barrier=self.current.barrier, notice=self.current.notice)
@@ -345,6 +347,8 @@ class Engine:
             try:
                 why = self.follow(test['path'], test['id'])
             except UnknownAction as exc:
+                if self.current is None or 'after' not in self.run['events'][-1]:
+                    raise
                 failure, why = exc, str(exc)
             matches = bool(not why and self.current.state == test['target'] and
                            sum(not e.get('continuation') for e in self.run['events'][start:])
